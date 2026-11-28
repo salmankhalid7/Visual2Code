@@ -97,3 +97,6 @@ Thumbs.db
 desktop.ini
 
 /src/generated/prisma
+
+# Uploaded files (STORAGE_DIR)
+storage/

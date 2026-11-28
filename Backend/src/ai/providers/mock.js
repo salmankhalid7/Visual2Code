@@ -1,0 +1,48 @@
+import { sleep } from "../../lib/async.js";
+
+/**
+ * Offline provider: returns a small fixed React project in the same
+ * <file> format real models are asked for. Used for local development
+ * without an API key and for tests.
+ */
+export function createMockProvider({ delayMs = 0 } = {}) {
+  return {
+    name: "mock",
+    model: "mock",
+    supportsVision: true,
+
+    async generate({ content }) {
+      if (delayMs > 0) await sleep(delayMs);
+      const imageCount = content.filter((part) => part.type === "image").length;
+
+      const text = `Here is the project.
+
+<file path="src/App.jsx">
+import Hero from "./components/Hero.jsx";
+
+export default function App() {
+  return (
+    <main className="min-h-screen bg-slate-50 text-slate-900">
+      <Hero />
+    </main>
+  );
+}
+</file>
+
+<file path="src/components/Hero.jsx">
+export default function Hero() {
+  return (
+    <section className="mx-auto max-w-3xl px-6 py-24 text-center">
+      <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">Mock generation</h1>
+      <p className="mt-4 text-lg text-slate-600">
+        Built from ${imageCount} reference image${imageCount === 1 ? "" : "s"}. Set AI_PROVIDER to use a real model.
+      </p>
+    </section>
+  );
+}
+</file>`;
+
+      return { text, model: "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
+    },
+  };
+}

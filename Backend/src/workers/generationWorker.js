@@ -1,5 +1,5 @@
 import { Worker } from "bullmq";
-import { GenerationJobStatus } from "../generated/prisma/client.ts";
+import { GenerationJobStatus, ProjectStatus } from "../generated/prisma/client.ts";
 import { prisma } from "../prisma.js";
 import { env } from "../env.js";
 import { logger } from "../lib/logger.js";
@@ -8,6 +8,23 @@ import { createRedisConnection, verifyRedisConnection } from "../redis/connectio
 import { safeJobFailureMessage, processGenerationJob } from "../jobs/generationProcessor.js";
 
 const log = logger.child({ component: "generation-worker" });
+
+/** A project whose latest generation failed shows FAILED, unless another job is still running. */
+async function markProjectFailed(jobId) {
+  const record = await prisma.generationJob.findUnique({ where: { id: jobId }, select: { projectId: true } });
+  if (!record?.projectId) return;
+
+  const stillRunning = await prisma.generationJob.count({
+    where: {
+      projectId: record.projectId,
+      id: { not: jobId },
+      status: { in: [GenerationJobStatus.QUEUED, GenerationJobStatus.ACTIVE, GenerationJobStatus.RETRYING] },
+    },
+  });
+  if (stillRunning === 0) {
+    await prisma.project.update({ where: { id: record.projectId }, data: { status: ProjectStatus.FAILED } });
+  }
+}
 
 export async function createGenerationWorker(processor = processGenerationJob) {
   const connection = createRedisConnection({
@@ -37,7 +54,13 @@ export async function createGenerationWorker(processor = processGenerationJob) {
         return;
       }
 
-      const terminal = job.attemptsMade >= (job.opts.attempts ?? 1);
+      // UnrecoverableError (bad key, refused, truncated) skips the remaining retries.
+      const terminal = error?.name === "UnrecoverableError" || job.attemptsMade >= (job.opts.attempts ?? 1);
+      if (terminal) {
+        markProjectFailed(job.data.jobId).catch((databaseError) => {
+          log.error("Failed to mark project as failed", { jobId: job.id, error: databaseError });
+        });
+      }
       prisma.generationJob.updateMany({
         where: {
           id: job.data.jobId,

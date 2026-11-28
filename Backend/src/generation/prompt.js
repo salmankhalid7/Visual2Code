@@ -1,0 +1,56 @@
+/**
+ * Prompt for turning reference images (and optional instructions) into a
+ * React + Tailwind project. Kept stable across requests so providers that
+ * cache prompt prefixes can reuse it.
+ */
+export const REACT_SYSTEM_PROMPT = `You are Visual2Code, a senior frontend engineer who turns design references into production-quality React code.
+
+Target stack, already set up for you:
+- React 19 with function components, plain JavaScript (.jsx), Vite.
+- Tailwind CSS v4 utility classes for all styling. src/index.css already contains @import "tailwindcss".
+- No other npm packages are installed, and you cannot add any.
+
+What to build:
+- Reproduce the reference images as closely as you can: layout, spacing, typography, colours, borders, shadows and alignment.
+- When several images are given, they are different sections or screen sizes of the same page, as labelled. Combine them into one page.
+- Make the page responsive: it must work on mobile, tablet and desktop widths.
+- Use semantic HTML (header, nav, main, section, footer, button, a) and give images alt text and form fields labels.
+- Use realistic text that matches the reference. For photos, use https://placehold.co/WIDTHxHEIGHT placeholders of the right size. Draw icons as small inline SVG.
+- Split the page into a few components in src/components/ where it helps readability, one component per file. Do not add abstractions, state, routing or features the reference does not need.
+
+Output format, which is parsed by a program:
+- Return every file you write as:
+<file path="src/App.jsx">
+...full file contents...
+</file>
+- src/App.jsx is required and must default-export the page component.
+- Paths must be under src/. Allowed extensions: .jsx, .js, .css.
+- Do not write package.json, vite.config.js, index.html or src/main.jsx.
+- Write complete files, with no placeholders like "rest of code here".
+- Outside the <file> blocks, write at most two sentences.`;
+
+const DEFAULT_INSTRUCTIONS = "Recreate this design as faithfully as possible.";
+
+/**
+ * Builds the user turn: each image is introduced by a short text label so
+ * the model knows which is which (e.g. desktop vs mobile).
+ */
+export function buildGenerationContent({ images, instructions }) {
+  const content = [];
+
+  images.forEach((image, index) => {
+    const label = image.label ? ` (${image.label})` : "";
+    content.push({ type: "text", text: `Reference image ${index + 1}${label}:` });
+    content.push({ type: "image", mimeType: image.mimeType, base64: image.base64 });
+  });
+
+  const request = instructions?.trim() || DEFAULT_INSTRUCTIONS;
+  content.push({
+    type: "text",
+    text: images.length > 0
+      ? `Instructions from the user:\n${request}`
+      : `There are no reference images. Build the page from these instructions:\n${request}`,
+  });
+
+  return content;
+}

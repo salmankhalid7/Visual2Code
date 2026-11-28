@@ -1,6 +1,7 @@
 import express from 'express';
 import userRoutes from './userRoutes.js';
 import generationRoutes from './jobs/generationRoutes.js';
+import projectRoutes from './projects/projectRoutes.js';
 import { logger } from './lib/logger.js';
 import { redactSecrets } from './lib/redact.js';
 
@@ -15,6 +16,7 @@ app.get('/', (req, res) => {
 
 app.use('/users', userRoutes);
 app.use('/jobs', generationRoutes);
+app.use('/projects', projectRoutes);
 
 // Catch-all: any request not matched above returns a JSON 404
 app.use((req, res) => {
