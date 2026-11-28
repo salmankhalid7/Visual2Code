@@ -7,7 +7,9 @@ import {
   getJob,
   getProject,
   getVersion,
+  downloadVersionZip,
   listVersions,
+  restoreVersion,
   saveVersion,
   startGeneration,
   uploadAsset,
@@ -55,6 +57,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState<"restoring" | "downloading" | null>(null);
 
   const original = useMemo(() => toMap(current), [current]);
   const files = useMemo(() => (current ? { ...original, ...drafts } : null), [current, original, drafts]);
@@ -63,6 +66,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     [drafts, original],
   );
   const dirty = modified.size > 0;
+  // versions come newest first.
+  const viewingOld = Boolean(current && versions[0] && current.id !== versions[0].id);
 
   const openVersion = useCallback(async (versionId: string) => {
     const version = await getVersion(projectId, versionId);
@@ -173,6 +178,39 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }
   }
 
+  async function restore() {
+    if (!current || !viewingOld || job || dirty || busy) return;
+    const ok = window.confirm(
+      `Restore v${current.number}? Its code becomes a new latest version. Nothing is deleted, so you can switch back at any time.`,
+    );
+    if (!ok) return;
+    setBusy("restoring");
+    setError(null);
+    try {
+      const restored = await restoreVersion(projectId, current.id);
+      setCurrent(restored);
+      setDrafts({});
+      await refresh(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not restore that version");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function download() {
+    if (!current || busy) return;
+    setBusy("downloading");
+    setError(null);
+    try {
+      await downloadVersionZip(projectId, current.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not download the project");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function send(prompt: string, attachments: Attachment[]): Promise<boolean> {
     setError(null);
     try {
@@ -221,6 +259,26 @@ function WorkspaceView({ projectId }: { projectId: string }) {
                 ))}
               </select>
             </>
+          )}
+          {current && viewingOld && (
+            <button
+              onClick={() => void restore()}
+              disabled={Boolean(busy || job || dirty)}
+              title={dirty ? "Save or discard your edits first" : `Make v${current.number} the latest version again`}
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              {busy === "restoring" ? "Restoring…" : `Restore v${current.number}`}
+            </button>
+          )}
+          {current && (
+            <button
+              onClick={() => void download()}
+              disabled={Boolean(busy || dirty)}
+              title={dirty ? "Save your edits first: the ZIP contains the saved version" : `Download v${current.number} as a ZIP`}
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              {busy === "downloading" ? "Preparing…" : "Download ZIP"}
+            </button>
           )}
           {dirty && (
             <button

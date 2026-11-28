@@ -4,11 +4,13 @@ import { requireUser } from "../auth/currentUser.js";
 import { jsonBody } from "../lib/jsonBody.js";
 import {
   createProject,
+  exportVersion,
   getAssetContent,
   getProject,
   getVersion,
   listProjects,
   listVersions,
+  restoreVersion,
   saveManualVersion,
   startGeneration,
   uploadAsset,
@@ -84,6 +86,22 @@ router.get("/:projectId/versions", async (req, res) => {
 // `latest` or a version ID; includes every file's contents.
 router.get("/:projectId/versions/:versionId", async (req, res) => {
   res.json({ data: await getVersion(req.user, req.params.projectId, req.params.versionId) });
+});
+
+// Make an older version current again; creates a new ROLLBACK version.
+router.post("/:projectId/versions/:versionId/restore", async (req, res) => {
+  res.status(201).json({ data: await restoreVersion(req.user, req.params.projectId, req.params.versionId) });
+});
+
+// Download a version (or `latest`) as a runnable Vite project ZIP.
+router.get("/:projectId/versions/:versionId/export", async (req, res) => {
+  const { filename, buffer } = await exportVersion(req.user, req.params.projectId, req.params.versionId);
+  res.set({
+    "Content-Type": "application/zip",
+    "Content-Disposition": `attachment; filename="${filename}"`,
+    "Cache-Control": "private, no-store",
+  });
+  res.send(buffer);
 });
 
 export default router;

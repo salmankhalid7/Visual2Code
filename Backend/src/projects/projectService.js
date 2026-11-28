@@ -6,6 +6,7 @@ import { submitGenerationJob } from "../jobs/generationService.js";
 import { deleteStoredFile, readStoredFile, saveImage } from "../storage/assetStorage.js";
 import { validateAssetLabel, validateCreateProject, validateOriginalName } from "./projectValidation.js";
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
+import { createZip } from "./zip.js";
 import {
   GeneratedOutputError,
   normaliseGeneratedPath,
@@ -176,11 +177,7 @@ export async function getVersion(user, projectId, versionId) {
  */
 export async function saveManualVersion(user, projectId, body) {
   const project = await findOwnedProject(user, projectId);
-  // A running job would put its own version on top of this one and the
-  // project would be marked READY while it is still generating.
-  if (project.status === ProjectStatus.GENERATING) {
-    throw conflict("Wait for the running generation to finish before saving");
-  }
+  rejectWhileGenerating(project, "saving");
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw badRequest("Request body must be a JSON object");
   }
@@ -220,7 +217,108 @@ export async function saveManualVersion(user, projectId, body) {
     createdById: user.id,
     files: saved,
   });
-  // Same shape as getVersion, built from what was just written.
-  const fileList = Object.keys(saved).sort().map((filePath) => ({ path: filePath, content: saved[filePath] }));
-  return toPublicVersion({ ...version, files: fileList });
+  return toPublicVersionWithFiles(version, saved);
+}
+
+/**
+ * Makes an older version current again by copying its files into a new
+ * ROLLBACK version. History is never rewritten: the versions in between
+ * stay, and the restore can itself be undone by restoring again.
+ */
+export async function restoreVersion(user, projectId, versionId) {
+  const project = await findOwnedProject(user, projectId);
+  rejectWhileGenerating(project, "restoring a version");
+  requireId(versionId, "version");
+
+  const [target, latest] = await Promise.all([
+    prisma.projectVersion.findFirst({ where: { id: versionId, projectId }, include: { files: true } }),
+    prisma.projectVersion.findFirst({ where: { projectId }, orderBy: { number: "desc" }, select: { id: true } }),
+  ]);
+  if (!target) throw notFound("Version not found");
+  if (target.id === latest?.id) throw conflict("This is already the latest version");
+
+  const files = Object.fromEntries(target.files.map((file) => [file.path, file.content]));
+  const version = await createProjectVersion({
+    projectId,
+    parentId: target.id,
+    source: ProjectVersionSource.ROLLBACK,
+    createdById: user.id,
+    meta: { restoredFromId: target.id, restoredFromNumber: target.number },
+    files,
+  });
+  return toPublicVersionWithFiles(version, files);
+}
+
+/**
+ * Packs a version as a ZIP that runs on its own: `npm install && npm run dev`.
+ * Files sit in one top-level folder so unzipping doesn't spill into the
+ * current directory. `versionId` may be "latest".
+ */
+export async function exportVersion(user, projectId, versionId) {
+  const project = await findOwnedProject(user, projectId);
+  if (versionId !== "latest") requireId(versionId, "version");
+  const version = await prisma.projectVersion.findFirst({
+    where: versionId === "latest" ? { projectId } : { id: versionId, projectId },
+    orderBy: { number: "desc" },
+    include: { files: { orderBy: { path: "asc" } } },
+  });
+  if (!version) throw notFound("Version not found");
+
+  const folder = `${slugify(project.name)}-v${version.number}`;
+  const entries = version.files.map((file) => ({ path: `${folder}/${file.path}`, content: file.content }));
+  if (!version.files.some((file) => file.path === "README.md")) {
+    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version) });
+  }
+  return { filename: `${folder}.zip`, buffer: createZip(entries, { modifiedAt: version.createdAt }) };
+}
+
+/** ASCII-only, so it is safe in file names and the Content-Disposition header. */
+function slugify(name) {
+  const slug = name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 50)
+    .replace(/-+$/, "");
+  return slug || "project";
+}
+
+function exportReadme(project, version) {
+  return `# ${project.name}
+
+Exported from Visual2Code (version ${version.number}, ${version.createdAt.toISOString().slice(0, 10)}).
+A React + Vite + Tailwind CSS project.
+
+## Run it
+
+\`\`\`bash
+npm install
+npm run dev
+\`\`\`
+
+Then open the URL Vite prints (usually http://localhost:5173).
+
+## Build for production
+
+\`\`\`bash
+npm run build
+\`\`\`
+
+The static site is written to \`dist/\`.
+`;
+}
+
+function rejectWhileGenerating(project, action) {
+  // A running job would put its own version on top of this one and the
+  // project would be marked READY while it is still generating.
+  if (project.status === ProjectStatus.GENERATING) {
+    throw conflict(`Wait for the running generation to finish before ${action}`);
+  }
+}
+
+/** Same shape as getVersion, built from files already in memory. */
+function toPublicVersionWithFiles(version, files) {
+  const list = Object.keys(files).sort().map((filePath) => ({ path: filePath, content: files[filePath] }));
+  return toPublicVersion({ ...version, files: list });
 }

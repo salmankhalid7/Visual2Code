@@ -32,6 +32,28 @@ type ErrorBody = { error?: unknown };
  * `/api/*` rewrite in next.config.ts, so requests stay same-origin.
  */
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await request(path, init);
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+/**
+ * Fetch a file (e.g. a ZIP export) from the backend. A plain <a href> can't
+ * send the X-User-Id header, so downloads go through fetch and a Blob.
+ */
+export async function apiDownload(path: string): Promise<{ blob: Blob; filename: string | null }> {
+  const response = await request(path, { headers: { Accept: "*/*" } });
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? null;
+  return { blob: await response.blob(), filename };
+}
+
+/** Sends the request with the session header; throws ApiError for non-2xx. */
+async function request(path: string, init?: RequestInit): Promise<Response> {
   // Temporary identity stub; see lib/session.ts.
   const user = getSessionUser();
   const response = await fetch(buildUrl(path), {
@@ -59,9 +81,5 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     throw new ApiError(response.status, message);
   }
 
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return (await response.json()) as T;
+  return response;
 }

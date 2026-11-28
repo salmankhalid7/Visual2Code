@@ -130,7 +130,10 @@ export function ChatPanel({
               {version.source === "GENERATION" && !!version.meta?.imageCount && (
                 <span className="text-zinc-500"> from {version.meta.imageCount} image{version.meta.imageCount === 1 ? "" : "s"}</span>
               )}
-              {changeSummary(version) && <span className="block text-xs text-zinc-500">{changeSummary(version)}</span>}
+              {version.source === "ROLLBACK" && version.meta?.restoredFromNumber !== undefined && (
+                <span className="text-zinc-500"> from v{version.meta.restoredFromNumber}</span>
+              )}
+              {changeSummary(version) &&<span className="block text-xs text-zinc-500">{changeSummary(version)}</span>}
             </button>
           </div>
         ))}

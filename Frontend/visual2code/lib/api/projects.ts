@@ -1,4 +1,4 @@
-import { apiFetch } from "./client";
+import { apiDownload, apiFetch } from "./client";
 
 export type ProjectStatus = "DRAFT" | "GENERATING" | "READY" | "FAILED";
 export type VersionSource = "GENERATION" | "CHAT_EDIT" | "MANUAL_EDIT" | "ROLLBACK";
@@ -29,6 +29,9 @@ export type VersionMeta = {
   imageCount?: number;
   changedFiles?: string[];
   deletedFiles?: string[];
+  /** Set on ROLLBACK versions. */
+  restoredFromId?: string;
+  restoredFromNumber?: number;
 };
 
 export type Version = {
@@ -86,6 +89,30 @@ export async function saveVersion(
     method: "POST",
     body: JSON.stringify(input),
   })).data;
+}
+
+/** Copies an older version's files into a new ROLLBACK version. */
+export async function restoreVersion(projectId: string, versionId: string): Promise<VersionWithFiles> {
+  return (await apiFetch<Data<VersionWithFiles>>(`/projects/${projectId}/versions/${versionId}/restore`, {
+    method: "POST",
+  })).data;
+}
+
+/** Downloads a version as a runnable ZIP and hands it to the browser to save. */
+export async function downloadVersionZip(projectId: string, versionId: string): Promise<void> {
+  const { blob, filename } = await apiDownload(`/projects/${projectId}/versions/${versionId}/export`);
+  const url = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename ?? "project.zip";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    // Revoke after the click has been handled; the download keeps its own copy.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
 }
 
 export async function uploadAsset(projectId: string, file: File, label?: string): Promise<Asset> {

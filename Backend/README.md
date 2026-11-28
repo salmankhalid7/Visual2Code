@@ -232,9 +232,16 @@ must be replaced before the API is public.
 | `POST /projects/:id/assets?label=desktop` | Upload one image as the raw body (`Content-Type: image/png`, optional `X-File-Name`) |
 | `GET /projects/:id/assets/:assetId/content` | Download an uploaded image |
 | `POST /projects/:id/generations` | Start a generation: `{ "assetIds": ["..."], "prompt": "optional" }`, returns a job |
+| `POST /projects/:id/generations` with `baseVersionId` | AI edit of an existing version: `{ "baseVersionId": "...", "prompt": "make the header sticky" }` (prompt required; `assetIds` optional) |
 | `GET /jobs/generation/:jobId/progress` | Poll job progress |
 | `GET /projects/:id/versions` | List versions, newest first |
 | `GET /projects/:id/versions/latest` | Latest version with every file's contents (or use a version ID) |
+| `POST /projects/:id/versions` | Save hand-edited code: `{ "baseVersionId": "...", "files": { "src/App.jsx": "..." } }` with every `src/` file except `src/main.jsx` (body limit 2 MB) |
+| `POST /projects/:id/versions/:versionId/restore` | Make an older version current again: copies it into a new `ROLLBACK` version (nothing is deleted) |
+| `GET /projects/:id/versions/:versionId/export` | Download a version (or `latest`) as a ZIP that runs with `npm install && npm run dev` |
+
+Saving, restoring and AI edits are refused with `409` while a generation for
+the project is running.
 
 Example:
 
@@ -244,4 +251,6 @@ curl -X POST localhost:3000/projects -H "$H" -H 'content-type: application/json'
 curl -X POST "localhost:3000/projects/<project id>/assets?label=desktop" -H "$H" -H 'Content-Type: image/png' --data-binary @screenshot.png
 curl -X POST localhost:3000/projects/<project id>/generations -H "$H" -H 'content-type: application/json' -d '{"assetIds":["<asset id>"]}'
 curl localhost:3000/projects/<project id>/versions/latest -H "$H"
+curl -X POST localhost:3000/projects/<project id>/versions/<version id>/restore -H "$H"
+curl -OJ localhost:3000/projects/<project id>/versions/latest/export -H "$H"
 ```
