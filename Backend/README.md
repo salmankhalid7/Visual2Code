@@ -18,10 +18,13 @@ Workers also periodically reconcile queued/retrying PostgreSQL records with
 Redis. BullMQ job IDs make queue insertion idempotent, allowing interrupted
 database/Redis submissions to recover without creating duplicate jobs.
 
-The current processor is intentionally a mock. It persists observable progress
-and returns a small mock result; replace its generation operation when the AI
-integration is ready. Do not put API keys or other credentials in prompts or
-metadata.
+Jobs created for a project (`POST /projects/:id/generations`) run the real
+pipeline: load the reference images, call the configured model provider
+(`src/ai/`), parse the returned `<file>` blocks, add the fixed React + Vite +
+Tailwind template, and save everything as the project's next `ProjectVersion`.
+Jobs created through the older `POST /jobs/generation` have no project and
+still run the mock processor. Do not put API keys or other credentials in
+prompts or metadata.
 
 ## Configuration
 
@@ -54,6 +57,16 @@ optional for `prisma migrate dev`.
 | `MOCK_GENERATION_DELAY_MS` | `250` | Pause per mock processing step |
 | `SHUTDOWN_TIMEOUT_MS` | `10000` | Graceful shutdown deadline |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, or `debug` |
+| `AI_PROVIDER` | `mock` | `mock`, `anthropic`, `openai`, `deepseek`, `kimi`, `gemini`, `openrouter` or `openai-compatible` |
+| `AI_API_KEY` | required unless mock | The provider's API key |
+| `AI_MODEL` | required unless mock | Model ID; `anthropic` defaults to `claude-opus-5-5` |
+| `AI_BASE_URL` | preset | Required for `openai-compatible`; overrides a preset's URL |
+| `AI_VISION` | preset | `true` if the model accepts images (`deepseek` and `kimi` presets default to `false`) |
+| `AI_MAX_OUTPUT_TOKENS` | `64000` anthropic, `8192` others | Output token limit per generation |
+| `AI_TIMEOUT_MS` | `600000` | Model request timeout |
+| `STORAGE_DIR` | `storage` | Folder for uploaded images |
+| `MAX_UPLOAD_BYTES` | `5242880` | Largest accepted image |
+| `MAX_ASSETS_PER_GENERATION` | `6` | Reference images per generation |
 
 Redis URLs must not be logged or committed. Use TLS (`rediss://`) for cloud
 Redis. Connection logging strips URL credentials and query parameters.
@@ -204,3 +217,31 @@ test-only queue name/prefix so tests cannot consume application jobs.
   `JOB_MAX_ATTEMPTS` or `JOB_BACKOFF_DELAY_MS` for the workload.
 - **Shutdown timeout:** check active processing/database requests; increase
   `SHUTDOWN_TIMEOUT_MS` only when longer graceful completion is intended.
+
+## Projects API (screenshot to code)
+
+Until real authentication exists, every `/projects` request must send an
+`X-User-Id` header with an existing user ID. This is a development stub: it
+must be replaced before the API is public.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /projects` | Create a project: `{ "name": "Landing page" }` (React only for now) |
+| `GET /projects` | List your projects |
+| `GET /projects/:id` | Project with its assets and latest version summary |
+| `POST /projects/:id/assets?label=desktop` | Upload one image as the raw body (`Content-Type: image/png`, optional `X-File-Name`) |
+| `GET /projects/:id/assets/:assetId/content` | Download an uploaded image |
+| `POST /projects/:id/generations` | Start a generation: `{ "assetIds": ["..."], "prompt": "optional" }`, returns a job |
+| `GET /jobs/generation/:jobId/progress` | Poll job progress |
+| `GET /projects/:id/versions` | List versions, newest first |
+| `GET /projects/:id/versions/latest` | Latest version with every file's contents (or use a version ID) |
+
+Example:
+
+```bash
+H="X-User-Id: 1"
+curl -X POST localhost:3000/projects -H "$H" -H 'content-type: application/json' -d '{"name":"Landing"}'
+curl -X POST "localhost:3000/projects/<project id>/assets?label=desktop" -H "$H" -H 'Content-Type: image/png' --data-binary @screenshot.png
+curl -X POST localhost:3000/projects/<project id>/generations -H "$H" -H 'content-type: application/json' -d '{"assetIds":["<asset id>"]}'
+curl localhost:3000/projects/<project id>/versions/latest -H "$H"
+```

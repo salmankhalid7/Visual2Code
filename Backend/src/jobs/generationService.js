@@ -3,7 +3,7 @@ import { GenerationJobStatus } from "../generated/prisma/client.ts";
 import { env } from "../env.js";
 import { prisma } from "../prisma.js";
 import { enqueueGenerationRecord, getGenerationQueue } from "../queues/generationQueue.js";
-import { conflict, notFound, serviceUnavailable } from "../lib/httpError.js";
+import { badRequest, conflict, notFound, serviceUnavailable } from "../lib/httpError.js";
 import { logger } from "../lib/logger.js";
 import { redactSecrets, truncate } from "../lib/redact.js";
 import { withTimeout } from "../lib/async.js";
@@ -11,9 +11,10 @@ import { validateGenerationRequest } from "./generationValidation.js";
 
 const log = logger.child({ component: "generation-service" });
 
-function toPublicJob(job) {
+export function toPublicJob(job) {
   return {
     id: job.id,
+    projectId: job.projectId,
     type: job.type,
     status: job.status.toLowerCase(),
     progress: job.progress,
@@ -24,9 +25,18 @@ function toPublicJob(job) {
   };
 }
 
-export async function submitGenerationJob(body, idempotencyKey) {
+/**
+ * Persists a generation job, then queues it. `context` ties the job to a
+ * user and project; reference images (assetIds) are only accepted with a
+ * project, and `beforeCreate` lets the caller check them first.
+ */
+export async function submitGenerationJob(body, idempotencyKey, context = {}) {
   const { input, priority, delayMs, idempotencyKey: key } =
     validateGenerationRequest(body, idempotencyKey);
+  if (input.assetIds && !context.projectId) {
+    throw badRequest("assetIds can only be used when generating for a project");
+  }
+  await context.beforeCreate?.(input);
   const id = randomUUID();
 
   let record;
@@ -38,11 +48,19 @@ export async function submitGenerationJob(body, idempotencyKey) {
         priority,
         delayMs,
         input,
+        userId: context.userId,
+        projectId: context.projectId,
       },
     });
   } catch (error) {
     if (error?.code === "P2002" && key) {
       const existing = await prisma.generationJob.findUnique({ where: { idempotencyKey: key } });
+      if (existing && (
+        existing.userId !== (context.userId ?? null) ||
+        existing.projectId !== (context.projectId ?? null)
+      )) {
+        throw conflict("Idempotency-Key was already used for a different request");
+      }
       if (existing) {
         if ([GenerationJobStatus.QUEUED, GenerationJobStatus.RETRYING].includes(existing.status)) {
           try {

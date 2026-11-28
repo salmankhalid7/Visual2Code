@@ -5,6 +5,16 @@ import dotenv from "dotenv";
 dotenv.config({ quiet: true });
 
 const LEVELS = new Set(["error", "warn", "info", "debug"]);
+const AI_PROVIDERS = new Set([
+  "mock",
+  "anthropic",
+  "openai",
+  "deepseek",
+  "kimi",
+  "gemini",
+  "openrouter",
+  "openai-compatible",
+]);
 
 function readInt(source, name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
   const raw = source[name];
@@ -80,6 +90,28 @@ export function readEnv(source = process.env) {
 
   const port = int("PORT", 3000, { min: 1, max: 65_535 });
 
+  const aiProvider = readString(source, "AI_PROVIDER", "mock").toLowerCase();
+  if (!AI_PROVIDERS.has(aiProvider)) {
+    problems.push(`AI_PROVIDER must be one of ${[...AI_PROVIDERS].join(", ")} (received "${aiProvider}")`);
+  }
+  const aiApiKey = readString(source, "AI_API_KEY", undefined);
+  const aiModel = readString(source, "AI_MODEL", aiProvider === "anthropic" ? "claude-opus-5-5" : undefined);
+  const aiBaseUrl = readString(source, "AI_BASE_URL", undefined);
+  if (aiProvider !== "mock") {
+    if (!aiApiKey) problems.push(`AI_API_KEY is required when AI_PROVIDER=${aiProvider}`);
+    if (!aiModel) problems.push(`AI_MODEL is required when AI_PROVIDER=${aiProvider}`);
+  }
+  if (aiProvider === "openai-compatible" && !aiBaseUrl) {
+    problems.push("AI_BASE_URL is required when AI_PROVIDER=openai-compatible");
+  }
+  if (aiBaseUrl && !/^https?:\/\//.test(aiBaseUrl)) {
+    problems.push("AI_BASE_URL must start with http:// or https://");
+  }
+  const aiVisionRaw = readString(source, "AI_VISION", undefined)?.toLowerCase();
+  if (aiVisionRaw !== undefined && !["true", "false"].includes(aiVisionRaw)) {
+    problems.push('AI_VISION must be "true" or "false"');
+  }
+
   const values = Object.freeze({
     nodeEnv,
     port,
@@ -111,6 +143,25 @@ export function readEnv(source = process.env) {
     mockGenerationDelayMs: int("MOCK_GENERATION_DELAY_MS", 250, { min: 0, max: 60_000 }),
 
     shutdownTimeoutMs: int("SHUTDOWN_TIMEOUT_MS", 10_000, { min: 1_000, max: 120_000 }),
+
+    // Model provider used by the generation worker. "mock" needs no key and
+    // returns a fixed project, for local development and tests.
+    aiProvider,
+    aiApiKey,
+    aiModel,
+    aiBaseUrl,
+    // undefined = use the provider preset's default.
+    aiVision: aiVisionRaw === undefined ? undefined : aiVisionRaw === "true",
+    aiMaxOutputTokens: int("AI_MAX_OUTPUT_TOKENS", aiProvider === "anthropic" ? 64_000 : 8_192, {
+      min: 1_024,
+      max: 128_000,
+    }),
+    aiTimeoutMs: int("AI_TIMEOUT_MS", 600_000, { min: 10_000, max: 3_600_000 }),
+
+    // Uploaded reference images are stored on local disk under this folder.
+    storageDir: readString(source, "STORAGE_DIR", "storage"),
+    maxUploadBytes: int("MAX_UPLOAD_BYTES", 5 * 1024 * 1024, { min: 1_024, max: 20 * 1024 * 1024 }),
+    maxAssetsPerGeneration: int("MAX_ASSETS_PER_GENERATION", 6, { min: 1, max: 20 }),
   });
 
   return { values, problems, ok: problems.length === 0 };
