@@ -1,0 +1,70 @@
+import { ProjectStatus } from "../generated/prisma/client.ts";
+import { prisma } from "../prisma.js";
+
+/**
+ * Saves a complete file set as the project's next version and marks the
+ * project READY. Versions are numbered per project; when two writers race
+ * for the same number, the unique constraint rejects one and it retries.
+ *
+ * With `generationJobId`, a job that already produced a version (e.g. it
+ * crashed after saving and was retried) gets that version back instead.
+ */
+export async function createProjectVersion({
+  projectId,
+  parentId = null,
+  source,
+  prompt = null,
+  generationJobId = null,
+  createdById = null,
+  meta = {},
+  files,
+}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        if (generationJobId) {
+          const existing = await tx.projectVersion.findUnique({ where: { generationJobId } });
+          if (existing) return existing;
+        }
+
+        const latest = await tx.projectVersion.findFirst({
+          where: { projectId },
+          orderBy: { number: "desc" },
+          select: { id: true, number: true },
+        });
+
+        const version = await tx.projectVersion.create({
+          data: {
+            projectId,
+            number: (latest?.number ?? 0) + 1,
+            parentId: parentId ?? latest?.id ?? null,
+            source,
+            prompt,
+            generationJobId,
+            createdById,
+            meta,
+            files: {
+              create: Object.entries(files).map(([path, content]) => ({ path, content })),
+            },
+          },
+        });
+
+        await tx.project.update({ where: { id: projectId }, data: { status: ProjectStatus.READY } });
+        return version;
+      });
+    } catch (error) {
+      if (error?.code === "P2002" && attempt < 3) continue;
+      throw error;
+    }
+  }
+}
+
+/** Returns a version's files as a { path: content } map, or null if it is not in the project. */
+export async function loadVersionFiles(projectId, versionId) {
+  const version = await prisma.projectVersion.findFirst({
+    where: { id: versionId, projectId },
+    include: { files: true },
+  });
+  if (!version) return null;
+  return Object.fromEntries(version.files.map((file) => [file.path, file.content]));
+}

@@ -33,8 +33,8 @@ export function toPublicJob(job) {
 export async function submitGenerationJob(body, idempotencyKey, context = {}) {
   const { input, priority, delayMs, idempotencyKey: key } =
     validateGenerationRequest(body, idempotencyKey);
-  if (input.assetIds && !context.projectId) {
-    throw badRequest("assetIds can only be used when generating for a project");
+  if ((input.assetIds || input.baseVersionId) && !context.projectId) {
+    throw badRequest("assetIds and baseVersionId can only be used when generating for a project");
   }
   await context.beforeCreate?.(input);
   const id = randomUUID();

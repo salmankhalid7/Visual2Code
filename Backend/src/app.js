@@ -8,7 +8,13 @@ import { redactSecrets } from './lib/redact.js';
 const app = express();
 
 // Parses JSON request bodies into req.body
-app.use(express.json({ limit: '100kb' }));
+// Saving a whole project's code (POST /projects/:id/versions) parses its own,
+// larger body, so skip the default 100kb parser for that one route.
+const parseJson = express.json({ limit: '100kb' });
+const VERSION_SAVE = /^\/projects\/[^/]+\/versions\/?$/;
+app.use((req, res, next) => (
+    req.method === 'POST' && VERSION_SAVE.test(req.path) ? next() : parseJson(req, res, next)
+));
 
 app.get('/', (req, res) => {
     res.send('Hello World!');

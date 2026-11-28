@@ -1,0 +1,67 @@
+"use client";
+
+import Editor, { type OnMount } from "@monaco-editor/react";
+import { useRef, useSyncExternalStore } from "react";
+
+function languageFor(path: string): string {
+  if (path.endsWith(".css")) return "css";
+  if (path.endsWith(".json")) return "json";
+  if (path.endsWith(".html")) return "html";
+  return "javascript"; // .js and .jsx
+}
+
+const darkQuery = "(prefers-color-scheme: dark)";
+function subscribeTheme(callback: () => void) {
+  const query = window.matchMedia(darkQuery);
+  query.addEventListener("change", callback);
+  return () => query.removeEventListener("change", callback);
+}
+
+/**
+ * Monaco editor for one file. Monaco itself is loaded from the jsDelivr
+ * CDN by @monaco-editor/react on first use.
+ */
+export function CodeEditor({
+  path,
+  value,
+  readOnly,
+  onChange,
+}: {
+  path: string;
+  value: string;
+  readOnly: boolean;
+  /** Called with the path of the file that actually changed. */
+  onChange: (path: string, value: string) => void;
+}) {
+  const dark = useSyncExternalStore(subscribeTheme, () => window.matchMedia(darkQuery).matches, () => false);
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+
+  return (
+    <Editor
+      // Monaco keeps one model per path, so undo history survives switching files.
+      path={path}
+      value={value}
+      language={languageFor(path)}
+      theme={dark ? "vs-dark" : "light"}
+      onMount={(editor) => {
+        editorRef.current = editor;
+      }}
+      // While switching files, Monaco can report a change before React has
+      // passed the new `path`, so read the path from the model that changed.
+      onChange={(next) => {
+        const changedPath = editorRef.current?.getModel()?.uri.path.replace(/^\//, "");
+        if (changedPath) onChange(changedPath, next ?? "");
+      }}
+      loading={<p className="p-4 text-sm text-zinc-500">Loading editor…</p>}
+      options={{
+        readOnly,
+        minimap: { enabled: false },
+        fontSize: 13,
+        tabSize: 2,
+        wordWrap: "on",
+        scrollBeyondLastLine: false,
+        automaticLayout: true,
+      }}
+    />
+  );
+}

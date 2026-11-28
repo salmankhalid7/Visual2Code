@@ -8,6 +8,7 @@ import {
   getVersion,
   listProjects,
   listVersions,
+  saveManualVersion,
   startGeneration,
   uploadAsset,
 } from "./projectService.js";
@@ -68,6 +69,11 @@ router.post("/:projectId/generations", async (req, res) => {
 
 router.get("/:projectId/versions", async (req, res) => {
   res.json({ data: await listVersions(req.user, req.params.projectId) });
+});
+
+// Save hand-edited code: { "baseVersionId": "...", "files": { "src/App.jsx": "..." } }
+router.post("/:projectId/versions", express.json({ limit: "2mb" }), async (req, res) => {
+  res.status(201).json({ data: await saveManualVersion(req.user, req.params.projectId, req.body) });
 });
 
 // `latest` or a version ID; includes every file's contents.

@@ -1,0 +1,304 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  getJob,
+  getProject,
+  getVersion,
+  listVersions,
+  saveVersion,
+  startGeneration,
+  uploadAsset,
+  type Job,
+  type ProjectDetail,
+  type Version,
+  type VersionWithFiles,
+} from "@/lib/api";
+import { useSessionUser } from "@/lib/session";
+import { SignIn } from "../SignIn";
+import { StatusBadge } from "../StatusBadge";
+import { ChatPanel, type Attachment } from "./ChatPanel";
+import { FileTree } from "./FileTree";
+import { Preview } from "./Preview";
+
+// Monaco touches `window` on import, so it only loads in the browser.
+const CodeEditor = dynamic(() => import("./CodeEditor").then((m) => m.CodeEditor), {
+  ssr: false,
+  loading: () => <p className="p-4 text-sm text-zinc-500">Loading editor…</p>,
+});
+
+const POLL_MS = 1000;
+const jobKey = (projectId: string) => `v2c.job.${projectId}`;
+
+/** Scaffold files hold the project together; only src/ app code is edited. */
+const isReadOnly = (path: string) => !path.startsWith("src/") || path === "src/main.jsx";
+
+function toMap(version: VersionWithFiles | null): Record<string, string> {
+  return Object.fromEntries((version?.files ?? []).map((file) => [file.path, file.content]));
+}
+
+export function Workspace({ projectId }: { projectId: string }) {
+  const user = useSessionUser();
+  if (user === undefined) return null;
+  if (!user) return <SignIn />;
+  return <WorkspaceView projectId={projectId} />;
+}
+
+function WorkspaceView({ projectId }: { projectId: string }) {
+  const [project, setProject] = useState<ProjectDetail | null>(null);
+  const [versions, setVersions] = useState<Version[]>([]);
+  const [current, setCurrent] = useState<VersionWithFiles | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [activePath, setActivePath] = useState<string | null>(null);
+  const [job, setJob] = useState<Job | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const original = useMemo(() => toMap(current), [current]);
+  const files = useMemo(() => (current ? { ...original, ...drafts } : null), [current, original, drafts]);
+  const modified = useMemo(
+    () => new Set(Object.keys(drafts).filter((path) => drafts[path] !== original[path])),
+    [drafts, original],
+  );
+  const dirty = modified.size > 0;
+
+  const openVersion = useCallback(async (versionId: string) => {
+    const version = await getVersion(projectId, versionId);
+    setCurrent(version);
+    setDrafts({});
+    setActivePath((path) => (path && version.files.some((f) => f.path === path) ? path : "src/App.jsx"));
+  }, [projectId]);
+
+  const refresh = useCallback(async (openLatest: boolean) => {
+    const [detail, list] = await Promise.all([getProject(projectId), listVersions(projectId)]);
+    setProject(detail);
+    setVersions(list);
+    if (openLatest && detail.latestVersion) await openVersion(detail.latestVersion.id);
+  }, [projectId, openVersion]);
+
+  // First load, and resume a job that was running when the page was left.
+  useEffect(() => {
+    let active = true;
+    Promise.all([getProject(projectId), listVersions(projectId)])
+      .then(async ([detail, list]) => {
+        if (!active) return;
+        setProject(detail);
+        setVersions(list);
+        if (detail.latestVersion) await openVersion(detail.latestVersion.id);
+      })
+      .catch((err) => active && setError(err instanceof Error ? err.message : "Could not load the project"));
+
+    let saved: string | null = null;
+    try {
+      saved = window.sessionStorage.getItem(jobKey(projectId));
+    } catch {
+      // Storage unavailable: nothing to resume.
+    }
+    if (saved) {
+      getJob(saved)
+        .then((resumed) => active && setJob(resumed))
+        .catch(() => window.sessionStorage.removeItem(jobKey(projectId)));
+    }
+    return () => {
+      active = false;
+    };
+  }, [projectId, openVersion]);
+
+  // Poll the running job until it finishes.
+  const jobId = job?.id;
+  useEffect(() => {
+    if (!jobId) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const next = await getJob(jobId);
+        if (cancelled) return;
+        if (next.status === "completed" || next.status === "failed" || next.status === "cancelled") {
+          clearInterval(timer);
+          try {
+            window.sessionStorage.removeItem(jobKey(projectId));
+          } catch {
+            // ignore
+          }
+          setJob(null);
+          if (next.status === "failed") setError(next.error ?? "Generation failed");
+          await refresh(next.status === "completed");
+        } else {
+          setJob(next);
+        }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Lost track of the generation");
+      }
+    }, POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [jobId, projectId, refresh]);
+
+  // Warn before leaving with unsaved edits.
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty]);
+
+  async function selectVersion(versionId: string) {
+    if (versionId === current?.id) return;
+    if (dirty && !window.confirm("Discard your unsaved edits?")) return;
+    try {
+      await openVersion(versionId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open that version");
+    }
+  }
+
+  async function save() {
+    if (!current || !files || !dirty) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const source = Object.fromEntries(Object.entries(files).filter(([path]) => !isReadOnly(path)));
+      const saved = await saveVersion(projectId, { baseVersionId: current.id, files: source });
+      setCurrent(saved);
+      setDrafts({});
+      await refresh(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function send(prompt: string, attachments: Attachment[]) {
+    setError(null);
+    try {
+      const assets = await Promise.all(attachments.map((a) => uploadAsset(projectId, a.file, a.label || undefined)));
+      const started = await startGeneration(projectId, {
+        ...(prompt ? { prompt } : {}),
+        ...(assets.length ? { assetIds: assets.map((a) => a.id) } : {}),
+        ...(current ? { baseVersionId: current.id } : {}),
+      });
+      try {
+        window.sessionStorage.setItem(jobKey(projectId), started.id);
+      } catch {
+        // ignore
+      }
+      setJob(started);
+      setProject((p) => (p ? { ...p, status: "GENERATING" } : p));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start the generation");
+      throw err;
+    }
+  }
+
+  const blockedReason = dirty ? "Save or discard your code edits before asking the AI for changes." : null;
+
+  return (
+    <div className="flex h-dvh flex-col">
+      <header className="flex flex-wrap items-center gap-3 border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
+        <Link href="/" className="text-sm text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">← Projects</Link>
+        <h1 className="truncate font-semibold">{project?.name ?? "Loading…"}</h1>
+        {project && <StatusBadge status={job ? "GENERATING" : project.status} />}
+        <div className="ml-auto flex items-center gap-2">
+          {versions.length > 0 && (
+            <>
+              <label htmlFor="version" className="sr-only">Version</label>
+              <select
+                id="version"
+                value={current?.id ?? ""}
+                onChange={(e) => void selectVersion(e.target.value)}
+                className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              >
+                {versions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    v{v.number}{v.id === versions[0]?.id ? " (latest)" : ""}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+          {dirty && (
+            <button
+              onClick={() => setDrafts({})}
+              className="rounded-md px-3 py-1 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+            >
+              Discard
+            </button>
+          )}
+          <button
+            onClick={() => void save()}
+            disabled={!dirty || saving}
+            className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
+          >
+            {saving ? "Saving…" : dirty ? `Save (${modified.size})` : "Saved"}
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div role="alert" className="flex items-start gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          <p className="flex-1">{error}</p>
+          <button onClick={() => setError(null)} aria-label="Dismiss error">×</button>
+        </div>
+      )}
+
+      <main className="grid min-h-0 flex-1 grid-cols-1 overflow-auto lg:grid-cols-[300px_minmax(0,1fr)_minmax(0,1fr)] lg:overflow-hidden">
+        <div className="h-[70vh] border-b border-zinc-200 lg:h-auto lg:min-h-0 lg:border-r lg:border-b-0 dark:border-zinc-800">
+          <ChatPanel
+            versions={versions}
+            currentVersionId={current?.id ?? null}
+            job={job}
+            blockedReason={blockedReason}
+            onSend={send}
+            onSelectVersion={(id) => void selectVersion(id)}
+          />
+        </div>
+
+        <div className="flex h-[70vh] min-h-0 border-b border-zinc-200 lg:h-auto lg:border-r lg:border-b-0 dark:border-zinc-800">
+          {files ? (
+            <>
+              <div className="w-44 shrink-0 border-r border-zinc-200 dark:border-zinc-800">
+                <FileTree
+                  paths={Object.keys(files)}
+                  active={activePath}
+                  modified={modified}
+                  readOnly={isReadOnly}
+                  onSelect={setActivePath}
+                />
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col">
+                <p className="border-b border-zinc-200 px-3 py-1.5 font-mono text-xs text-zinc-500 dark:border-zinc-800">
+                  {activePath}
+                  {activePath && isReadOnly(activePath) && " (read-only)"}
+                </p>
+                <div className="min-h-0 flex-1">
+                  {activePath && activePath in files && (
+                    <CodeEditor
+                      path={activePath}
+                      value={files[activePath]}
+                      readOnly={isReadOnly(activePath) || Boolean(job)}
+                      onChange={(path, value) => {
+                        if (isReadOnly(path) || !(path in original)) return;
+                        setDrafts((d) => ({ ...d, [path]: value }));
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <p className="p-6 text-sm text-zinc-500">The code appears here once it is generated.</p>
+          )}
+        </div>
+
+        <div className="h-[70vh] lg:h-auto lg:min-h-0">
+          <Preview files={files} />
+        </div>
+      </main>
+    </div>
+  );
+}
