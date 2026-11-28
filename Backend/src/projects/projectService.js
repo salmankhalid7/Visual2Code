@@ -48,31 +48,70 @@ function requireId(id, label) {
   if (!isValidJobId(id)) throw badRequest(`Invalid ${label} ID`);
 }
 
-/** Loads a project the user owns, or 404 (never 403, to avoid leaking IDs). */
-async function findOwnedProject(user, projectId) {
+/**
+ * `access` describes the caller (see auth/currentUser.js accessFrom):
+ * { user, organizationId, role }. organizationId is the team selected in
+ * Clerk's organization switcher, or null for the personal workspace.
+ *
+ * A caller sees exactly the projects of their current workspace:
+ * - personal: projects they own that belong to no team;
+ * - team: every project of that team (Clerk vouches for membership).
+ */
+export function workspaceFilter(access) {
+  return access.organizationId
+    ? { organizationId: access.organizationId }
+    : { organizationId: null, userId: access.user.id };
+}
+
+/** Loads a project in the caller's workspace, or 404 (never 403, to avoid leaking IDs). */
+async function findAccessibleProject(access, projectId) {
   requireId(projectId, "project");
   const project = await prisma.project.findFirst({
-    where: { id: projectId, userId: user.id, archivedAt: null },
+    where: { id: projectId, archivedAt: null, ...workspaceFilter(access) },
   });
   if (!project) throw notFound("Project not found");
   return project;
 }
 
-export async function createProject(user, body) {
+export async function createProject(access, body) {
   const data = validateCreateProject(body);
-  return prisma.project.create({ data: { ...data, userId: user.id } });
-}
-
-export function listProjects(user) {
-  return prisma.project.findMany({
-    where: { userId: user.id, archivedAt: null },
-    orderBy: { updatedAt: "desc" },
-    take: 100,
+  return prisma.project.create({
+    data: { ...data, userId: access.user.id, organizationId: access.organizationId ?? null },
   });
 }
 
-export async function getProject(user, projectId) {
-  const project = await findOwnedProject(user, projectId);
+export async function listProjects(access) {
+  const projects = await prisma.project.findMany({
+    where: { archivedAt: null, ...workspaceFilter(access) },
+    orderBy: { updatedAt: "desc" },
+    take: 100,
+  });
+  // Lets the dashboard show a Delete button only where it would work.
+  return projects.map((project) => ({ ...project, canDelete: canDeleteProject(access, project) }));
+}
+
+/** Personal projects: the owner. Team projects: team admins and the creator. */
+export function canDeleteProject(access, project) {
+  if (!project.organizationId) return project.userId === access.user.id;
+  return access.role === "org:admin" || project.userId === access.user.id;
+}
+
+/**
+ * Removes a project from its workspace (soft delete: archivedAt is set and it
+ * disappears from every API). In a team, only admins and the person who
+ * created the project may do this.
+ */
+export async function archiveProject(access, projectId) {
+  const project = await findAccessibleProject(access, projectId);
+  if (!canDeleteProject(access, project)) {
+    throw httpError(403, "Only team admins and the project's creator can delete it");
+  }
+  rejectWhileGenerating(project, "deleting the project");
+  await prisma.project.update({ where: { id: project.id }, data: { archivedAt: new Date() } });
+}
+
+export async function getProject(access, projectId) {
+  const project = await findAccessibleProject(access, projectId);
   const [assets, latestVersion] = await Promise.all([
     prisma.asset.findMany({ where: { projectId }, orderBy: { createdAt: "asc" } }),
     prisma.projectVersion.findFirst({ where: { projectId }, orderBy: { number: "desc" } }),
@@ -84,8 +123,8 @@ export async function getProject(user, projectId) {
   };
 }
 
-export async function uploadAsset(user, projectId, { buffer, originalName, label }) {
-  await findOwnedProject(user, projectId);
+export async function uploadAsset(access, projectId, { buffer, originalName, label }) {
+  await findAccessibleProject(access, projectId);
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw badRequest("Send the image bytes as the request body with an image/* Content-Type");
   }
@@ -104,7 +143,7 @@ export async function uploadAsset(user, projectId, { buffer, originalName, label
       data: {
         ...stored,
         projectId,
-        userId: user.id,
+        userId: access.user.id,
         originalName: validateOriginalName(originalName),
         label: cleanLabel,
       },
@@ -116,19 +155,19 @@ export async function uploadAsset(user, projectId, { buffer, originalName, label
   }
 }
 
-export async function getAssetContent(user, projectId, assetId) {
-  await findOwnedProject(user, projectId);
+export async function getAssetContent(access, projectId, assetId) {
+  await findAccessibleProject(access, projectId);
   requireId(assetId, "asset");
   const asset = await prisma.asset.findFirst({ where: { id: assetId, projectId } });
   if (!asset) throw notFound("Asset not found");
   return { asset, buffer: await readStoredFile(asset.storageKey) };
 }
 
-export async function startGeneration(user, projectId, body, idempotencyKey) {
-  const project = await findOwnedProject(user, projectId);
+export async function startGeneration(access, projectId, body, idempotencyKey) {
+  const project = await findAccessibleProject(access, projectId);
 
   const { job, created } = await submitGenerationJob(body, idempotencyKey, {
-    userId: user.id,
+    userId: access.user.id,
     projectId: project.id,
     beforeCreate: async (input) => {
       if (input.assetIds) {
@@ -148,8 +187,8 @@ export async function startGeneration(user, projectId, body, idempotencyKey) {
   return { job, created };
 }
 
-export async function listVersions(user, projectId) {
-  await findOwnedProject(user, projectId);
+export async function listVersions(access, projectId) {
+  await findAccessibleProject(access, projectId);
   const versions = await prisma.projectVersion.findMany({
     where: { projectId },
     orderBy: { number: "desc" },
@@ -158,8 +197,8 @@ export async function listVersions(user, projectId) {
 }
 
 /** `versionId` may be a version UUID or "latest". */
-export async function getVersion(user, projectId, versionId) {
-  await findOwnedProject(user, projectId);
+export async function getVersion(access, projectId, versionId) {
+  await findAccessibleProject(access, projectId);
   if (versionId !== "latest") requireId(versionId, "version");
 
   const version = await prisma.projectVersion.findFirst({
@@ -175,8 +214,8 @@ export async function getVersion(user, projectId, versionId) {
  * Saves code edited by hand as a new version. `files` is the complete set of
  * src/ files; scaffold files are carried over from the base version.
  */
-export async function saveManualVersion(user, projectId, body) {
-  const project = await findOwnedProject(user, projectId);
+export async function saveManualVersion(access, projectId, body) {
+  const project = await findAccessibleProject(access, projectId);
   rejectWhileGenerating(project, "saving");
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw badRequest("Request body must be a JSON object");
@@ -214,7 +253,7 @@ export async function saveManualVersion(user, projectId, body) {
     projectId,
     parentId: baseVersionId,
     source: ProjectVersionSource.MANUAL_EDIT,
-    createdById: user.id,
+    createdById: access.user.id,
     files: saved,
   });
   return toPublicVersionWithFiles(version, saved);
@@ -225,8 +264,8 @@ export async function saveManualVersion(user, projectId, body) {
  * ROLLBACK version. History is never rewritten: the versions in between
  * stay, and the restore can itself be undone by restoring again.
  */
-export async function restoreVersion(user, projectId, versionId) {
-  const project = await findOwnedProject(user, projectId);
+export async function restoreVersion(access, projectId, versionId) {
+  const project = await findAccessibleProject(access, projectId);
   rejectWhileGenerating(project, "restoring a version");
   requireId(versionId, "version");
 
@@ -242,7 +281,7 @@ export async function restoreVersion(user, projectId, versionId) {
     projectId,
     parentId: target.id,
     source: ProjectVersionSource.ROLLBACK,
-    createdById: user.id,
+    createdById: access.user.id,
     meta: { restoredFromId: target.id, restoredFromNumber: target.number },
     files,
   });
@@ -254,8 +293,8 @@ export async function restoreVersion(user, projectId, versionId) {
  * Files sit in one top-level folder so unzipping doesn't spill into the
  * current directory. `versionId` may be "latest".
  */
-export async function exportVersion(user, projectId, versionId) {
-  const project = await findOwnedProject(user, projectId);
+export async function exportVersion(access, projectId, versionId) {
+  const project = await findAccessibleProject(access, projectId);
   if (versionId !== "latest") requireId(versionId, "version");
   const version = await prisma.projectVersion.findFirst({
     where: versionId === "latest" ? { projectId } : { id: versionId, projectId },

@@ -11,15 +11,35 @@ datasource db {
   provider = "postgresql"
 }
 
+// Sign-in, passwords, social logins and sessions all live in Clerk. This row
+// links a Clerk user (clerkId) to the app's own data. It is created the first
+// time a Clerk user calls the API (src/auth/clerkUsers.js); users who existed
+// before Clerk are linked by their verified email instead.
 model User {
   id             Int              @id @default(autoincrement())
+  clerkId        String?          @unique
   email          String           @unique
   name           String?
+  imageUrl       String?
   createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @default(now()) @updatedAt
   generationJobs GenerationJob[]
   projects       Project[]
   versions       ProjectVersion[]
   assets         Asset[]
+}
+
+// A team (Clerk Organization). Membership and roles are managed by Clerk and
+// arrive with each request in the session token; this row only anchors the
+// team's projects.
+model Organization {
+  id        String    @id @default(uuid()) @db.Uuid
+  clerkId   String    @unique
+  name      String
+  slug      String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @default(now()) @updatedAt
+  projects  Project[]
 }
 
 enum GenerationJobStatus {
@@ -55,10 +75,20 @@ enum ProjectStatus {
   FAILED
 }
 
+// A project lives in one workspace:
+// - personal: organizationId is null and only `userId` (the owner) can see it;
+// - team: organizationId is set, every member of that Clerk Organization can
+//   see it, and `userId` records who created it.
+// When a user is deleted their personal projects are deleted explicitly
+// (src/auth/clerkWebhooks.js); team projects stay with the team, so the
+// creator link becomes null instead of cascading.
 model Project {
   id     String @id @default(uuid()) @db.Uuid
-  userId Int
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId Int?
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  organizationId String?       @db.Uuid
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   name        String
   description String?
@@ -79,6 +109,7 @@ model Project {
 
   @@index([userId, createdAt])
   @@index([userId, archivedAt])
+  @@index([organizationId, archivedAt])
 }
 
 enum ProjectVersionSource {

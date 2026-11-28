@@ -1,7 +1,8 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import app from "../src/app.js";
+import { createApp } from "../src/app.js";
+import { createTestClerk } from "./helpers/clerkTokens.js";
 import { prisma } from "../src/prisma.js";
 import { connectRedis, closeRedis, getRedisClient } from "../src/redis/connection.js";
 import { closeGenerationQueue, getGenerationQueue } from "../src/queues/generationQueue.js";
@@ -19,6 +20,29 @@ let workerResources;
 let server;
 let baseUrl;
 let resourcesClosed = false;
+const testClerk = createTestClerk();
+const testClerkUserId = `user_integration_${randomUUID()}`;
+// Stands in for Clerk's API when the app looks up a new user's email.
+const fakeClerk = {
+  users: {
+    getUser: async (id) => ({
+      id,
+      primaryEmailAddressId: "idn_1",
+      emailAddresses: [{ id: "idn_1", emailAddress: `${id}@example.test`, verification: { status: "verified" } }],
+      firstName: "Integration",
+      lastName: "Test",
+    }),
+  },
+  organizations: {
+    getOrganization: async ({ organizationId }) => ({ id: organizationId, name: "Integration Team", slug: "integration-team" }),
+  },
+};
+
+/** fetch() against the test server as the signed-in test user. */
+function api(path, init = {}) {
+  const token = testClerk.sessionToken(testClerkUserId);
+  return fetch(`${baseUrl}${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } });
+}
 
 async function waitForStatus(jobId, status, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
@@ -48,12 +72,57 @@ before(async () => {
     }
     return processGenerationJob(job);
   });
-  server = app.listen(0);
+  server = createApp({ clerkOptions: testClerk.middlewareOptions, clerk: fakeClerk }).listen(0);
   await new Promise((resolve, reject) => {
     server.once("listening", resolve);
     server.once("error", reject);
   });
   baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+test("projects are isolated by personal and team workspace", { skip: skipReason }, async () => {
+  const alice = `user_alice_${randomUUID()}`;
+  const bob = `user_bob_${randomUUID()}`;
+  const team = { id: `org_${randomUUID()}`, slug: "integration-team" };
+  const as = (clerkUserId, org) => (path, init = {}) => fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: {
+      ...init.headers,
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      Authorization: `Bearer ${testClerk.sessionToken(clerkUserId, org ? { org } : {})}`,
+    },
+  });
+  const alicePersonal = as(alice);
+  const aliceAdmin = as(alice, { ...team, role: "admin" });
+  const bobPersonal = as(bob);
+  const bobMember = as(bob, { ...team, role: "member" });
+  const create = async (call, name) => (await (await call("/projects", { method: "POST", body: JSON.stringify({ name }) })).json()).data;
+  const names = async (call) => (await (await call("/projects")).json()).data.map((project) => project.name).sort();
+
+  try {
+    const mine = await create(alicePersonal, "alice personal");
+    const shared = await create(aliceAdmin, "team project");
+    await create(bobMember, "bob team project");
+
+    assert.deepEqual(await names(alicePersonal), ["alice personal"]);
+    assert.deepEqual(await names(bobPersonal), [], "Bob cannot see Alice's personal project");
+    assert.deepEqual(await names(bobMember), ["bob team project", "team project"], "team members share projects");
+    assert.equal((await bobMember(`/projects/${mine.id}`)).status, 404, "personal projects stay out of the team");
+    assert.equal((await alicePersonal(`/projects/${shared.id}`)).status, 404, "team projects only open inside the team");
+
+    assert.equal((await bobMember(`/projects/${shared.id}`, { method: "DELETE" })).status, 403, "members can't delete others' projects");
+    assert.equal((await aliceAdmin(`/projects/${shared.id}`, { method: "DELETE" })).status, 204, "admins can");
+    assert.deepEqual(await names(bobMember), ["bob team project"]);
+  } finally {
+    await prisma.organization.deleteMany({ where: { clerkId: team.id } });
+    await prisma.project.deleteMany({ where: { user: { clerkId: { in: [alice, bob] } } } });
+    await prisma.user.deleteMany({ where: { clerkId: { in: [alice, bob] } } });
+  }
+});
+
+test("job routes reject requests without a session", { skip: skipReason }, async () => {
+  const response = await fetch(`${baseUrl}/jobs/generation/${randomUUID()}`);
+  assert.equal(response.status, 401);
 });
 
 test("connects Redis and initializes the generation queue", { skip: skipReason }, async () => {
@@ -63,7 +132,7 @@ test("connects Redis and initializes the generation queue", { skip: skipReason }
 
 test("submits a generation job and persists progress and result", { skip: skipReason }, async () => {
   const idempotencyKey = randomUUID();
-  const response = await fetch(`${baseUrl}/jobs/generation`, {
+  const response = await api(`/jobs/generation`, {
     method: "POST",
     headers: { "content-type": "application/json", "idempotency-key": idempotencyKey },
     body: JSON.stringify({ prompt: "integration:success" }),
@@ -72,7 +141,7 @@ test("submits a generation job and persists progress and result", { skip: skipRe
   const { data: submitted } = await response.json();
   createdJobIds.add(submitted.id);
 
-  const duplicateResponse = await fetch(`${baseUrl}/jobs/generation`, {
+  const duplicateResponse = await api(`/jobs/generation`, {
     method: "POST",
     headers: { "content-type": "application/json", "idempotency-key": idempotencyKey },
     body: JSON.stringify({ prompt: "integration:success" }),
@@ -85,32 +154,32 @@ test("submits a generation job and persists progress and result", { skip: skipRe
   assert.ok(completed.startedAt);
   assert.ok(completed.completedAt);
 
-  const resultResponse = await fetch(`${baseUrl}/jobs/generation/${submitted.id}/result`);
+  const resultResponse = await api(`/jobs/generation/${submitted.id}/result`);
   assert.equal(resultResponse.status, 200);
   const result = await resultResponse.json();
   assert.equal(result.data.result.message, "Mock generation completed");
 
-  const statusResponse = await fetch(`${baseUrl}/jobs/generation/${submitted.id}`);
+  const statusResponse = await api(`/jobs/generation/${submitted.id}`);
   assert.equal(statusResponse.status, 200);
   assert.equal((await statusResponse.json()).data.status, "completed");
 
-  const progressResponse = await fetch(`${baseUrl}/jobs/generation/${submitted.id}/progress`);
+  const progressResponse = await api(`/jobs/generation/${submitted.id}/progress`);
   assert.equal(progressResponse.status, 200);
   assert.equal((await progressResponse.json()).data.progress, 100);
 });
 
 test("rejects invalid requests and returns not found for missing jobs", { skip: skipReason }, async () => {
-  const invalidResponse = await fetch(`${baseUrl}/jobs/generation`, {
+  const invalidResponse = await api(`/jobs/generation`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ prompt: "", unexpected: true }),
   });
   assert.equal(invalidResponse.status, 400);
 
-  const missingResponse = await fetch(`${baseUrl}/jobs/generation/${randomUUID()}`);
+  const missingResponse = await api(`/jobs/generation/${randomUUID()}`);
   assert.equal(missingResponse.status, 404);
 
-  const invalidIdResponse = await fetch(`${baseUrl}/jobs/generation/not-a-uuid`);
+  const invalidIdResponse = await api(`/jobs/generation/not-a-uuid`);
   assert.equal(invalidIdResponse.status, 400);
 });
 
@@ -131,7 +200,7 @@ test("recovers a PostgreSQL job missing from Redis", { skip: skipReason }, async
 
 test("retries a transient processor failure and persists terminal failures", { skip: skipReason }, async () => {
   for (const prompt of ["integration:retry", "integration:fail"]) {
-    const response = await fetch(`${baseUrl}/jobs/generation`, {
+    const response = await api(`/jobs/generation`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ prompt }),
@@ -152,7 +221,7 @@ test("retries a transient processor failure and persists terminal failures", { s
 });
 
 test("cancels a delayed job before processing", { skip: skipReason }, async () => {
-  const response = await fetch(`${baseUrl}/jobs/generation`, {
+  const response = await api(`/jobs/generation`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ prompt: "integration:cancel", delayMs: 60_000 }),
@@ -160,7 +229,7 @@ test("cancels a delayed job before processing", { skip: skipReason }, async () =
   const { data } = await response.json();
   createdJobIds.add(data.id);
 
-  const cancellation = await fetch(`${baseUrl}/jobs/generation/${data.id}`, { method: "DELETE" });
+  const cancellation = await api(`/jobs/generation/${data.id}`, { method: "DELETE" });
   assert.equal(cancellation.status, 200);
   assert.equal((await cancellation.json()).data.status, "cancelled");
 });
@@ -188,6 +257,9 @@ after(async () => {
   }
   if (!resourcesClosed && createdJobIds.size > 0) {
     await prisma.generationJob.deleteMany({ where: { id: { in: [...createdJobIds] } } });
+  }
+  if (!resourcesClosed) {
+    await prisma.user.deleteMany({ where: { clerkId: testClerkUserId } });
   }
   if (!resourcesClosed) {
     await workerResources?.worker.close();

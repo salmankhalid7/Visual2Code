@@ -90,6 +90,20 @@ export function readEnv(source = process.env) {
 
   const port = int("PORT", 3000, { min: 1, max: 65_535 });
 
+  // Clerk (authentication). The keys come from the Clerk dashboard: API keys.
+  // Only the API server needs them, so they are checked by
+  // clerkConfigProblems() at API startup rather than here (the worker never
+  // authenticates anyone).
+  const clerkSecretKey = readString(source, "CLERK_SECRET_KEY", undefined);
+  const clerkPublishableKey = readString(source, "CLERK_PUBLISHABLE_KEY", undefined);
+  // Origins allowed to have issued a session token (the token's `azp` claim):
+  // the frontend's URL(s). Stops tokens minted for another site being replayed.
+  const clerkAuthorizedParties = readString(
+    source,
+    "CLERK_AUTHORIZED_PARTIES",
+    nodeEnv === "production" ? "" : "http://localhost:3001",
+  ).split(",").map((origin) => origin.trim()).filter(Boolean);
+
   const aiProvider = readString(source, "AI_PROVIDER", "mock").toLowerCase();
   if (!AI_PROVIDERS.has(aiProvider)) {
     problems.push(`AI_PROVIDER must be one of ${[...AI_PROVIDERS].join(", ")} (received "${aiProvider}")`);
@@ -116,6 +130,15 @@ export function readEnv(source = process.env) {
     nodeEnv,
     port,
     logLevel,
+
+    clerkSecretKey,
+    clerkPublishableKey,
+    clerkAuthorizedParties,
+    // Optional: verify session tokens with this PEM public key instead of
+    // fetching Clerk's JWKS (Dashboard: API keys > Show JWT public key).
+    clerkJwtKey: readString(source, "CLERK_JWT_KEY", undefined),
+    // Set to enable POST /webhooks/clerk (Dashboard: Webhooks > Signing secret).
+    clerkWebhookSigningSecret: readString(source, "CLERK_WEBHOOK_SIGNING_SECRET", undefined),
 
     redisUrl,
     // BullMQ prefixes every key it owns. Keeps queues from different apps in
@@ -176,10 +199,33 @@ export const envProblems = resolved.problems;
  * Fail fast on bad configuration instead of surfacing it as a confusing
  * runtime error deep inside ioredis or BullMQ.
  */
-export function assertValidEnv() {
-  if (envProblems.length > 0) {
-    const error = new Error(`Invalid environment configuration:\n- ${envProblems.join("\n- ")}`);
+export function assertValidEnv({ api = false } = {}) {
+  const problems = api ? [...envProblems, ...clerkConfigProblems(env)] : envProblems;
+  if (problems.length > 0) {
+    const error = new Error(`Invalid environment configuration:\n- ${problems.join("\n- ")}`);
     error.code = "INVALID_ENV";
     throw error;
   }
+}
+
+/** Settings the API server needs to authenticate requests with Clerk. */
+export function clerkConfigProblems(values) {
+  const problems = [];
+  if (!values.clerkSecretKey?.startsWith("sk_")) {
+    problems.push("CLERK_SECRET_KEY is required (Clerk Dashboard > API keys; starts with sk_test_ or sk_live_)");
+  }
+  if (!values.clerkPublishableKey?.startsWith("pk_")) {
+    problems.push("CLERK_PUBLISHABLE_KEY is required (Clerk Dashboard > API keys; starts with pk_test_ or pk_live_)");
+  }
+  if (values.clerkAuthorizedParties.length === 0) {
+    problems.push("CLERK_AUTHORIZED_PARTIES is required in production: the frontend URL, e.g. https://app.example.com");
+  }
+  for (const origin of values.clerkAuthorizedParties) {
+    try {
+      if (new URL(origin).origin !== origin) throw new Error("not an origin");
+    } catch {
+      problems.push(`CLERK_AUTHORIZED_PARTIES entries must be origins like https://app.example.com (received "${origin}")`);
+    }
+  }
+  return problems;
 }

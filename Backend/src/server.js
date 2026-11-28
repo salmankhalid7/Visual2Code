@@ -12,7 +12,8 @@ let shuttingDown = false;
 
 async function startServer() {
   try {
-    assertValidEnv();
+    // The API also needs the Clerk keys to authenticate requests.
+    assertValidEnv({ api: true });
     await prisma.$connect();
     await prisma.$queryRaw`SELECT 1`;
     await prisma.generationJob.count();

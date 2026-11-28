@@ -10,6 +10,10 @@ export type Project = {
   framework: string;
   sourceType: string;
   status: ProjectStatus;
+  /** Who created it (null if that account was deleted). */
+  userId: number | null;
+  /** The team it belongs to; null for a personal project. */
+  organizationId: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -61,12 +65,21 @@ export type Job = {
 
 type Data<T> = { data: T };
 
-export async function listProjects(): Promise<Project[]> {
-  return (await apiFetch<Data<Project[]>>("/projects")).data;
+/** A project in the dashboard list, with whether the caller may delete it. */
+export type ProjectListItem = Project & { canDelete: boolean };
+
+/** Projects of the current workspace (personal, or the team selected in Clerk). */
+export async function listProjects(): Promise<ProjectListItem[]> {
+  return (await apiFetch<Data<ProjectListItem[]>>("/projects")).data;
 }
 
 export async function createProject(input: { name: string; description?: string }): Promise<Project> {
   return (await apiFetch<Data<Project>>("/projects", { method: "POST", body: JSON.stringify(input) })).data;
+}
+
+/** Deletes a project. In a team, only admins and the project's creator may. */
+export async function deleteProject(id: string): Promise<void> {
+  await apiFetch<void>(`/projects/${id}`, { method: "DELETE" });
 }
 
 export async function getProject(id: string): Promise<ProjectDetail> {

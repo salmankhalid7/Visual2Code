@@ -1,26 +1,33 @@
 "use client";
 
+import { useAuth, useOrganization } from "@clerk/nextjs";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { createProject, listProjects, type Project } from "@/lib/api";
-import { setSessionUser, useSessionUser } from "@/lib/session";
-import { SignIn } from "./SignIn";
+import { createProject, deleteProject, listProjects, type ProjectListItem } from "@/lib/api";
+import { AppHeader } from "./AppHeader";
 import { StatusBadge } from "./StatusBadge";
 
+/** The signed-in home page: projects of the current workspace. */
 export function Dashboard() {
-  const user = useSessionUser();
-  if (user === undefined) return null; // first client render, session not read yet
-  if (!user) return <SignIn />;
-  return <ProjectList email={user.email} />;
+  const { userId, orgId } = useAuth();
+  return (
+    <div className="flex flex-1 flex-col">
+      <AppHeader />
+      {/* A new workspace (or user) starts with a fresh list. */}
+      <ProjectList key={`${userId}:${orgId ?? "personal"}`} />
+    </div>
+  );
 }
 
-function ProjectList({ email }: { email: string }) {
+function ProjectList() {
   const router = useRouter();
-  const [projects, setProjects] = useState<Project[] | null>(null);
+  const { organization } = useOrganization();
+  const [projects, setProjects] = useState<ProjectListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -45,17 +52,29 @@ function ProjectList({ email }: { email: string }) {
     }
   }
 
+  async function onDelete(project: ProjectListItem) {
+    const where = organization ? ` It will be removed for everyone in ${organization.name}.` : "";
+    if (!window.confirm(`Delete "${project.name}"?${where}`)) return;
+    setDeleting(project.id);
+    setError(null);
+    try {
+      await deleteProject(project.id);
+      setProjects((list) => list?.filter((p) => p.id !== project.id) ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete the project");
+    } finally {
+      setDeleting(null);
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-4xl px-4 py-10">
-      <header className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold tracking-tight">Projects</h1>
-        <div className="flex items-center gap-3 text-sm text-zinc-500">
-          <span className="truncate">{email}</span>
-          <button onClick={() => setSessionUser(null)} className="underline hover:text-zinc-900 dark:hover:text-zinc-100">
-            Sign out
-          </button>
-        </div>
-      </header>
+      <h1 className="text-2xl font-semibold tracking-tight">{organization ? organization.name : "Your projects"}</h1>
+      <p className="mt-1 text-sm text-zinc-500">
+        {organization
+          ? "Team workspace: everyone in this team can open and edit these projects."
+          : "Personal workspace: only you can see these projects."}
+      </p>
 
       <form onSubmit={onCreate} className="mt-8 flex flex-col gap-2 sm:flex-row">
         <label htmlFor="project-name" className="sr-only">New project name</label>
@@ -85,17 +104,24 @@ function ProjectList({ email }: { email: string }) {
           <li className="p-4 text-sm text-zinc-500">No projects yet. Create one to upload your first screenshot.</li>
         )}
         {projects?.map((project) => (
-          <li key={project.id}>
-            <Link
-              href={`/projects/${project.id}`}
-              className="flex items-center justify-between gap-4 p-4 hover:bg-zinc-50 dark:hover:bg-zinc-900"
-            >
+          <li key={project.id} className="flex items-center gap-2 pr-3 hover:bg-zinc-50 dark:hover:bg-zinc-900">
+            <Link href={`/projects/${project.id}`} className="flex min-w-0 flex-1 items-center justify-between gap-4 p-4">
               <div className="min-w-0">
                 <p className="truncate font-medium">{project.name}</p>
                 <p className="text-xs text-zinc-500">Updated {new Date(project.updatedAt).toLocaleString()}</p>
               </div>
               <StatusBadge status={project.status} />
             </Link>
+            {project.canDelete && (
+              <button
+                onClick={() => void onDelete(project)}
+                disabled={deleting === project.id}
+                aria-label={`Delete ${project.name}`}
+                className="rounded-md px-2 py-1 text-sm text-zinc-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40 dark:hover:bg-red-950 dark:hover:text-red-300"
+              >
+                {deleting === project.id ? "Deleting…" : "Delete"}
+              </button>
+            )}
           </li>
         ))}
       </ul>

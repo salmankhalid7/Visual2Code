@@ -1,4 +1,4 @@
-import { getSessionUser } from "../session";
+import { getToken } from "@clerk/nextjs";
 
 const BROWSER_API_PREFIX = "/api";
 
@@ -42,8 +42,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 }
 
 /**
- * Fetch a file (e.g. a ZIP export) from the backend. A plain <a href> can't
- * send the X-User-Id header, so downloads go through fetch and a Blob.
+ * Fetch a file (e.g. a ZIP export) from the backend. Going through fetch
+ * rather than a plain <a href> sends the session token and lets the page show
+ * errors (401, 404) inline instead of navigating to a JSON error body.
  */
 export async function apiDownload(path: string): Promise<{ blob: Blob; filename: string | null }> {
   const response = await request(path, { headers: { Accept: "*/*" } });
@@ -52,16 +53,31 @@ export async function apiDownload(path: string): Promise<{ blob: Blob; filename:
   return { blob: await response.blob(), filename };
 }
 
-/** Sends the request with the session header; throws ApiError for non-2xx. */
+/**
+ * The signed-in user's Clerk session token. It is short-lived (about a
+ * minute); Clerk caches and refreshes it, so asking per request is cheap.
+ * The token also names the team selected in the organization switcher,
+ * which is how the backend knows which workspace a request is for.
+ */
+async function sessionToken(): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    return await getToken();
+  } catch {
+    // Clerk not loaded (offline, blocked script): the backend answers 401.
+    return null;
+  }
+}
+
+/** Sends the request with the session token; throws ApiError for non-2xx. */
 async function request(path: string, init?: RequestInit): Promise<Response> {
-  // Temporary identity stub; see lib/session.ts.
-  const user = getSessionUser();
+  const token = await sessionToken();
   const response = await fetch(buildUrl(path), {
     ...init,
     headers: {
       Accept: "application/json",
       ...(typeof init?.body === "string" ? { "Content-Type": "application/json" } : {}),
-      ...(user ? { "X-User-Id": String(user.id) } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
   });

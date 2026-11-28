@@ -1,9 +1,11 @@
 "use client";
 
+import { useAuth, UserButton } from "@clerk/nextjs";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ApiError,
   getJob,
   getProject,
   getVersion,
@@ -18,8 +20,7 @@ import {
   type Version,
   type VersionWithFiles,
 } from "@/lib/api";
-import { useSessionUser } from "@/lib/session";
-import { SignIn } from "../SignIn";
+import { AppHeader } from "../AppHeader";
 import { StatusBadge } from "../StatusBadge";
 import { ChatPanel, type Attachment } from "./ChatPanel";
 import { FileTree } from "./FileTree";
@@ -42,13 +43,32 @@ function toMap(version: VersionWithFiles | null): Record<string, string> {
 }
 
 export function Workspace({ projectId }: { projectId: string }) {
-  const user = useSessionUser();
-  if (user === undefined) return null;
-  if (!user) return <SignIn />;
-  return <WorkspaceView projectId={projectId} />;
+  // proxy.ts already requires sign-in for /projects. Keyed by user and
+  // workspace so switching either starts from a clean state.
+  const { isLoaded, userId, orgId } = useAuth();
+  if (!isLoaded) return null;
+  return <WorkspaceView key={`${userId}:${orgId ?? "personal"}`} projectId={projectId} />;
+}
+
+/** Shown when the project isn't in the workspace selected in the switcher. */
+function NotInWorkspace() {
+  return (
+    <div className="flex flex-1 flex-col">
+      <AppHeader />
+      <div role="alert" className="mx-auto mt-24 w-full max-w-md space-y-3 px-4 text-sm">
+        <h1 className="text-lg font-semibold">Project not found here</h1>
+        <p className="text-zinc-600 dark:text-zinc-400">
+          It may belong to another workspace: use the switcher above to pick the team (or your personal workspace)
+          it was created in. It may also have been deleted, or you may no longer be a member of its team.
+        </p>
+        <Link href="/" className="inline-block underline">Back to projects</Link>
+      </div>
+    </div>
+  );
 }
 
 function WorkspaceView({ projectId }: { projectId: string }) {
+  const [notFound, setNotFound] = useState(false);
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [versions, setVersions] = useState<Version[]>([]);
   const [current, setCurrent] = useState<VersionWithFiles | null>(null);
@@ -93,7 +113,11 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         setVersions(list);
         if (detail.latestVersion) await openVersion(detail.latestVersion.id);
       })
-      .catch((err) => active && setError(err instanceof Error ? err.message : "Could not load the project"));
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 404) setNotFound(true);
+        else setError(err instanceof Error ? err.message : "Could not load the project");
+      });
 
     let saved: string | null = null;
     try {
@@ -236,6 +260,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
 
   const blockedReason = dirty ? "Save or discard your code edits before asking the AI for changes." : null;
 
+  if (notFound) return <NotInWorkspace />;
+
   return (
     <div className="flex h-dvh flex-col">
       <header className="flex flex-wrap items-center gap-3 border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
@@ -296,6 +322,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           >
             {saving ? "Saving…" : dirty ? `Save (${modified.size})` : "Saved"}
           </button>
+          <UserButton />
         </div>
       </header>
 

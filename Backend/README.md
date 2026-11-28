@@ -147,17 +147,16 @@ the same Redis and database.
 ## Job API
 
 All responses use `{ "data": ... }` on success and `{ "error": "..." }` on
-failure. No authentication middleware exists in this project. These endpoints
-therefore do not provide ownership checks and must not be exposed publicly
-until an authentication/authorization layer is added. `userId` is never
-accepted from request input; the persisted user relation is nullable for future
-integration.
+failure. Every job route requires a signed-in user (see
+[Authentication](#authentication-clerk)); a job belongs to the user who created it,
+and another user's job ID answers `404`. `userId` is never accepted from
+request input.
 
 Create a job (`202` for a new job, `200` when the `Idempotency-Key` already
 exists):
 
 ```sh
-curl -X POST http://localhost:3000/jobs/generation \
+curl -X POST http://localhost:3000/jobs/generation -H "Authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
   -H 'idempotency-key: request-unique-id' \
   -d '{"prompt":"Generate a sample design","metadata":{"style":"minimal"},"priority":5}'
@@ -218,16 +217,81 @@ test-only queue name/prefix so tests cannot consume application jobs.
 - **Shutdown timeout:** check active processing/database requests; increase
   `SHUTDOWN_TIMEOUT_MS` only when longer graceful completion is intended.
 
+## Authentication (Clerk)
+
+Sign-up, sign-in, passwords, social logins, sessions, account settings and
+teams are handled by [Clerk](https://clerk.com). The app keeps only a `User`
+row per Clerk user (for ownership) and an `Organization` row per team.
+
+### How a request is authenticated
+
+1. The frontend asks Clerk for the current session token (`getToken()`, a
+   short-lived JWT) and sends it as `Authorization: Bearer <token>`.
+2. `clerkMiddleware` (`src/auth/currentUser.js`) verifies the signature,
+   expiry and `azp` (must be one of `CLERK_AUTHORIZED_PARTIES`).
+3. `requireUser` finds the app user by Clerk ID, creating it on first visit
+   (`src/auth/clerkSync.js`). An account that existed before Clerk is linked
+   by email, but only if Clerk has verified that address.
+4. The token also carries the team picked in the workspace switcher and the
+   user's role in it (`org:admin` / `org:member`). Projects are scoped to that
+   workspace: a personal project is visible only to its owner; a team project
+   to every member of the team. Anything else answers `404`.
+
+Requests without a valid token get `401`. In a team, only admins and a
+project's creator may delete it (`403` otherwise).
+
+### Set up Clerk (once)
+
+1. Create an application at [dashboard.clerk.com](https://dashboard.clerk.com).
+2. **User & authentication**:
+   - *Email*: enable **Email address** and **Password**, with **Verify at
+     sign-up** on (Clerk sends verification and password-reset emails).
+   - *SSO connections*: add **Google**, **Microsoft**, **GitHub** and
+     **GitLab**. Development instances work with Clerk's shared OAuth
+     credentials; production needs your own client ID/secret per provider.
+3. **Organizations**: enable them (this powers teams, invites and roles).
+4. **API keys**: copy the publishable and secret keys into both
+   `Backend/.env` (`CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`) and
+   `Frontend/visual2code/.env.local` (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`,
+   `CLERK_SECRET_KEY`).
+5. Restart the API and the frontend. The API refuses to start without the keys.
+
+### Webhooks (recommended)
+
+Users and teams are created on demand, so the app works without webhooks.
+Webhooks keep names/emails current and delete data when someone deletes
+their account or a team:
+
+1. Clerk Dashboard > **Webhooks** > Add endpoint:
+   `https://<your API host>/webhooks/clerk`.
+   Locally, expose port 3000 with a tunnel (e.g. `ngrok http 3000`).
+2. Subscribe to `user.created`, `user.updated`, `user.deleted`,
+   `organization.created`, `organization.updated`, `organization.deleted`.
+3. Put the endpoint's signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`.
+
+Every delivery's signature is verified; unsigned or tampered requests get
+`400`. Deleting a user deletes their personal projects (team projects stay
+with the team); deleting a team deletes its projects.
+
+### Going to production
+
+- Create a Clerk **production instance** with your domain and your own OAuth
+  apps for Google, Microsoft, GitHub and GitLab.
+- Use the `pk_live_` / `sk_live_` keys and set `CLERK_AUTHORIZED_PARTIES` to
+  your frontend origin, e.g. `https://app.example.com`.
+- Point the webhook endpoint at the production API.
+
 ## Projects API (screenshot to code)
 
-Until real authentication exists, every `/projects` request must send an
-`X-User-Id` header with an existing user ID. This is a development stub: it
-must be replaced before the API is public.
+Every route needs a Clerk session token (see
+[Authentication](#authentication-clerk)). Projects belong to the caller's
+current workspace: personal, or the team selected in Clerk.
 
 | Method and path | Purpose |
 | --- | --- |
-| `POST /projects` | Create a project: `{ "name": "Landing page" }` (React only for now) |
-| `GET /projects` | List your projects |
+| `POST /projects` | Create a project in the current workspace: `{ "name": "Landing page" }` (React only for now) |
+| `GET /projects` | List the current workspace's projects (each with `canDelete`) |
+| `DELETE /projects/:id` | Delete a project (team: admins and its creator only) |
 | `GET /projects/:id` | Project with its assets and latest version summary |
 | `POST /projects/:id/assets?label=desktop` | Upload one image as the raw body (`Content-Type: image/png`, optional `X-File-Name`) |
 | `GET /projects/:id/assets/:assetId/content` | Download an uploaded image |
@@ -246,7 +310,10 @@ the project is running.
 Example:
 
 ```bash
-H="X-User-Id: 1"
+# A session token: in the signed-in app's browser console run
+#   await window.Clerk.session.getToken()
+# (tokens expire after about a minute; fetch a fresh one as needed).
+H="Authorization: Bearer $TOKEN"
 curl -X POST localhost:3000/projects -H "$H" -H 'content-type: application/json' -d '{"name":"Landing"}'
 curl -X POST "localhost:3000/projects/<project id>/assets?label=desktop" -H "$H" -H 'Content-Type: image/png' --data-binary @screenshot.png
 curl -X POST localhost:3000/projects/<project id>/generations -H "$H" -H 'content-type: application/json' -d '{"assetIds":["<asset id>"]}'

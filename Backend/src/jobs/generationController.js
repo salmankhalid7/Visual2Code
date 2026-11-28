@@ -12,27 +12,29 @@ function requireJobId(id) {
 }
 
 export async function createGeneration(req, res) {
-  const { job, created } = await submitGenerationJob(req.body, req.get("Idempotency-Key"));
+  const { job, created } = await submitGenerationJob(req.body, req.get("Idempotency-Key"), {
+    userId: req.user.id,
+  });
   res.status(created ? 202 : 200).json({ data: job });
 }
 
 export async function readGeneration(req, res) {
   requireJobId(req.params.id);
-  res.json({ data: await getGenerationJob(req.params.id) });
+  res.json({ data: await getGenerationJob(req.params.id, req.user.id) });
 }
 
 export async function readGenerationProgress(req, res) {
   requireJobId(req.params.id);
-  const job = await getGenerationJob(req.params.id);
+  const job = await getGenerationJob(req.params.id, req.user.id);
   res.json({ data: { jobId: job.id, status: job.status, progress: job.progress } });
 }
 
 export async function readGenerationResult(req, res) {
   requireJobId(req.params.id);
-  res.json({ data: await getGenerationResult(req.params.id) });
+  res.json({ data: await getGenerationResult(req.params.id, req.user.id) });
 }
 
 export async function cancelGeneration(req, res) {
   requireJobId(req.params.id);
-  res.json({ data: await cancelGenerationJob(req.params.id) });
+  res.json({ data: await cancelGenerationJob(req.params.id, req.user.id) });
 }

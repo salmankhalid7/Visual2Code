@@ -92,14 +92,24 @@ export async function submitGenerationJob(body, idempotencyKey, context = {}) {
   return { job: toPublicJob(record), created: true };
 }
 
-export async function getGenerationJob(id) {
-  const job = await prisma.generationJob.findUnique({ where: { id } });
+/**
+ * Job reads and cancellation are scoped to the signed-in user: another
+ * user's job ID answers 404, the same as an ID that doesn't exist.
+ */
+function findOwnedJob(id, userId) {
+  // Prisma ignores `undefined` filters, which would match any user's job.
+  if (!Number.isInteger(userId)) throw new Error("findOwnedJob requires a user ID");
+  return prisma.generationJob.findFirst({ where: { id, userId } });
+}
+
+export async function getGenerationJob(id, userId) {
+  const job = await findOwnedJob(id, userId);
   if (!job) throw notFound("Generation job not found");
   return toPublicJob(job);
 }
 
-export async function getGenerationResult(id) {
-  const job = await prisma.generationJob.findUnique({ where: { id } });
+export async function getGenerationResult(id, userId) {
+  const job = await findOwnedJob(id, userId);
   if (!job) throw notFound("Generation job not found");
   if (job.status !== GenerationJobStatus.COMPLETED) {
     throw conflict("Generation job has not completed");
@@ -107,8 +117,8 @@ export async function getGenerationResult(id) {
   return { jobId: job.id, result: job.result };
 }
 
-export async function cancelGenerationJob(id) {
-  const record = await prisma.generationJob.findUnique({ where: { id } });
+export async function cancelGenerationJob(id, userId) {
+  const record = await findOwnedJob(id, userId);
   if (!record) throw notFound("Generation job not found");
   if ([GenerationJobStatus.COMPLETED, GenerationJobStatus.FAILED, GenerationJobStatus.CANCELLED]
     .includes(record.status)) {
