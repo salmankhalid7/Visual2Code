@@ -1,3 +1,5 @@
+import { getSessionUser } from "../session";
+
 const BROWSER_API_PREFIX = "/api";
 
 // Relative URLs only resolve in the browser. Server-side callers (Server
@@ -30,11 +32,14 @@ type ErrorBody = { error?: unknown };
  * `/api/*` rewrite in next.config.ts, so requests stay same-origin.
  */
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  // Temporary identity stub; see lib/session.ts.
+  const user = getSessionUser();
   const response = await fetch(buildUrl(path), {
     ...init,
     headers: {
       Accept: "application/json",
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(typeof init?.body === "string" ? { "Content-Type": "application/json" } : {}),
+      ...(user ? { "X-User-Id": String(user.id) } : {}),
       ...init?.headers,
     },
   });

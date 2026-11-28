@@ -1,4 +1,4 @@
-import { GenerationJobStatus, ProjectStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
+import { GenerationJobStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
 import { prisma } from "../prisma.js";
 import { env } from "../env.js";
 import { sleep } from "../lib/async.js";
@@ -6,8 +6,14 @@ import { logger } from "../lib/logger.js";
 import { redactSecrets } from "../lib/redact.js";
 import { getProvider } from "../ai/index.js";
 import { permanentProviderError } from "../ai/errors.js";
-import { REACT_SYSTEM_PROMPT, buildGenerationContent } from "../generation/prompt.js";
-import { parseGeneratedFiles } from "../generation/parseFiles.js";
+import {
+  REACT_EDIT_SYSTEM_PROMPT,
+  REACT_SYSTEM_PROMPT,
+  buildEditContent,
+  buildGenerationContent,
+} from "../generation/prompt.js";
+import { applyModelEdit, parseGeneratedFiles, splitSourceFiles } from "../generation/parseFiles.js";
+import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
 import { REACT_SCAFFOLD } from "../generation/scaffold.js";
 import { readStoredFile } from "../storage/assetStorage.js";
 
@@ -68,67 +74,36 @@ async function loadImages(record) {
   }));
 }
 
-/**
- * Saves the files as the project's next version. Safe to repeat: a job that
- * already produced a version (e.g. it crashed after saving) reuses it.
- */
-async function saveVersion(record, files, meta) {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await prisma.$transaction(async (tx) => {
-        const existing = await tx.projectVersion.findUnique({ where: { generationJobId: record.id } });
-        if (existing) return existing;
-
-        const latest = await tx.projectVersion.findFirst({
-          where: { projectId: record.projectId },
-          orderBy: { number: "desc" },
-          select: { id: true, number: true },
-        });
-
-        const version = await tx.projectVersion.create({
-          data: {
-            projectId: record.projectId,
-            number: (latest?.number ?? 0) + 1,
-            parentId: latest?.id,
-            source: ProjectVersionSource.GENERATION,
-            prompt: record.input.prompt ?? null,
-            generationJobId: record.id,
-            createdById: record.userId,
-            meta,
-            files: {
-              create: Object.entries(files).map(([path, content]) => ({ path, content })),
-            },
-          },
-        });
-
-        await tx.project.update({
-          where: { id: record.projectId },
-          data: { status: ProjectStatus.READY },
-        });
-        return version;
-      });
-    } catch (error) {
-      // Two jobs for the same project raced for the same version number.
-      if (error?.code === "P2002" && attempt < 3) continue;
-      throw error;
-    }
-  }
-}
-
 async function processProjectJob(job, record, provider) {
+  const { baseVersionId, prompt } = record.input;
+
   await setProgress(job, record.id, 10);
   const images = await loadImages(record);
 
+  // An edit starts from an existing version; a fresh generation from the template.
+  let base = null;
+  if (baseVersionId) {
+    const allFiles = await loadVersionFiles(record.projectId, baseVersionId);
+    if (!allFiles) throw permanentProviderError("The version to edit no longer exists");
+    base = splitSourceFiles(allFiles);
+  }
+
   await setProgress(job, record.id, 25);
   const startedAt = Date.now();
-  const output = await provider.generate({
-    system: REACT_SYSTEM_PROMPT,
-    content: buildGenerationContent({ images, instructions: record.input.prompt }),
-  });
+  const output = await provider.generate(base
+    ? {
+      system: REACT_EDIT_SYSTEM_PROMPT,
+      content: buildEditContent({ files: base.source, images, instructions: prompt }),
+    }
+    : {
+      system: REACT_SYSTEM_PROMPT,
+      content: buildGenerationContent({ images, instructions: prompt }),
+    });
   log.info("Model call finished", {
     jobId: record.id,
     provider: provider.name,
     model: output.model,
+    edit: Boolean(base),
     durationMs: Date.now() - startedAt,
     usage: output.usage,
   });
@@ -141,8 +116,17 @@ async function processProjectJob(job, record, provider) {
 
   await setProgress(job, record.id, 80);
   // A malformed answer is thrown as a normal error, so BullMQ retries it.
-  const generated = parseGeneratedFiles(output.text);
-  const files = { ...REACT_SCAFFOLD, ...generated };
+  let files;
+  let changes;
+  if (base) {
+    const edit = applyModelEdit(base.source, output.text);
+    files = { ...base.scaffold, ...edit.files };
+    changes = { changedFiles: edit.changed, deletedFiles: edit.deleted };
+  } else {
+    const generated = parseGeneratedFiles(output.text);
+    files = { ...REACT_SCAFFOLD, ...generated };
+    changes = { changedFiles: Object.keys(generated).sort(), deletedFiles: [] };
+  }
 
   await setProgress(job, record.id, 90);
   const meta = {
@@ -150,15 +134,24 @@ async function processProjectJob(job, record, provider) {
     model: output.model,
     usage: output.usage,
     imageCount: images.length,
+    ...changes,
   };
-  const version = await saveVersion(record, files, meta);
+  const version = await createProjectVersion({
+    projectId: record.projectId,
+    parentId: baseVersionId ?? null,
+    source: base ? ProjectVersionSource.CHAT_EDIT : ProjectVersionSource.GENERATION,
+    prompt: prompt ?? null,
+    generationJobId: record.id,
+    createdById: record.userId,
+    meta,
+    files,
+  });
 
   return completeJob(job, record.id, {
     projectId: record.projectId,
     versionId: version.id,
     versionNumber: version.number,
     fileCount: Object.keys(files).length,
-    generatedFiles: Object.keys(generated).sort(),
     ...meta,
   });
 }

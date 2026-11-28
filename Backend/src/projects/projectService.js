@@ -1,10 +1,17 @@
-import { ProjectStatus } from "../generated/prisma/client.ts";
+import { ProjectStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
 import { prisma } from "../prisma.js";
 import { badRequest, conflict, httpError, notFound } from "../lib/httpError.js";
 import { isValidJobId } from "../jobs/generationValidation.js";
 import { submitGenerationJob } from "../jobs/generationService.js";
 import { deleteStoredFile, readStoredFile, saveImage } from "../storage/assetStorage.js";
 import { validateAssetLabel, validateCreateProject, validateOriginalName } from "./projectValidation.js";
+import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
+import {
+  GeneratedOutputError,
+  normaliseGeneratedPath,
+  splitSourceFiles,
+  validateSourceFiles,
+} from "../generation/parseFiles.js";
 
 const MAX_ASSETS_PER_PROJECT = 50;
 
@@ -123,9 +130,14 @@ export async function startGeneration(user, projectId, body, idempotencyKey) {
     userId: user.id,
     projectId: project.id,
     beforeCreate: async (input) => {
-      if (!input.assetIds) return;
-      const found = await prisma.asset.count({ where: { projectId, id: { in: input.assetIds } } });
-      if (found !== input.assetIds.length) throw badRequest("One or more assets do not belong to this project");
+      if (input.assetIds) {
+        const found = await prisma.asset.count({ where: { projectId, id: { in: input.assetIds } } });
+        if (found !== input.assetIds.length) throw badRequest("One or more assets do not belong to this project");
+      }
+      if (input.baseVersionId) {
+        const base = await prisma.projectVersion.count({ where: { projectId, id: input.baseVersionId } });
+        if (base !== 1) throw badRequest("baseVersionId does not belong to this project");
+      }
     },
   });
 
@@ -156,4 +168,49 @@ export async function getVersion(user, projectId, versionId) {
   });
   if (!version) throw notFound("Version not found");
   return toPublicVersion(version);
+}
+
+/**
+ * Saves code edited by hand as a new version. `files` is the complete set of
+ * src/ files; scaffold files are carried over from the base version.
+ */
+export async function saveManualVersion(user, projectId, body) {
+  await findOwnedProject(user, projectId);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw badRequest("Request body must be a JSON object");
+  }
+  const { baseVersionId, files } = body;
+  requireId(baseVersionId, "base version");
+  if (files === null || typeof files !== "object" || Array.isArray(files)) {
+    throw badRequest("files must be an object of { path: contents }");
+  }
+
+  const baseFiles = await loadVersionFiles(projectId, baseVersionId);
+  if (!baseFiles) throw badRequest("baseVersionId does not belong to this project");
+  const base = splitSourceFiles(baseFiles);
+
+  let source;
+  try {
+    const normalised = {};
+    for (const [rawPath, content] of Object.entries(files)) {
+      normalised[normaliseGeneratedPath(rawPath)] = content;
+    }
+    source = validateSourceFiles(normalised);
+  } catch (error) {
+    if (error instanceof GeneratedOutputError) throw badRequest(error.message);
+    throw error;
+  }
+
+  const unchanged = Object.keys(source).length === Object.keys(base.source).length &&
+    Object.entries(source).every(([filePath, content]) => base.source[filePath] === content);
+  if (unchanged) throw conflict("No changes to save");
+
+  const version = await createProjectVersion({
+    projectId,
+    parentId: baseVersionId,
+    source: ProjectVersionSource.MANUAL_EDIT,
+    createdById: user.id,
+    files: { ...base.scaffold, ...source },
+  });
+  return getVersion(user, projectId, version.id);
 }

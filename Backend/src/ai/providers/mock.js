@@ -14,6 +14,9 @@ export function createMockProvider({ delayMs = 0 } = {}) {
     async generate({ content }) {
       if (delayMs > 0) await sleep(delayMs);
       const imageCount = content.filter((part) => part.type === "image").length;
+      // Echo the user's request so edits visibly change the page.
+      const request = content.filter((part) => part.type === "text").at(-1)?.text
+        .split("\n").slice(1).join(" ").trim().slice(0, 120) ?? "";
 
       const text = `Here is the project.
 
@@ -37,6 +40,7 @@ export default function Hero() {
       <p className="mt-4 text-lg text-slate-600">
         Built from ${imageCount} reference image${imageCount === 1 ? "" : "s"}. Set AI_PROVIDER to use a real model.
       </p>
+      <p className="mt-6 text-sm text-slate-500">Last request: {${JSON.stringify(request || "none")}}</p>
     </section>
   );
 }

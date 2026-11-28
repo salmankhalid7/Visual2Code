@@ -29,6 +29,14 @@ Output format, which is parsed by a program:
 - Write complete files, with no placeholders like "rest of code here".
 - Outside the <file> blocks, write at most two sentences.`;
 
+/** Used when changing an existing project, e.g. "make the button blue". */
+export const REACT_EDIT_SYSTEM_PROMPT = `${REACT_SYSTEM_PROMPT}
+
+You are now editing an existing project. Its current files are given to you.
+- Make only the change the user asks for. Keep everything else exactly as it is.
+- Return only the files you change or add, each in full, in the same <file> format.
+- To remove a file, write <delete path="src/components/Old.jsx"/>. Never delete src/App.jsx.`;
+
 const DEFAULT_INSTRUCTIONS = "Recreate this design as faithfully as possible.";
 
 /**
@@ -44,6 +52,32 @@ export function buildGenerationContent({ images, instructions }) {
     content.push({ type: "image", mimeType: image.mimeType, base64: image.base64 });
   });
 
+  appendInstructions(content, images, instructions);
+  return content;
+}
+
+/**
+ * Builds the user turn for an edit: the current src/ files, any new
+ * reference images, then the change request.
+ */
+export function buildEditContent({ files, images = [], instructions }) {
+  const listing = Object.entries(files)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([filePath, contents]) => `<file path="${filePath}">\n${contents}</file>`)
+    .join("\n\n");
+  const content = [{ type: "text", text: `Current project files:\n\n${listing}` }];
+
+  images.forEach((image, index) => {
+    const label = image.label ? ` (${image.label})` : "";
+    content.push({ type: "text", text: `Reference image ${index + 1}${label}:` });
+    content.push({ type: "image", mimeType: image.mimeType, base64: image.base64 });
+  });
+
+  content.push({ type: "text", text: `Change request from the user:\n${instructions.trim()}` });
+  return content;
+}
+
+function appendInstructions(content, images, instructions) {
   const request = instructions?.trim() || DEFAULT_INSTRUCTIONS;
   content.push({
     type: "text",

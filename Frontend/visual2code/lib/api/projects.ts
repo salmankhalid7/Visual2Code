@@ -1,0 +1,120 @@
+import { apiFetch } from "./client";
+
+export type ProjectStatus = "DRAFT" | "GENERATING" | "READY" | "FAILED";
+export type VersionSource = "GENERATION" | "CHAT_EDIT" | "MANUAL_EDIT" | "ROLLBACK";
+
+export type Project = {
+  id: string;
+  name: string;
+  description: string | null;
+  framework: string;
+  sourceType: string;
+  status: ProjectStatus;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type Asset = {
+  id: string;
+  mimeType: string;
+  sizeBytes: number;
+  originalName: string | null;
+  label: string | null;
+  createdAt: string;
+};
+
+export type VersionMeta = {
+  provider?: string;
+  model?: string;
+  imageCount?: number;
+  changedFiles?: string[];
+  deletedFiles?: string[];
+};
+
+export type Version = {
+  id: string;
+  number: number;
+  parentId: string | null;
+  source: VersionSource;
+  prompt: string | null;
+  generationJobId: string | null;
+  meta: VersionMeta;
+  createdAt: string;
+};
+
+export type VersionWithFiles = Version & { files: { path: string; content: string }[] };
+
+export type ProjectDetail = Project & { assets: Asset[]; latestVersion: Version | null };
+
+export type JobStatus = "queued" | "active" | "retrying" | "completed" | "failed" | "cancelled";
+
+export type Job = {
+  id: string;
+  projectId: string | null;
+  status: JobStatus;
+  progress: number;
+  error: string | null;
+};
+
+type Data<T> = { data: T };
+
+export async function listProjects(): Promise<Project[]> {
+  return (await apiFetch<Data<Project[]>>("/projects")).data;
+}
+
+export async function createProject(input: { name: string; description?: string }): Promise<Project> {
+  return (await apiFetch<Data<Project>>("/projects", { method: "POST", body: JSON.stringify(input) })).data;
+}
+
+export async function getProject(id: string): Promise<ProjectDetail> {
+  return (await apiFetch<Data<ProjectDetail>>(`/projects/${id}`)).data;
+}
+
+export async function listVersions(projectId: string): Promise<Version[]> {
+  return (await apiFetch<Data<Version[]>>(`/projects/${projectId}/versions`)).data;
+}
+
+export async function getVersion(projectId: string, versionId: string): Promise<VersionWithFiles> {
+  return (await apiFetch<Data<VersionWithFiles>>(`/projects/${projectId}/versions/${versionId}`)).data;
+}
+
+export async function saveVersion(
+  projectId: string,
+  input: { baseVersionId: string; files: Record<string, string> },
+): Promise<VersionWithFiles> {
+  return (await apiFetch<Data<VersionWithFiles>>(`/projects/${projectId}/versions`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  })).data;
+}
+
+export async function uploadAsset(projectId: string, file: File, label?: string): Promise<Asset> {
+  const query = label ? `?label=${encodeURIComponent(label)}` : "";
+  return (await apiFetch<Data<Asset>>(`/projects/${projectId}/assets${query}`, {
+    method: "POST",
+    body: file,
+    headers: {
+      "Content-Type": file.type || "application/octet-stream",
+      // Header values must be ASCII; drop anything else from the name.
+      "X-File-Name": file.name.replace(/[^\x20-\x7e]/g, "_"),
+    },
+  })).data;
+}
+
+export function assetUrl(projectId: string, assetId: string): string {
+  return `/api/projects/${projectId}/assets/${assetId}/content`;
+}
+
+export async function startGeneration(
+  projectId: string,
+  input: { prompt?: string; assetIds?: string[]; baseVersionId?: string },
+): Promise<Job> {
+  return (await apiFetch<Data<Job>>(`/projects/${projectId}/generations`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  })).data;
+}
+
+export async function getJob(jobId: string): Promise<Job> {
+  return (await apiFetch<Data<Job>>(`/jobs/generation/${jobId}`)).data;
+}

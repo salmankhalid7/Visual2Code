@@ -1,0 +1,90 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { buildPreviewHtml } from "@/lib/preview";
+
+const VIEWPORTS = {
+  desktop: { label: "Desktop", width: "100%" },
+  tablet: { label: "Tablet", width: "768px" },
+  mobile: { label: "Mobile", width: "390px" },
+} as const;
+type Viewport = keyof typeof VIEWPORTS;
+
+/**
+ * Live preview of the current (possibly unsaved) files. Rebuilds after a
+ * short pause in typing so the iframe does not reload on every keystroke.
+ */
+export function Preview({ files }: { files: Record<string, string> | null }) {
+  const [debounced, setDebounced] = useState(files);
+  const [viewport, setViewport] = useState<Viewport>("desktop");
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const frameRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(files), 400);
+    return () => clearTimeout(timer);
+  }, [files]);
+
+  const build = useMemo(() => (debounced ? buildPreviewHtml(debounced) : null), [debounced]);
+
+  // A loaded build posts "ready" (clearing the error) or "error"; no reset needed here.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      // A sandboxed iframe has an opaque origin, so match the window instead.
+      if (event.source !== frameRef.current?.contentWindow) return;
+      const data = event.data as { source?: string; type?: string; message?: string };
+      if (data?.source !== "v2c-preview") return;
+      if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
+      if (data.type === "ready") setRuntimeError(null);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  return (
+    <section aria-label="Preview" className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center gap-1 border-b border-zinc-200 px-2 py-1.5 dark:border-zinc-800">
+        <span className="mr-auto px-1 text-xs font-medium text-zinc-500">Preview</span>
+        {(Object.keys(VIEWPORTS) as Viewport[]).map((key) => (
+          <button
+            key={key}
+            onClick={() => setViewport(key)}
+            aria-pressed={viewport === key}
+            className={`rounded px-2 py-0.5 text-xs ${viewport === key
+              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+              : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
+          >
+            {VIEWPORTS[key].label}
+          </button>
+        ))}
+        <button
+          onClick={() => setReloadKey((k) => k + 1)}
+          className="rounded px-2 py-0.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+        >
+          Reload
+        </button>
+      </div>
+      <div className="relative min-h-0 flex-1 overflow-auto bg-zinc-100 dark:bg-zinc-950">
+        {build ? (
+          <iframe
+            key={reloadKey}
+            ref={frameRef}
+            title="Generated website preview"
+            sandbox="allow-scripts allow-forms allow-modals allow-popups"
+            srcDoc={build.html}
+            style={{ width: VIEWPORTS[viewport].width }}
+            className="mx-auto block h-full border-0 bg-white"
+          />
+        ) : (
+          <p className="p-6 text-sm text-zinc-500">The preview appears here once code is generated.</p>
+        )}
+      </div>
+      {runtimeError && (
+        <p role="status" className="max-h-24 overflow-auto border-t border-red-200 bg-red-50 px-3 py-2 font-mono text-xs text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          {runtimeError.split("\n")[0]}
+        </p>
+      )}
+    </section>
+  );
+}

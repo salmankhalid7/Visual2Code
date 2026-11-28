@@ -1,0 +1,215 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { Job, Version } from "@/lib/api";
+
+export type Attachment = { file: File; label: string; url: string };
+
+const SOURCE_LABEL: Record<Version["source"], string> = {
+  GENERATION: "Generated",
+  CHAT_EDIT: "Edited by AI",
+  MANUAL_EDIT: "Edited by hand",
+  ROLLBACK: "Restored",
+};
+
+function stageFor(job: Job): string {
+  if (job.status === "queued") return "Waiting in queue";
+  if (job.status === "retrying") return "Retrying after an error";
+  if (job.progress < 25) return "Reading reference images";
+  if (job.progress < 80) return "Generating code";
+  if (job.progress < 90) return "Checking the files";
+  return "Saving the new version";
+}
+
+function changeSummary(version: Version): string | null {
+  const changed = version.meta?.changedFiles?.length ?? 0;
+  const deleted = version.meta?.deletedFiles?.length ?? 0;
+  if (!changed && !deleted) return null;
+  return [changed && `${changed} file${changed === 1 ? "" : "s"} written`, deleted && `${deleted} deleted`]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
+ * Conversation with the AI: the version history as a chat log, plus a
+ * composer that starts a generation (first time) or an edit (afterwards).
+ */
+export function ChatPanel({
+  versions,
+  currentVersionId,
+  job,
+  blockedReason,
+  onSend,
+  onSelectVersion,
+}: {
+  versions: Version[];
+  currentVersionId: string | null;
+  job: Job | null;
+  blockedReason: string | null;
+  onSend: (prompt: string, attachments: Attachment[]) => Promise<void>;
+  onSelectVersion: (id: string) => void;
+}) {
+  const [prompt, setPrompt] = useState("");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [sending, setSending] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const logEnd = useRef<HTMLDivElement>(null);
+  const history = [...versions].sort((a, b) => a.number - b.number);
+  const isEdit = versions.length > 0;
+
+  useEffect(() => {
+    logEnd.current?.scrollIntoView({ block: "end" });
+  }, [versions.length, job?.status]);
+
+  // Free the object URLs used for thumbnails when they leave the composer.
+  const attachmentsRef = useRef(attachments);
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+  useEffect(() => () => attachmentsRef.current.forEach((a) => URL.revokeObjectURL(a.url)), []);
+
+  function addFiles(list: FileList | null) {
+    if (!list) return;
+    const images = [...list].filter((file) => file.type.startsWith("image/"));
+    setAttachments((current) => [
+      ...current,
+      ...images.map((file) => ({ file, label: current.length === 0 ? "desktop" : "", url: URL.createObjectURL(file) })),
+    ].slice(0, 6));
+  }
+
+  const canSend = !sending && !job && !blockedReason &&
+    (isEdit ? prompt.trim().length > 0 : prompt.trim().length > 0 || attachments.length > 0);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canSend) return;
+    setSending(true);
+    try {
+      await onSend(prompt.trim(), attachments);
+      attachments.forEach((a) => URL.revokeObjectURL(a.url));
+      setAttachments([]);
+      setPrompt("");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <section aria-label="Chat" className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3 text-sm">
+        {history.length === 0 && !job && (
+          <p className="text-zinc-500">
+            Attach one or more screenshots of a website (desktop and mobile both help), add any notes, and press
+            Generate.
+          </p>
+        )}
+        {history.map((version) => (
+          <div key={version.id} className="space-y-1.5">
+            {version.prompt && (
+              <p className="ml-6 whitespace-pre-wrap rounded-lg bg-zinc-900 px-3 py-2 text-white dark:bg-zinc-100 dark:text-zinc-900">
+                {version.prompt}
+              </p>
+            )}
+            <button
+              onClick={() => onSelectVersion(version.id)}
+              className={`block w-full rounded-lg border px-3 py-2 text-left ${version.id === currentVersionId
+                ? "border-zinc-900 dark:border-zinc-200"
+                : "border-zinc-200 hover:border-zinc-400 dark:border-zinc-800 dark:hover:border-zinc-600"}`}
+            >
+              <span className="font-medium">v{version.number}</span>{" "}
+              <span className="text-zinc-500">· {SOURCE_LABEL[version.source]}</span>
+              {version.source === "GENERATION" && !!version.meta?.imageCount && (
+                <span className="text-zinc-500"> from {version.meta.imageCount} image{version.meta.imageCount === 1 ? "" : "s"}</span>
+              )}
+              {changeSummary(version) && <span className="block text-xs text-zinc-500">{changeSummary(version)}</span>}
+            </button>
+          </div>
+        ))}
+        {job && (
+          <div role="status" className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <p className="text-zinc-600 dark:text-zinc-400">{stageFor(job)}…</p>
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+              <div className="h-full bg-zinc-900 transition-all dark:bg-zinc-100" style={{ width: `${Math.max(job.progress, 4)}%` }} />
+            </div>
+          </div>
+        )}
+        <div ref={logEnd} />
+      </div>
+
+      <form onSubmit={submit} className="space-y-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
+        {attachments.length > 0 && (
+          <ul className="flex flex-wrap gap-2">
+            {attachments.map((attachment, index) => (
+              <li key={attachment.url} className="w-24 space-y-1">
+                <div className="relative">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- local object URL */}
+                  <img src={attachment.url} alt={attachment.file.name} className="h-16 w-24 rounded border border-zinc-200 object-cover dark:border-zinc-700" />
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((all) => all.filter((_, i) => i !== index))}
+                    aria-label={`Remove ${attachment.file.name}`}
+                    className="absolute -right-1.5 -top-1.5 rounded-full bg-zinc-900 px-1.5 text-xs text-white"
+                  >
+                    ×
+                  </button>
+                </div>
+                <select
+                  aria-label={`What ${attachment.file.name} shows`}
+                  value={attachment.label}
+                  onChange={(e) => setAttachments((all) => all.map((a, i) => (i === index ? { ...a, label: e.target.value } : a)))}
+                  className="w-full rounded border border-zinc-300 bg-white text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                >
+                  <option value="">Section</option>
+                  <option value="desktop">Desktop</option>
+                  <option value="mobile">Mobile</option>
+                  <option value="tablet">Tablet</option>
+                </select>
+              </li>
+            ))}
+          </ul>
+        )}
+        <label htmlFor="chat-prompt" className="sr-only">Message</label>
+        <textarea
+          id="chat-prompt"
+          rows={3}
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit(e);
+          }}
+          onPaste={(e) => addFiles(e.clipboardData.files)}
+          placeholder={isEdit ? "Describe a change, e.g. make the header sticky" : "Optional notes about the design"}
+          className="w-full resize-none rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-zinc-300"
+        />
+        <div className="flex items-center gap-2">
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            onChange={(e) => {
+              addFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInput.current?.click()}
+            className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          >
+            Attach images
+          </button>
+          <button
+            type="submit"
+            disabled={!canSend}
+            className="ml-auto rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
+          >
+            {sending ? "Sending…" : isEdit ? "Send" : "Generate"}
+          </button>
+        </div>
+        {blockedReason && <p className="text-xs text-amber-700 dark:text-amber-400">{blockedReason}</p>}
+      </form>
+    </section>
+  );
+}

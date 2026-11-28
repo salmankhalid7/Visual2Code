@@ -35,7 +35,7 @@ function validateMetadata(value, depth = 0) {
 export function validateGenerationRequest(body, idempotencyKey) {
   if (!isPlainObject(body)) throw badRequest("Request body must be a JSON object");
 
-  const allowedFields = new Set(["prompt", "assetIds", "metadata", "priority", "delayMs"]);
+  const allowedFields = new Set(["prompt", "assetIds", "baseVersionId", "metadata", "priority", "delayMs"]);
   const unknownFields = Object.keys(body).filter((key) => !allowedFields.has(key));
   if (unknownFields.length > 0) {
     throw badRequest(`Unsupported request field: ${unknownFields[0]}`);
@@ -54,8 +54,13 @@ export function validateGenerationRequest(body, idempotencyKey) {
     assetIds = [...new Set(body.assetIds.map((id) => id.toLowerCase()))];
   }
 
-  // A prompt is optional when reference images are given.
-  if (body.prompt !== undefined || !assetIds) {
+  if (body.baseVersionId !== undefined && !isValidJobId(body.baseVersionId)) {
+    throw badRequest("baseVersionId must be a version ID");
+  }
+
+  // A prompt is optional for a fresh generation from reference images, but
+  // an edit of an existing version always needs instructions.
+  if (body.prompt !== undefined || !assetIds || body.baseVersionId !== undefined) {
     if (typeof body.prompt !== "string" || body.prompt.trim().length === 0 || body.prompt.length > 10_000) {
       throw badRequest("prompt must be a non-empty string of at most 10000 characters");
     }
@@ -91,6 +96,7 @@ export function validateGenerationRequest(body, idempotencyKey) {
     input: {
       ...(body.prompt === undefined ? {} : { prompt: body.prompt.trim() }),
       ...(assetIds ? { assetIds } : {}),
+      ...(body.baseVersionId === undefined ? {} : { baseVersionId: body.baseVersionId.toLowerCase() }),
       ...(body.metadata === undefined ? {} : { metadata: body.metadata }),
     },
     priority,

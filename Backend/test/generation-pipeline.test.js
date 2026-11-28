@@ -170,3 +170,36 @@ test("mock provider output parses into a valid project", async () => {
   const files = parseGeneratedFiles(output.text);
   assert.deepEqual(Object.keys(files).sort(), ["src/App.jsx", "src/components/Hero.jsx"]);
 });
+
+test("edits replace changed files, apply deletes and keep the rest", async () => {
+  const { applyModelEdit, splitSourceFiles } = await import("../src/generation/parseFiles.js");
+  const { REACT_SCAFFOLD } = await import("../src/generation/scaffold.js");
+  const current = { "src/App.jsx": "app", "src/components/A.jsx": "a", "src/components/B.jsx": "b" };
+
+  const { source, scaffold } = splitSourceFiles({ ...REACT_SCAFFOLD, ...current });
+  assert.deepEqual(Object.keys(source).sort(), [...Object.keys(current), "src/index.css"].sort());
+  assert.ok(scaffold["package.json"] && scaffold["src/main.jsx"]);
+
+  const edit = applyModelEdit(current, `<file path="src/components/A.jsx">a2</file>
+<delete path="src/components/B.jsx"/>
+<delete path="src/App.jsx"/>
+<delete path="package.json"/>`);
+  assert.deepEqual(edit.files, { "src/App.jsx": "app", "src/components/A.jsx": "a2\n" });
+  assert.deepEqual(edit.changed, ["src/components/A.jsx"]);
+  assert.deepEqual(edit.deleted, ["src/components/B.jsx"]);
+  assert.throws(() => applyModelEdit(current, "nothing"), /no changes/);
+});
+
+test("edit requests need a prompt and a valid base version", () => {
+  const edit = validateGenerationRequest({ baseVersionId: ASSET_ID, prompt: "make it blue" });
+  assert.deepEqual(edit.input, { prompt: "make it blue", baseVersionId: ASSET_ID });
+  assert.throws(() => validateGenerationRequest({ baseVersionId: ASSET_ID, assetIds: [ASSET_ID] }), /prompt/);
+  assert.throws(() => validateGenerationRequest({ baseVersionId: "v1", prompt: "x" }), /baseVersionId/);
+});
+
+test("edit prompt lists current files before the change request", async () => {
+  const { buildEditContent } = await import("../src/generation/prompt.js");
+  const content = buildEditContent({ files: { "src/App.jsx": "x\n" }, instructions: " add a navbar " });
+  assert.match(content[0].text, /<file path="src\/App.jsx">\nx\n<\/file>/);
+  assert.equal(content.at(-1).text, "Change request from the user:\nadd a navbar");
+});
