@@ -35,7 +35,7 @@ export const REACT_EDIT_SYSTEM_PROMPT = `${REACT_SYSTEM_PROMPT}
 You are now editing an existing project. Its current files are given to you.
 - Make only the change the user asks for. Keep everything else exactly as it is.
 - Return only the files you change or add, each in full, in the same <file> format.
-- To remove a file, write <delete path="src/components/Old.jsx"/>. Never delete src/App.jsx.`;
+- To remove a file, write <delete path="src/components/Old.jsx"/>. Never delete src/App.jsx or src/index.css.`;
 
 const DEFAULT_INSTRUCTIONS = "Recreate this design as faithfully as possible.";
 

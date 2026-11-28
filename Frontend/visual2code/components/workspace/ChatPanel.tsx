@@ -5,6 +5,8 @@ import type { Job, Version } from "@/lib/api";
 
 export type Attachment = { file: File; label: string; url: string };
 
+const MAX_ATTACHMENTS = 6;
+
 const SOURCE_LABEL: Record<Version["source"], string> = {
   GENERATION: "Generated",
   CHAT_EDIT: "Edited by AI",
@@ -46,7 +48,8 @@ export function ChatPanel({
   currentVersionId: string | null;
   job: Job | null;
   blockedReason: string | null;
-  onSend: (prompt: string, attachments: Attachment[]) => Promise<void>;
+  /** Resolves to whether the request was accepted; errors are shown by the caller. */
+  onSend: (prompt: string, attachments: Attachment[]) => Promise<boolean>;
   onSelectVersion: (id: string) => void;
 }) {
   const [prompt, setPrompt] = useState("");
@@ -73,8 +76,13 @@ export function ChatPanel({
     const images = [...list].filter((file) => file.type.startsWith("image/"));
     setAttachments((current) => [
       ...current,
-      ...images.map((file) => ({ file, label: current.length === 0 ? "desktop" : "", url: URL.createObjectURL(file) })),
-    ].slice(0, 6));
+      // Guess "desktop" only for the very first image; the user labels the rest.
+      ...images.map((file, i) => ({
+        file,
+        label: current.length === 0 && i === 0 ? "desktop" : "",
+        url: URL.createObjectURL(file),
+      })),
+    ].slice(0, MAX_ATTACHMENTS));
   }
 
   const canSend = !sending && !job && !blockedReason &&
@@ -85,7 +93,8 @@ export function ChatPanel({
     if (!canSend) return;
     setSending(true);
     try {
-      await onSend(prompt.trim(), attachments);
+      // On failure keep the prompt and images so the user can retry.
+      if (!(await onSend(prompt.trim(), attachments))) return;
       attachments.forEach((a) => URL.revokeObjectURL(a.url));
       setAttachments([]);
       setPrompt("");

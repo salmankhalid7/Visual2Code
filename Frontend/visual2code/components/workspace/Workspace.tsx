@@ -157,7 +157,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   }
 
   async function save() {
-    if (!current || !files || !dirty) return;
+    if (!current || !files || !dirty || job) return;
     setSaving(true);
     setError(null);
     try {
@@ -173,7 +173,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }
   }
 
-  async function send(prompt: string, attachments: Attachment[]) {
+  async function send(prompt: string, attachments: Attachment[]): Promise<boolean> {
     setError(null);
     try {
       const assets = await Promise.all(attachments.map((a) => uploadAsset(projectId, a.file, a.label || undefined)));
@@ -189,9 +189,10 @@ function WorkspaceView({ projectId }: { projectId: string }) {
       }
       setJob(started);
       setProject((p) => (p ? { ...p, status: "GENERATING" } : p));
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start the generation");
-      throw err;
+      return false;
     }
   }
 
@@ -231,7 +232,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           )}
           <button
             onClick={() => void save()}
-            disabled={!dirty || saving}
+            // The backend refuses saves while a generation is running.
+            disabled={!dirty || saving || Boolean(job)}
             className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
           >
             {saving ? "Saving…" : dirty ? `Save (${modified.size})` : "Saved"}

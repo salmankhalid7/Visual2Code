@@ -82,7 +82,9 @@ if (compileErrors.length) {
   try {
     const [React, ReactDOMClient, JsxRuntime] = await Promise.all([
       import("https://esm.sh/react@${REACT_VERSION}"),
-      import("https://esm.sh/react-dom@${REACT_VERSION}/client"),
+      // Pin react-dom's own React import to the same copy, or hooks in the
+      // generated code fail with "Invalid hook call".
+      import("https://esm.sh/react-dom@${REACT_VERSION}/client?deps=react@${REACT_VERSION}"),
       import("https://esm.sh/react@${REACT_VERSION}/jsx-runtime"),
     ]);
     const sources = ${embedJson(modules)};

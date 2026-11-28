@@ -49,6 +49,9 @@ export function normaliseGeneratedPath(rawPath) {
 
 const DELETE_TAG = /<delete\s+path\s*=\s*"([^"]+)"\s*\/?>/g;
 
+/** src/main.jsx imports both, so a project can never lose them. */
+export const REQUIRED_SOURCE_FILES = Object.freeze(["src/App.jsx", "src/index.css"]);
+
 function isProtected(rawPath) {
   return PROTECTED_PATHS.has(path.posix.normalize(rawPath.trim().replace(/^\.\//, "")));
 }
@@ -66,11 +69,15 @@ export function parseModelOutput(text) {
     files[normaliseGeneratedPath(rawPath)] = stripCodeFence(rawContent);
   }
 
+  // Only tags outside <file> blocks count: generated code may contain the
+  // text "<delete path=...>" without meaning it as an instruction.
   const deletes = [];
-  for (const [, rawPath] of text.matchAll(DELETE_TAG)) {
+  for (const [, rawPath] of text.replace(FILE_BLOCK, "").matchAll(DELETE_TAG)) {
     if (isProtected(rawPath)) continue;
     const filePath = normaliseGeneratedPath(rawPath);
-    if (filePath !== "src/App.jsx" && !(filePath in files)) deletes.push(filePath);
+    if (!REQUIRED_SOURCE_FILES.includes(filePath) && !(filePath in files) && !deletes.includes(filePath)) {
+      deletes.push(filePath);
+    }
   }
 
   return { files, deletes };
@@ -79,12 +86,16 @@ export function parseModelOutput(text) {
 /**
  * Checks a project's complete set of src/ files (sizes, count, entry point)
  * and keeps the Tailwind import in src/index.css. Returns the files, fixed.
+ * Scaffold files such as src/main.jsx are refused: they are never edited.
+ * With `complete`, every REQUIRED_SOURCE_FILES entry must be present; a
+ * fresh generation leaves that off because the scaffold supplies index.css.
  */
-export function validateSourceFiles(files) {
+export function validateSourceFiles(files, { complete = false } = {}) {
   const result = { ...files };
   let totalBytes = 0;
 
   for (const [filePath, content] of Object.entries(result)) {
+    if (PROTECTED_PATHS.has(filePath)) throw new GeneratedOutputError(`${filePath} cannot be changed`);
     if (typeof content !== "string") throw new GeneratedOutputError(`File contents must be text: ${filePath}`);
     const bytes = Buffer.byteLength(content, "utf8");
     if (bytes > LIMITS.maxFileBytes) throw new GeneratedOutputError(`File is too large: ${filePath}`);
@@ -94,7 +105,10 @@ export function validateSourceFiles(files) {
   const count = Object.keys(result).length;
   if (count > LIMITS.maxFiles) throw new GeneratedOutputError(`The project has too many files (${count})`);
   if (totalBytes > LIMITS.maxTotalBytes) throw new GeneratedOutputError("The project is too large");
-  if (!result["src/App.jsx"]) throw new GeneratedOutputError("The project must contain src/App.jsx");
+  const required = complete ? REQUIRED_SOURCE_FILES : ["src/App.jsx"];
+  for (const filePath of required) {
+    if (typeof result[filePath] !== "string") throw new GeneratedOutputError(`The project must contain ${filePath}`);
+  }
 
   if (result["src/index.css"] && !/@import\s+["']tailwindcss["']/.test(result["src/index.css"])) {
     result["src/index.css"] = `@import "tailwindcss";\n\n${result["src/index.css"]}`;
@@ -116,12 +130,16 @@ export function parseGeneratedFiles(text) {
  */
 export function applyModelEdit(currentFiles, text) {
   const { files, deletes } = parseModelOutput(text);
-  if (Object.keys(files).length === 0 && deletes.length === 0) {
+  // Report only real changes: rewrites of identical content and deletes of
+  // files the project never had are dropped.
+  const changed = Object.keys(files).filter((filePath) => currentFiles[filePath] !== files[filePath]).sort();
+  const deleted = deletes.filter((filePath) => filePath in currentFiles).sort();
+  if (changed.length === 0 && deleted.length === 0) {
     throw new GeneratedOutputError("The model returned no changes");
   }
   const next = { ...currentFiles, ...files };
-  for (const filePath of deletes) delete next[filePath];
-  return { files: validateSourceFiles(next), changed: Object.keys(files).sort(), deleted: deletes.sort() };
+  for (const filePath of deleted) delete next[filePath];
+  return { files: validateSourceFiles(next), changed, deleted };
 }
 
 /** Splits a version's files into editable src/ files and fixed scaffold files. */

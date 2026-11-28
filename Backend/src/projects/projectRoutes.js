@@ -1,6 +1,7 @@
 import express, { Router } from "express";
 import { env } from "../env.js";
 import { requireUser } from "../auth/currentUser.js";
+import { jsonBody } from "../lib/jsonBody.js";
 import {
   createProject,
   getAssetContent,
@@ -16,6 +17,15 @@ import {
 const router = Router();
 
 router.use(requireUser);
+
+// Save hand-edited code: { "baseVersionId": "...", "files": { "src/App.jsx": "..." } }
+// A whole project's code is bigger than the default body limit, so this route
+// parses its own body and is registered before the router-wide parser.
+router.post("/:projectId/versions", jsonBody("2mb"), async (req, res) => {
+  res.status(201).json({ data: await saveManualVersion(req.user, req.params.projectId, req.body) });
+});
+
+router.use(jsonBody());
 
 router.post("/", async (req, res) => {
   res.status(201).json({ data: await createProject(req.user, req.body) });
@@ -69,11 +79,6 @@ router.post("/:projectId/generations", async (req, res) => {
 
 router.get("/:projectId/versions", async (req, res) => {
   res.json({ data: await listVersions(req.user, req.params.projectId) });
-});
-
-// Save hand-edited code: { "baseVersionId": "...", "files": { "src/App.jsx": "..." } }
-router.post("/:projectId/versions", express.json({ limit: "2mb" }), async (req, res) => {
-  res.status(201).json({ data: await saveManualVersion(req.user, req.params.projectId, req.body) });
 });
 
 // `latest` or a version ID; includes every file's contents.

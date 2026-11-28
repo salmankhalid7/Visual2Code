@@ -175,7 +175,12 @@ export async function getVersion(user, projectId, versionId) {
  * src/ files; scaffold files are carried over from the base version.
  */
 export async function saveManualVersion(user, projectId, body) {
-  await findOwnedProject(user, projectId);
+  const project = await findOwnedProject(user, projectId);
+  // A running job would put its own version on top of this one and the
+  // project would be marked READY while it is still generating.
+  if (project.status === ProjectStatus.GENERATING) {
+    throw conflict("Wait for the running generation to finish before saving");
+  }
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw badRequest("Request body must be a JSON object");
   }
@@ -193,9 +198,11 @@ export async function saveManualVersion(user, projectId, body) {
   try {
     const normalised = {};
     for (const [rawPath, content] of Object.entries(files)) {
-      normalised[normaliseGeneratedPath(rawPath)] = content;
+      const filePath = normaliseGeneratedPath(rawPath);
+      if (filePath in normalised) throw new GeneratedOutputError(`Duplicate file path: ${filePath}`);
+      normalised[filePath] = content;
     }
-    source = validateSourceFiles(normalised);
+    source = validateSourceFiles(normalised, { complete: true });
   } catch (error) {
     if (error instanceof GeneratedOutputError) throw badRequest(error.message);
     throw error;
@@ -205,12 +212,15 @@ export async function saveManualVersion(user, projectId, body) {
     Object.entries(source).every(([filePath, content]) => base.source[filePath] === content);
   if (unchanged) throw conflict("No changes to save");
 
+  const saved = { ...base.scaffold, ...source };
   const version = await createProjectVersion({
     projectId,
     parentId: baseVersionId,
     source: ProjectVersionSource.MANUAL_EDIT,
     createdById: user.id,
-    files: { ...base.scaffold, ...source },
+    files: saved,
   });
-  return getVersion(user, projectId, version.id);
+  // Same shape as getVersion, built from what was just written.
+  const fileList = Object.keys(saved).sort().map((filePath) => ({ path: filePath, content: saved[filePath] }));
+  return toPublicVersion({ ...version, files: fileList });
 }

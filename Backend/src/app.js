@@ -4,24 +4,18 @@ import generationRoutes from './jobs/generationRoutes.js';
 import projectRoutes from './projects/projectRoutes.js';
 import { logger } from './lib/logger.js';
 import { redactSecrets } from './lib/redact.js';
+import { jsonBody } from './lib/jsonBody.js';
 
 const app = express();
-
-// Parses JSON request bodies into req.body
-// Saving a whole project's code (POST /projects/:id/versions) parses its own,
-// larger body, so skip the default 100kb parser for that one route.
-const parseJson = express.json({ limit: '100kb' });
-const VERSION_SAVE = /^\/projects\/[^/]+\/versions\/?$/;
-app.use((req, res, next) => (
-    req.method === 'POST' && VERSION_SAVE.test(req.path) ? next() : parseJson(req, res, next)
-));
 
 app.get('/', (req, res) => {
     res.send('Hello World!');
 });
 
-app.use('/users', userRoutes);
-app.use('/jobs', generationRoutes);
+// Each router parses its own JSON bodies (lib/jsonBody.js), so a route
+// that needs a bigger limit sets it where the route is defined.
+app.use('/users', jsonBody(), userRoutes);
+app.use('/jobs', jsonBody(), generationRoutes);
 app.use('/projects', projectRoutes);
 
 // Catch-all: any request not matched above returns a JSON 404

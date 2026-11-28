@@ -203,3 +203,33 @@ test("edit prompt lists current files before the change request", async () => {
   assert.match(content[0].text, /<file path="src\/App.jsx">\nx\n<\/file>/);
   assert.equal(content.at(-1).text, "Change request from the user:\nadd a navbar");
 });
+
+test("edits never remove required files and ignore delete tags inside file contents", async () => {
+  const { applyModelEdit } = await import("../src/generation/parseFiles.js");
+  const current = { "src/App.jsx": "app\n", "src/index.css": "@import \"tailwindcss\";\n", "src/components/Nav.jsx": "nav\n" };
+
+  const edit = applyModelEdit(current, `<file path="src/components/Docs.jsx">
+const sample = '<delete path="src/components/Nav.jsx"/>';
+</file>
+<delete path="src/index.css"/>
+<delete path="src/components/Missing.jsx"/>`);
+  assert.ok(edit.files["src/components/Nav.jsx"], "a delete tag inside a file block must not run");
+  assert.ok(edit.files["src/index.css"], "src/index.css is required by src/main.jsx");
+  assert.deepEqual(edit.changed, ["src/components/Docs.jsx"]);
+  assert.deepEqual(edit.deleted, [], "deleting a file that never existed is not a change");
+
+  // Rewriting a file with identical content, or deleting nothing real, is no change at all.
+  assert.throws(() => applyModelEdit(current, `<file path="src/App.jsx">app</file>`), /no changes/);
+  assert.throws(() => applyModelEdit(current, `<delete path="src/components/Missing.jsx"/>`), /no changes/);
+});
+
+test("saved source files may not include scaffold files and must keep required files", async () => {
+  const { validateSourceFiles } = await import("../src/generation/parseFiles.js");
+  const complete = { "src/App.jsx": "app", "src/index.css": "@import \"tailwindcss\";" };
+
+  assert.throws(() => validateSourceFiles({ ...complete, "src/main.jsx": "" }, { complete: true }), /src\/main.jsx cannot be changed/);
+  assert.throws(() => validateSourceFiles({ "src/App.jsx": "app" }, { complete: true }), /src\/index.css/);
+  assert.deepEqual(Object.keys(validateSourceFiles(complete, { complete: true })).sort(), ["src/App.jsx", "src/index.css"]);
+  // A fresh generation may leave index.css to the scaffold.
+  assert.ok(validateSourceFiles({ "src/App.jsx": "app" }));
+});

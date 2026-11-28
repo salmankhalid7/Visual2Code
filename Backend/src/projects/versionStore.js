@@ -3,7 +3,7 @@ import { prisma } from "../prisma.js";
 
 /**
  * Saves a complete file set as the project's next version and marks the
- * project READY. Versions are numbered per project; when two writers race
+ * project READY (unless a job is still generating and this is not its result). Versions are numbered per project; when two writers race
  * for the same number, the unique constraint rejects one and it retries.
  *
  * With `generationJobId`, a job that already produced a version (e.g. it
@@ -49,7 +49,12 @@ export async function createProjectVersion({
           },
         });
 
-        await tx.project.update({ where: { id: projectId }, data: { status: ProjectStatus.READY } });
+        // Only a job's own result ends GENERATING; a hand save that lands while
+        // a job has just started must not mark the project READY early.
+        await tx.project.updateMany({
+          where: generationJobId ? { id: projectId } : { id: projectId, status: { not: ProjectStatus.GENERATING } },
+          data: { status: ProjectStatus.READY },
+        });
         return version;
       });
     } catch (error) {
