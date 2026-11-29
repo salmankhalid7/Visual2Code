@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { permanentProviderError, transientProviderError } from "../errors.js";
+import { explainProviderError } from "../providerErrors.js";
 
 // Models that accept the server-side refusal fallback (opt in by default).
 const FALLBACK_MODELS = new Set([
@@ -24,24 +25,17 @@ function toContentBlock(part) {
   return { type: "text", text: part.text };
 }
 
-function mapError(error) {
-  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
-    return permanentProviderError("Anthropic rejected the API key (check AI_API_KEY)");
-  }
-  if (error instanceof Anthropic.NotFoundError) {
-    return permanentProviderError("Anthropic model not found (check AI_MODEL)");
-  }
-  if (error instanceof Anthropic.BadRequestError) {
-    return permanentProviderError(`Anthropic rejected the request: ${error.message}`);
-  }
-  if (error instanceof Anthropic.RateLimitError) {
-    return transientProviderError("Anthropic rate limit reached");
-  }
+function mapError(error, model) {
+  // The SDK has already retried 429/5xx/connection errors twice by now.
   if (error instanceof Anthropic.APIConnectionError) {
-    return transientProviderError("Could not reach the Anthropic API");
+    return transientProviderError("Couldn't reach Claude. Retrying shortly.");
   }
-  if (error instanceof Anthropic.APIError) {
-    return transientProviderError(`Anthropic API error ${error.status ?? ""}`.trim());
+  if (error instanceof Anthropic.APIError && typeof error.status === "number") {
+    // error.error is the parsed body: { type: "error", error: { type, message } }.
+    const body = error.error?.error ?? {};
+    // Claude's "overloaded" is status 529.
+    const status = error.status === 529 ? 503 : error.status;
+    return explainProviderError("anthropic", { status, detail: body.message ?? error.message, code: body.type ?? "", model });
   }
   return error;
 }
@@ -82,11 +76,11 @@ export function createAnthropicProvider({ apiKey, model, maxOutputTokens, timeou
         });
         message = await stream.finalMessage();
       } catch (error) {
-        throw mapError(error);
+        throw mapError(error, model);
       }
 
       if (message.stop_reason === "refusal") {
-        throw permanentProviderError("The model declined to generate this project");
+        throw permanentProviderError("Claude declined to build this page. Try different screenshots or wording, or another AI.");
       }
 
       const text = message.content

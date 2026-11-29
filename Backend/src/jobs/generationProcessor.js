@@ -7,15 +7,9 @@ import { redactSecrets } from "../lib/redact.js";
 import { providerForJob } from "../ai/resolve.js";
 import { loadCredentialKey } from "../ai/credentials.js";
 import { permanentProviderError } from "../ai/errors.js";
-import {
-  REACT_EDIT_SYSTEM_PROMPT,
-  REACT_SYSTEM_PROMPT,
-  buildEditContent,
-  buildGenerationContent,
-} from "../generation/prompt.js";
-import { applyModelEdit, parseGeneratedFiles, splitSourceFiles } from "../generation/parseFiles.js";
+import { runGeneration } from "../generation/pipeline.js";
+import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
-import { REACT_SCAFFOLD } from "../generation/scaffold.js";
 import { readStoredFile } from "../storage/assetStorage.js";
 
 const log = logger.child({ component: "generation-processor" });
@@ -75,6 +69,9 @@ async function loadImages(record) {
   }));
 }
 
+// Job progress per pipeline stage; the UI turns these into words (ChatPanel stageFor).
+const STAGE_PROGRESS = { generating: 25, continuing: 55, checking: 80, repairing: 85 };
+
 async function processProjectJob(job, record, provider) {
   const { baseVersionId, prompt } = record.input;
 
@@ -89,53 +86,37 @@ async function processProjectJob(job, record, provider) {
     base = splitSourceFiles(allFiles);
   }
 
-  await setProgress(job, record.id, 25);
+  // Generate, continue cut-off answers, check the code builds and repair it
+  // if needed (src/generation/pipeline.js). Progress: see STAGE_PROGRESS.
   const startedAt = Date.now();
-  const output = await provider.generate(base
-    ? {
-      system: REACT_EDIT_SYSTEM_PROMPT,
-      content: buildEditContent({ files: base.source, images, instructions: prompt }),
-    }
-    : {
-      system: REACT_SYSTEM_PROMPT,
-      content: buildGenerationContent({ images, instructions: prompt }),
-    });
-  log.info("Model call finished", {
+  const result = await runGeneration({
+    provider,
+    base,
+    images,
+    prompt,
+    onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
+  });
+  log.info("Generation finished", {
     jobId: record.id,
     provider: provider.name,
-    model: output.model,
+    model: result.model,
     edit: Boolean(base),
     durationMs: Date.now() - startedAt,
-    usage: output.usage,
+    usage: result.usage,
+    ...result.pipeline,
   });
-
-  if (output.truncated) {
-    throw permanentProviderError(
-      "The model hit its output limit before finishing. Increase AI_MAX_OUTPUT_TOKENS or simplify the request.",
-    );
-  }
-
-  await setProgress(job, record.id, 80);
-  // A malformed answer is thrown as a normal error, so BullMQ retries it.
-  let files;
-  let changes;
-  if (base) {
-    const edit = applyModelEdit(base.source, output.text);
-    files = { ...base.scaffold, ...edit.files };
-    changes = { changedFiles: edit.changed, deletedFiles: edit.deleted };
-  } else {
-    const generated = parseGeneratedFiles(output.text);
-    files = { ...REACT_SCAFFOLD, ...generated };
-    changes = { changedFiles: Object.keys(generated).sort(), deletedFiles: [] };
-  }
+  const files = result.files;
+  const changes = result.changes;
 
   await setProgress(job, record.id, 90);
   const meta = {
     provider: provider.name,
-    model: output.model,
-    usage: output.usage,
+    model: result.model,
+    usage: result.usage,
     imageCount: images.length,
     ...changes,
+    // How many AI calls it took, and whether answers were continued or repaired.
+    pipeline: result.pipeline,
   };
   const version = await createProjectVersion({
     projectId: record.projectId,

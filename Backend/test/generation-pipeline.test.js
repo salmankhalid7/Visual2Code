@@ -144,7 +144,7 @@ test("OpenAI-compatible provider sends images as data URLs and maps errors", asy
   });
   await assert.rejects(failing.generate({ system: "s", content: [{ type: "text", text: "t" }] }), {
     name: "UnrecoverableError",
-    message: /401: bad key/,
+    message: /OpenAI rejected the API key/,
   });
 });
 
@@ -161,7 +161,7 @@ test("text-only providers refuse images before calling the API", async () => {
   });
   await assert.rejects(
     provider.generate({ system: "s", content: [{ type: "image", mimeType: "image/png", base64: "A" }] }),
-    { name: "UnrecoverableError", message: /without image input/ },
+    { name: "UnrecoverableError", message: /can't read images/ },
   );
 });
 

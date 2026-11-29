@@ -351,6 +351,48 @@ key, so its generations are billed to the user's provider account.
 - Errors are in plain words, e.g. "OpenAI rejected this key. Check you copied
   the whole key…" or "This DeepSeek account has no credit left."
 
+## How a generation runs (reliability)
+
+Every generation and AI edit goes through `src/generation/pipeline.js`, so
+only code that builds is ever saved as a version:
+
+1. **Ask the AI** for a new page, or for a change to the version being
+   edited.
+2. **Cut-off answers are continued.** If the answer hits the model's output
+   limit, the files that arrived complete are kept, and the AI is asked for
+   the missing ones (twice at most). After that, the job stops with advice
+   to try a smaller section or a model with a larger output.
+3. **The code is checked** (`src/generation/checkProject.js`): esbuild
+   bundles the project in memory, from `src/main.jsx`. This catches syntax
+   errors, imports of files that don't exist, missing exports, and packages
+   that aren't installed (only React is).
+4. **Problems are repaired.** The compiler's errors go back to the AI once,
+   for the smallest fix; the project is then checked again. If it still
+   doesn't build, the job fails and is retried from scratch.
+
+Progress maps to stages the workspace shows in words: generating (25),
+continuing (55), checking (80), repairing (85), saving (90). Each version's
+`meta.pipeline` records the AI calls, continuations, repairs and the
+problems fixed.
+
+**Busy providers** are retried inside the request: 429s that aren't quota
+problems, 5xx errors and network failures get 2 retries, honouring
+`Retry-After` (capped at 30 seconds), or else after 1s and 3s. The Claude SDK does
+the same by itself. After that, the whole job is retried, with backoff.
+
+**Errors are written for people** (`src/ai/providerErrors.js`) and decide
+whether retrying can help:
+
+| Cause | Message (shown in the workspace) | Retried? |
+| --- | --- | --- |
+| Key rejected (401/403) | "Gemini rejected the API key. Reconnect it in AI settings, or pick another AI." | no |
+| Out of credit (402, `insufficient_quota`, "credit balance") | "Your Claude account is out of credit. Add credit…" | no |
+| Daily/plan quota (429 + quota) | "Your Gemini usage limit has been reached…" | no |
+| Unknown model (404) | "OpenAI doesn't offer the model "…" (any more). Pick another model." | no |
+| Too much input | "That was too much for Gemini to read at once. Try fewer or smaller screenshots…" | no |
+| Busy (429), 5xx, network, timeout | "Gemini is busy right now. Retrying shortly." | yes |
+| AI declined (refusal) | "Claude declined to build this page…" | no |
+
 ## Permissions, audit log and rate limits
 
 ### Permissions

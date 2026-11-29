@@ -60,7 +60,7 @@ export function buildGenerationContent({ images, instructions }) {
  * Builds the user turn for an edit: the current src/ files, any new
  * reference images, then the change request.
  */
-export function buildEditContent({ files, images = [], instructions }) {
+export function buildEditContent({ files, images = [], instructions, heading = "Change request from the user:" }) {
   const listing = Object.entries(files)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([filePath, contents]) => `<file path="${filePath}">\n${contents}</file>`)
@@ -73,7 +73,7 @@ export function buildEditContent({ files, images = [], instructions }) {
     content.push({ type: "image", mimeType: image.mimeType, base64: image.base64 });
   });
 
-  content.push({ type: "text", text: `Change request from the user:\n${instructions.trim()}` });
+  content.push({ type: "text", text: `${heading}\n${instructions.trim()}` });
   return content;
 }
 
@@ -87,4 +87,28 @@ function appendInstructions(content, images, instructions) {
   });
 
   return content;
+}
+
+/**
+ * Follow-up when an answer was cut off at the output limit. Sent with the
+ * edit system prompt, after the files that arrived complete.
+ */
+export function continuationInstructions({ received, request }) {
+  return [
+    "Your previous answer was cut off because it was too long.",
+    received.length
+      ? `These files arrived complete and are shown above: ${received.join(", ")}.`
+      : "No file arrived complete.",
+    "Now write every file the page still needs that is missing or was cut off, for example files that are imported but not shown above. Write each one complete. Do not rewrite files that are already complete.",
+    request ? `The original request was:\n${request}` : "",
+  ].filter(Boolean).join("\n\n");
+}
+
+/** Follow-up when the generated code doesn't compile. */
+export function repairInstructions(problems) {
+  return [
+    "The project above doesn't build. A compiler reported these problems:",
+    problems,
+    "Fix them with the smallest change that makes the project build, keeping the design exactly as it is. Return only the files you change, each complete. If a file is imported but missing, write it. Use only React: no other packages are installed.",
+  ].join("\n\n");
 }

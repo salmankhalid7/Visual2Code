@@ -1,4 +1,14 @@
-import { isPermanentStatus, permanentProviderError, transientProviderError } from "../errors.js";
+import { permanentProviderError, transientProviderError } from "../errors.js";
+import { explainProviderError, providerLabel } from "../providerErrors.js";
+
+const backoffMs = (attempt) => 1_000 * 3 ** attempt; // 1s, 3s
+/** Retry-After in seconds (or an HTTP date), capped at 30s; null if absent. */
+function retryAfterMs(header) {
+  if (!header) return null;
+  const seconds = Number(header);
+  const ms = Number.isFinite(seconds) ? seconds * 1_000 : Date.parse(header) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 30_000) : null;
+}
 
 /**
  * One adapter for every provider that speaks the OpenAI Chat Completions
@@ -32,6 +42,8 @@ export function createOpenAICompatibleProvider({
   maxTokensParam = "max_tokens",
   timeoutMs,
   fetchImpl = fetch,
+  retries = 2,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
   const endpoint = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
 
@@ -44,8 +56,7 @@ export function createOpenAICompatibleProvider({
       const hasImages = content.some((part) => part.type === "image");
       if (hasImages && !supportsVision) {
         throw permanentProviderError(
-          `${name} model "${model}" is configured without image input. ` +
-          "Pick a vision model and set AI_VISION=true, or use another provider.",
+          `${providerLabel(name)}'s model "${model}" can't read images. Pick a model that can read screenshots.`,
         );
       }
 
@@ -54,48 +65,65 @@ export function createOpenAICompatibleProvider({
         ? content.map(toContentPart)
         : content.map((part) => part.text).join("\n\n");
 
-      let response;
-      try {
-        response = await fetchImpl(endpoint, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            [maxTokensParam]: maxTokens,
-            messages: [
-              { role: "system", content: system },
-              { role: "user", content: userContent },
-            ],
-          }),
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch (error) {
-        throw transientProviderError(
-          error?.name === "TimeoutError" ? `${name} request timed out` : `Could not reach the ${name} API`,
-        );
-      }
+      const request = {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          [maxTokensParam]: maxTokens,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: userContent },
+          ],
+        }),
+      };
 
-      if (!response.ok) {
+      // Busy (429 without a quota problem), 5xx and network failures are
+      // retried here a couple of times, honouring Retry-After, before the job
+      // itself is retried (which would redo all the work).
+      let response;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          response = await fetchImpl(endpoint, { ...request, signal: AbortSignal.timeout(timeoutMs) });
+        } catch (error) {
+          if (attempt < retries && error?.name !== "TimeoutError") {
+            await sleep(backoffMs(attempt));
+            continue;
+          }
+          throw transientProviderError(
+            error?.name === "TimeoutError"
+              ? `${providerLabel(name)} took too long to answer. Retrying shortly.`
+              : `Couldn't reach ${providerLabel(name)}. Retrying shortly.`,
+          );
+        }
+        if (response.ok) break;
+
         // Error bodies can be large or echo request data; keep only a short summary.
         let detail = "";
+        let code = "";
         try {
           const body = await response.json();
-          detail = String(body?.error?.message ?? "").slice(0, 300);
+          const error = Array.isArray(body) ? body[0]?.error : body?.error;
+          detail = String(error?.message ?? "").slice(0, 300);
+          code = String(error?.code ?? error?.status ?? error?.type ?? "");
         } catch {
           // Body was not JSON; the status code is enough.
         }
-        const message = `${name} API error ${response.status}${detail ? `: ${detail}` : ""}`;
-        throw isPermanentStatus(response.status)
-          ? permanentProviderError(message)
-          : transientProviderError(message);
+        const explained = explainProviderError(name, { status: response.status, detail, code, model });
+        const retryable = explained.code === "PROVIDER_TRANSIENT";
+        if (retryable && attempt < retries) {
+          await sleep(retryAfterMs(response.headers.get("retry-after")) ?? backoffMs(attempt));
+          continue;
+        }
+        throw explained;
       }
 
       const body = await response.json();
       const choice = body?.choices?.[0];
-      if (!choice) throw transientProviderError(`${name} returned no choices`);
+      if (!choice) throw transientProviderError(`${providerLabel(name)} returned an empty answer. Retrying shortly.`);
 
       return {
         text: messageText(choice.message),

@@ -1,0 +1,151 @@
+import { permanentProviderError } from "../ai/errors.js";
+import { GeneratedOutputError, applyModelEdit, parseModelOutput, splitSourceFiles, validateSourceFiles } from "./parseFiles.js";
+import { checkProject, formatProblems } from "./checkProject.js";
+import {
+  REACT_EDIT_SYSTEM_PROMPT,
+  REACT_SYSTEM_PROMPT,
+  buildEditContent,
+  buildGenerationContent,
+  continuationInstructions,
+  repairInstructions,
+} from "./prompt.js";
+import { REACT_SCAFFOLD } from "./scaffold.js";
+
+/**
+ * One generation or edit, start to finish, so that only working code is
+ * ever saved:
+ *
+ *   1. ask the model (a new page, or a change to an existing version);
+ *   2. if the answer was cut off at the output limit, keep the files that
+ *      arrived complete and ask for the rest (up to `maxContinuations`);
+ *   3. check the project builds (checkProject.js);
+ *   4. if it doesn't, show the model the compiler's errors and let it fix
+ *      them (up to `maxRepairs`), then check again.
+ *
+ * `base` is { source, scaffold } of the version being edited, or null for a
+ * new page. `onStage(stage)` reports "generating" | "continuing" |
+ * "checking" | "repairing" for progress. Returns the complete file set
+ * (scaffold included) and what it took.
+ */
+export async function runGeneration({
+  provider,
+  base,
+  images,
+  prompt,
+  onStage = () => {},
+  maxContinuations = 2,
+  maxRepairs = 1,
+}) {
+  const start = base ?? splitSourceFiles(REACT_SCAFFOLD);
+  const usage = { inputTokens: 0, outputTokens: 0 };
+  const calls = [];
+  const call = async (request) => {
+    const startedAt = Date.now();
+    const output = await provider.generate(request);
+    usage.inputTokens += output.usage?.inputTokens ?? 0;
+    usage.outputTokens += output.usage?.outputTokens ?? 0;
+    calls.push({ model: output.model, truncated: output.truncated, durationMs: Date.now() - startedAt });
+    return output;
+  };
+
+  // 1. The first answer.
+  onStage("generating");
+  let output = await call(base
+    ? { system: REACT_EDIT_SYSTEM_PROMPT, content: buildEditContent({ files: base.source, images, instructions: prompt }) }
+    : { system: REACT_SYSTEM_PROMPT, content: buildGenerationContent({ images, instructions: prompt }) });
+  let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated });
+
+  // 2. Cut off: keep what arrived complete and ask for the rest.
+  let continuations = 0;
+  while (output.truncated) {
+    if (continuations >= maxContinuations) {
+      throw permanentProviderError(
+        "This page was too big for the AI to write in one go. Try a smaller section, or a model with a larger output, such as Claude.",
+      );
+    }
+    continuations += 1;
+    onStage("continuing");
+    const received = Object.keys(source).filter((filePath) => source[filePath] !== start.source[filePath]).sort();
+    output = await call({
+      system: REACT_EDIT_SYSTEM_PROMPT,
+      content: buildEditContent({
+        files: source,
+        images,
+        instructions: continuationInstructions({ received, request: prompt }),
+        heading: "Instructions:",
+      }),
+    });
+    source = applyLeniently(source, output.text, { requireChanges: false });
+  }
+
+  source = validateOrThrow(source);
+
+  // 3–4. Check it builds; let the model fix what doesn't.
+  onStage("checking");
+  let check = await checkProject({ ...start.scaffold, ...source });
+  let repairs = 0;
+  const fixedProblems = [];
+  while (!check.ok && repairs < maxRepairs) {
+    repairs += 1;
+    onStage("repairing");
+    fixedProblems.push(...check.errors.map((e) => e.message));
+    const repair = await call({
+      system: REACT_EDIT_SYSTEM_PROMPT,
+      content: buildEditContent({
+        files: source,
+        instructions: repairInstructions(formatProblems(check.errors)),
+        heading: "Instructions:",
+      }),
+    });
+    try {
+      source = validateOrThrow(applyModelEdit(source, repair.text).files);
+    } catch (error) {
+      if (!(error instanceof GeneratedOutputError)) throw error;
+      // The repair itself was unusable; the check below reports the original problems.
+    }
+    onStage("checking");
+    check = await checkProject({ ...start.scaffold, ...source });
+  }
+  if (!check.ok) {
+    // A normal error, so the job is retried from scratch: a fresh answer often builds.
+    throw new GeneratedOutputError(
+      `The generated code had errors the AI couldn't fix: ${formatProblems(check.errors.slice(0, 3))}`,
+    );
+  }
+
+  return {
+    files: { ...start.scaffold, ...source },
+    changes: describeChanges(start.source, source),
+    model: calls.at(-1)?.model ?? provider.model,
+    usage,
+    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10) },
+  };
+}
+
+/**
+ * Applies the complete <file> blocks of an answer (a cut-off answer's last,
+ * unfinished block is simply not matched). `requireChanges`: a finished
+ * answer with no files at all is an error; a cut-off one may have none yet.
+ */
+function applyLeniently(files, text, { requireChanges }) {
+  try {
+    return applyModelEdit(files, text).files;
+  } catch (error) {
+    if (!(error instanceof GeneratedOutputError)) throw error;
+    // Only "no changes" is tolerated; bad paths or oversized files still fail.
+    const { files: written, deletes } = parseModelOutput(text);
+    if (Object.keys(written).length === 0 && deletes.length === 0 && !requireChanges) return files;
+    throw error;
+  }
+}
+
+function validateOrThrow(source) {
+  return validateSourceFiles(source, { complete: true });
+}
+
+function describeChanges(before, after) {
+  return {
+    changedFiles: Object.keys(after).filter((filePath) => after[filePath] !== before[filePath]).sort(),
+    deletedFiles: Object.keys(before).filter((filePath) => !(filePath in after)).sort(),
+  };
+}

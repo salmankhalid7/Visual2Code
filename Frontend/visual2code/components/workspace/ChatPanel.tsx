@@ -15,22 +15,28 @@ const SOURCE_LABEL: Record<Version["source"], string> = {
   ROLLBACK: "Restored",
 };
 
+// Matches the backend's progress per pipeline stage (generationProcessor STAGE_PROGRESS).
 function stageFor(job: Job): string {
   if (job.status === "queued") return "Waiting in queue";
-  if (job.status === "retrying") return "Retrying after an error";
-  if (job.progress < 25) return "Reading reference images";
-  if (job.progress < 80) return "Generating code";
-  if (job.progress < 90) return "Checking the files";
+  if (job.status === "retrying") return "The AI had a hiccup, trying again";
+  if (job.progress < 25) return "Reading your screenshots";
+  if (job.progress < 55) return "Writing the code";
+  if (job.progress < 80) return "Writing the rest of the page";
+  if (job.progress < 85) return "Checking the code works";
+  if (job.progress < 90) return "Fixing a few problems in the code";
   return "Saving the new version";
 }
 
 function changeSummary(version: Version): string | null {
   const changed = version.meta?.changedFiles?.length ?? 0;
   const deleted = version.meta?.deletedFiles?.length ?? 0;
-  if (!changed && !deleted) return null;
-  return [changed && `${changed} file${changed === 1 ? "" : "s"} written`, deleted && `${deleted} deleted`]
-    .filter(Boolean)
-    .join(", ");
+  const fixed = version.meta?.pipeline?.repairs ? version.meta.pipeline.fixedProblems.length : 0;
+  const parts = [
+    changed && `${changed} file${changed === 1 ? "" : "s"} written`,
+    deleted && `${deleted} deleted`,
+    fixed && `auto-fixed ${fixed} problem${fixed === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(", ") : null;
 }
 
 /**

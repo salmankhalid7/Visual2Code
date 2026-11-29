@@ -42,6 +42,8 @@ export type VersionMeta = {
   imageCount?: number;
   changedFiles?: string[];
   deletedFiles?: string[];
+  /** How the AI got there: calls made, answers continued, code repairs. */
+  pipeline?: { calls: number; continuations: number; repairs: number; fixedProblems: string[] };
   /** Set on ROLLBACK versions. */
   restoredFromId?: string;
   restoredFromNumber?: number;
