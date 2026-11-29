@@ -14,46 +14,70 @@ import { createOpenAICompatibleProvider } from "./providers/openaiCompatible.js"
  * talks to this interface, so switching provider is configuration.
  */
 
-// Base URL and whether image input is on by default. AI_VISION overrides the
-// default, since each provider has both text-only and vision models.
+// How to reach each provider that speaks the OpenAI Chat Completions format,
+// and its defaults. `vision` is the default for models the catalogue doesn't
+// list; AI_VISION overrides it for the env-configured provider.
 const OPENAI_COMPATIBLE_PRESETS = {
-  openai: { baseUrl: "https://api.openai.com/v1", vision: true },
-  deepseek: { baseUrl: "https://api.deepseek.com", vision: false },
-  kimi: { baseUrl: "https://api.moonshot.ai/v1", vision: false },
-  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", vision: true },
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", vision: true },
-  "openai-compatible": { baseUrl: undefined, vision: false },
+  // OpenAI's current models reject max_tokens in favour of max_completion_tokens.
+  openai: { baseUrl: "https://api.openai.com/v1", vision: true, maxTokensParam: "max_completion_tokens", maxOutputTokens: 32_000 },
+  deepseek: { baseUrl: "https://api.deepseek.com", vision: false, maxOutputTokens: 32_000 },
+  kimi: { baseUrl: "https://api.moonshot.ai/v1", vision: false, maxOutputTokens: 16_000 },
+  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", vision: true, maxOutputTokens: 32_000 },
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", vision: true, maxOutputTokens: 16_000 },
+  "openai-compatible": { baseUrl: undefined, vision: false, maxOutputTokens: 8_192 },
 };
 
-export function createProvider(config = env) {
-  const common = {
-    apiKey: config.aiApiKey,
-    model: config.aiModel,
-    maxOutputTokens: config.aiMaxOutputTokens,
-    timeoutMs: config.aiTimeoutMs,
-  };
+const ANTHROPIC_MAX_OUTPUT_TOKENS = 64_000;
 
-  if (config.aiProvider === "mock") {
-    return createMockProvider({ delayMs: config.mockGenerationDelayMs });
+export function openAICompatibleBaseUrl(provider) {
+  return OPENAI_COMPATIBLE_PRESETS[provider]?.baseUrl;
+}
+
+/**
+ * Builds a provider client for one provider + model + key. `vision` and
+ * `maxOutputTokens` default per provider.
+ */
+export function createProviderClient({
+  provider,
+  model,
+  apiKey,
+  baseUrl,
+  vision,
+  maxOutputTokens,
+  timeoutMs = env.aiTimeoutMs,
+  mockDelayMs = env.mockGenerationDelayMs,
+  fetchImpl,
+}) {
+  if (provider === "mock") return createMockProvider({ delayMs: mockDelayMs });
+  if (provider === "anthropic") {
+    return createAnthropicProvider({ apiKey, model, maxOutputTokens: maxOutputTokens ?? ANTHROPIC_MAX_OUTPUT_TOKENS, timeoutMs });
   }
-  if (config.aiProvider === "anthropic") {
-    return createAnthropicProvider(common);
-  }
 
-  const preset = OPENAI_COMPATIBLE_PRESETS[config.aiProvider];
-  if (!preset) throw new Error(`Unknown AI provider "${config.aiProvider}"`);
-
+  const preset = OPENAI_COMPATIBLE_PRESETS[provider];
+  if (!preset) throw new Error(`Unknown AI provider "${provider}"`);
   return createOpenAICompatibleProvider({
-    ...common,
-    name: config.aiProvider,
-    baseUrl: config.aiBaseUrl ?? preset.baseUrl,
-    supportsVision: config.aiVision ?? preset.vision,
+    name: provider,
+    baseUrl: baseUrl ?? preset.baseUrl,
+    apiKey,
+    model,
+    supportsVision: vision ?? preset.vision,
+    maxOutputTokens: maxOutputTokens ?? preset.maxOutputTokens,
+    maxTokensParam: preset.maxTokensParam,
+    timeoutMs,
+    ...(fetchImpl ? { fetchImpl } : {}),
   });
 }
 
-let provider;
-
-export function getProvider() {
-  provider ??= createProvider();
-  return provider;
+/** The provider configured by AI_PROVIDER / AI_API_KEY / AI_MODEL (env-shaped config). */
+export function createProvider(config = env) {
+  return createProviderClient({
+    provider: config.aiProvider,
+    model: config.aiModel,
+    apiKey: config.aiApiKey,
+    baseUrl: config.aiBaseUrl,
+    vision: config.aiVision,
+    maxOutputTokens: config.aiMaxOutputTokens,
+    timeoutMs: config.aiTimeoutMs,
+    mockDelayMs: config.mockGenerationDelayMs,
+  });
 }

@@ -35,7 +35,7 @@ function validateMetadata(value, depth = 0) {
 export function validateGenerationRequest(body, idempotencyKey) {
   if (!isPlainObject(body)) throw badRequest("Request body must be a JSON object");
 
-  const allowedFields = new Set(["prompt", "assetIds", "baseVersionId", "metadata", "priority", "delayMs"]);
+  const allowedFields = new Set(["prompt", "assetIds", "baseVersionId", "ai", "metadata", "priority", "delayMs"]);
   const unknownFields = Object.keys(body).filter((key) => !allowedFields.has(key));
   if (unknownFields.length > 0) {
     throw badRequest(`Unsupported request field: ${unknownFields[0]}`);
@@ -69,6 +69,21 @@ export function validateGenerationRequest(body, idempotencyKey) {
     }
   }
 
+  // Which AI to use: { provider, model? }. Checked against the catalogue and
+  // the connected keys by src/ai/resolve.js; here only the shape.
+  let ai;
+  if (body.ai !== undefined) {
+    if (
+      !isPlainObject(body.ai) ||
+      Object.keys(body.ai).some((key) => key !== "provider" && key !== "model") ||
+      typeof body.ai.provider !== "string" ||
+      (body.ai.model !== undefined && typeof body.ai.model !== "string")
+    ) {
+      throw badRequest('ai must look like { "provider": "anthropic", "model": "claude-opus-5-5" }');
+    }
+    ai = { provider: body.ai.provider, ...(body.ai.model === undefined ? {} : { model: body.ai.model }) };
+  }
+
   if (body.metadata !== undefined) {
     if (!isPlainObject(body.metadata)) throw badRequest("metadata must be a JSON object");
     validateMetadata(body.metadata);
@@ -97,6 +112,7 @@ export function validateGenerationRequest(body, idempotencyKey) {
       ...(body.prompt === undefined ? {} : { prompt: body.prompt.trim() }),
       ...(assetIds ? { assetIds } : {}),
       ...(body.baseVersionId === undefined ? {} : { baseVersionId: body.baseVersionId.toLowerCase() }),
+      ...(ai ? { ai } : {}),
       ...(body.metadata === undefined ? {} : { metadata: body.metadata }),
     },
     priority,

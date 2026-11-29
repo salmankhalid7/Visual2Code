@@ -57,12 +57,13 @@ optional for `prisma migrate dev`.
 | `MOCK_GENERATION_DELAY_MS` | `250` | Pause per mock processing step |
 | `SHUTDOWN_TIMEOUT_MS` | `10000` | Graceful shutdown deadline |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, or `debug` |
-| `AI_PROVIDER` | `mock` | `mock`, `anthropic`, `openai`, `deepseek`, `kimi`, `gemini`, `openrouter` or `openai-compatible` |
+| `AI_PROVIDER` | `mock` | The default AI: `mock`, `anthropic`, `openai`, `deepseek`, `kimi`, `gemini`, `openrouter` or `openai-compatible` |
+| `AI_ANTHROPIC_API_KEY`, `AI_OPENAI_API_KEY`, `AI_GEMINI_API_KEY`, `AI_DEEPSEEK_API_KEY`, `AI_OPENROUTER_API_KEY` | empty | Your platform key per provider; each one set makes that provider selectable in the app |
 | `AI_API_KEY` | required unless mock | The provider's API key |
 | `AI_MODEL` | required unless mock | Model ID; `anthropic` defaults to `claude-opus-5-5` |
 | `AI_BASE_URL` | preset | Required for `openai-compatible`; overrides a preset's URL |
 | `AI_VISION` | preset | `true` if the model accepts images (`deepseek` and `kimi` presets default to `false`) |
-| `AI_MAX_OUTPUT_TOKENS` | `64000` anthropic, `8192` others | Output token limit per generation |
+| `AI_MAX_OUTPUT_TOKENS` | `64000` anthropic, `8192` others | Output token limit for the `AI_PROVIDER` client (picker choices use per-provider defaults: 64000 Claude, 32000 OpenAI/Gemini/DeepSeek, 16000 OpenRouter) |
 | `AI_TIMEOUT_MS` | `600000` | Model request timeout |
 | `STORAGE_DIR` | `storage` | Folder for uploaded images |
 | `MAX_UPLOAD_BYTES` | `5242880` | Largest accepted image |
@@ -297,6 +298,27 @@ token` with Clerk's reason (once a minute per reason). Common causes:
 - Use the `pk_live_` / `sk_live_` keys and set `CLERK_AUTHORIZED_PARTIES` to
   your frontend origin, e.g. `https://app.example.com`.
 - Point the webhook endpoint at the production API.
+
+## AI providers
+
+Users pick the AI for each generation in the chat box. The choices come from
+`src/ai/catalog.js`: Claude (Anthropic), OpenAI, Gemini, DeepSeek and
+OpenRouter, each with a recommended model and "best / balanced / fastest"
+alternatives. A provider is offered once its key is set (`AI_<PROVIDER>_API_KEY`,
+or `AI_API_KEY` for the `AI_PROVIDER` one). The `mock` demo is offered outside
+production only.
+
+- `GET /ai/providers`: the catalogue, which providers are connected, and the
+  default choice. Keys are never returned.
+- `GET /ai/providers/:id/models`: the provider's models fetched live (cached
+  10 minutes), since catalogues go stale. OpenRouter's list is public; the
+  others need the key.
+- `POST /projects/:id/generations` takes `"ai": { "provider": "...", "model": "..." }`.
+  The choice is validated (connected, valid model, can read images when
+  screenshots are attached) and saved on the job, so it runs on exactly that.
+
+Model IDs were checked against each provider's docs on 2026-11-29. Update
+`src/ai/catalog.js` when providers release or retire models.
 
 ## Permissions, audit log and rate limits
 

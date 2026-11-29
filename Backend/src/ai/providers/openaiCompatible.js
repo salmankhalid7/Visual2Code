@@ -28,6 +28,8 @@ export function createOpenAICompatibleProvider({
   model,
   supportsVision,
   maxOutputTokens,
+  // OpenAI's current models want max_completion_tokens; most others max_tokens.
+  maxTokensParam = "max_tokens",
   timeoutMs,
   fetchImpl = fetch,
 }) {
@@ -62,7 +64,7 @@ export function createOpenAICompatibleProvider({
           },
           body: JSON.stringify({
             model,
-            max_tokens: maxTokens,
+            [maxTokensParam]: maxTokens,
             messages: [
               { role: "system", content: system },
               { role: "user", content: userContent },

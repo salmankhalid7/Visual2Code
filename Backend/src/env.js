@@ -181,8 +181,18 @@ export function readEnv(source = process.env) {
 
     // Model provider used by the generation worker. "mock" needs no key and
     // returns a fixed project, for local development and tests.
+    // The default provider for generations, and (with AI_API_KEY) its key.
     aiProvider,
     aiApiKey,
+    // Your platform's own key per provider, so users can pick between several
+    // (src/ai/resolve.js). Users can also bring their own keys (Phase 2).
+    aiPlatformKeys: Object.freeze({
+      anthropic: readString(source, "AI_ANTHROPIC_API_KEY", undefined),
+      openai: readString(source, "AI_OPENAI_API_KEY", undefined),
+      gemini: readString(source, "AI_GEMINI_API_KEY", undefined),
+      deepseek: readString(source, "AI_DEEPSEEK_API_KEY", undefined),
+      openrouter: readString(source, "AI_OPENROUTER_API_KEY", undefined),
+    }),
     aiModel,
     aiBaseUrl,
     // undefined = use the provider preset's default.

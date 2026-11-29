@@ -4,7 +4,7 @@ import { env } from "../env.js";
 import { sleep } from "../lib/async.js";
 import { logger } from "../lib/logger.js";
 import { redactSecrets } from "../lib/redact.js";
-import { getProvider } from "../ai/index.js";
+import { providerForJob } from "../ai/resolve.js";
 import { permanentProviderError } from "../ai/errors.js";
 import {
   REACT_EDIT_SYSTEM_PROMPT,
@@ -183,7 +183,8 @@ async function runGenerationJob(job, provider) {
   await job.updateProgress(0);
 
   if (!record.projectId) return processLegacyJob(job, record);
-  return processProjectJob(job, record, provider ?? getProvider());
+  // Each job runs on the AI chosen when it was started (job.input.ai).
+  return processProjectJob(job, record, provider ?? providerForJob(record.input));
 }
 
 export function safeJobFailureMessage(error) {

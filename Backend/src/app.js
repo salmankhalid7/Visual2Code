@@ -2,6 +2,7 @@ import express from 'express';
 import { clerkAuth, requireUser } from './auth/currentUser.js';
 import { clerkWebhookRouter } from './auth/clerkWebhooks.js';
 import meRoutes from './auth/meRoutes.js';
+import aiRoutes from './ai/aiRoutes.js';
 import generationRoutes from './jobs/generationRoutes.js';
 import { createProjectRouter } from './projects/projectRoutes.js';
 import { env } from './env.js';
@@ -75,6 +76,7 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     // that needs a bigger limit sets it where the route is defined.
     app.use('/jobs', ...signedIn, jsonBody(), generationRoutes);
     app.use('/projects', ...signedIn, createProjectRouter(projectLimits));
+    app.use('/ai', ...signedIn, aiRoutes);
     app.use(['/me', '/audit-events'], ...signedIn);
     app.use(meRoutes);
 

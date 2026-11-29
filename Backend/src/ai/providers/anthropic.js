@@ -1,15 +1,18 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { permanentProviderError, transientProviderError } from "../errors.js";
 
-// Models that accept adaptive thinking, `output_config.effort` and the
-// server-side refusal fallback. Older models get a plain request.
-const CURRENT_MODELS = new Set([
+// Models that accept the server-side refusal fallback (opt in by default).
+const FALLBACK_MODELS = new Set([
   "claude-fable-5-2",
   "claude-fable-5-1",
   "claude-opus-5-5",
   "claude-opus-5",
   "claude-sonnet-5-5",
 ]);
+// Models that accept adaptive thinking and `output_config.effort`. Claude
+// Haiku 5.5 does too, but has no server-side refusal fallback. Older models
+// get a plain request.
+const ADAPTIVE_MODELS = new Set([...FALLBACK_MODELS, "claude-haiku-5-5"]);
 
 function toContentBlock(part) {
   if (part.type === "image") {
@@ -45,7 +48,8 @@ function mapError(error) {
 
 export function createAnthropicProvider({ apiKey, model, maxOutputTokens, timeoutMs }) {
   const client = new Anthropic({ apiKey, timeout: timeoutMs, maxRetries: 2 });
-  const current = CURRENT_MODELS.has(model);
+  const adaptive = ADAPTIVE_MODELS.has(model);
+  const fallback = FALLBACK_MODELS.has(model);
 
   return {
     name: "anthropic",
@@ -61,10 +65,15 @@ export function createAnthropicProvider({ apiKey, model, maxOutputTokens, timeou
           max_tokens: maxTokens,
           system,
           messages: [{ role: "user", content: content.map(toContentBlock) }],
-          ...(current
+          ...(adaptive
             ? {
               thinking: { type: "adaptive" },
+              // Set explicitly: Opus 5.5 and Haiku 5.5 default to "medium".
               output_config: { effort: "high" },
+            }
+            : {}),
+          ...(fallback
+            ? {
               // On a policy decline, the API retries on a suitable fallback model.
               betas: ["server-side-fallback-2026-07-01"],
               fallbacks: "default",

@@ -191,7 +191,7 @@ export function assetUrl(projectId: string, assetId: string): string {
 
 export async function startGeneration(
   projectId: string,
-  input: { prompt?: string; assetIds?: string[]; baseVersionId?: string },
+  input: { prompt?: string; assetIds?: string[]; baseVersionId?: string; ai?: { provider: string; model?: string } },
 ): Promise<Job> {
   return (await apiFetch<Data<Job>>(`/projects/${projectId}/generations`, {
     method: "POST",

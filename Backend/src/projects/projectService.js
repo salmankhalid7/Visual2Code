@@ -9,6 +9,7 @@ import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
 import { createZip } from "./zip.js";
 import { assertCan, can, Permission, projectPermissions } from "../auth/permissions.js";
 import { AuditAction, recordAudit } from "../audit/auditLog.js";
+import { resolveAiChoice } from "../ai/resolve.js";
 import {
   GeneratedOutputError,
   normaliseGeneratedPath,
@@ -199,6 +200,12 @@ export async function getAssetContent(access, projectId, assetId) {
 
 export async function startGeneration(access, projectId, body, idempotencyKey) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  // Fix the AI now (the default, if none was named), so the job runs with
+  // exactly what was chosen even if settings change while it waits.
+  if (body !== null && typeof body === "object" && !Array.isArray(body)) {
+    const hasImages = Array.isArray(body.assetIds) && body.assetIds.length > 0;
+    body = { ...body, ai: resolveAiChoice(body.ai, { hasImages }) };
+  }
 
   const { job, created } = await submitGenerationJob(body, idempotencyKey, {
     userId: access.user.id,
@@ -229,7 +236,7 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
       targetType: "job",
       targetId: job.id,
       // The prompt itself stays in the job; the log notes only what kind of run it was.
-      metadata: { edit: Boolean(body?.baseVersionId), imageCount: body?.assetIds?.length ?? 0 },
+      metadata: { edit: Boolean(body?.baseVersionId), imageCount: body?.assetIds?.length ?? 0, ai: body?.ai ?? null },
     });
   }
   return { job, created };

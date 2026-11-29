@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { Job, Version } from "@/lib/api";
+import type { AiChoice, Job, Version } from "@/lib/api";
+import { AiPicker } from "./AiPicker";
 
 export type Attachment = { file: File; label: string; url: string };
 
@@ -49,12 +50,14 @@ export function ChatPanel({
   job: Job | null;
   blockedReason: string | null;
   /** Resolves to whether the request was accepted; errors are shown by the caller. */
-  onSend: (prompt: string, attachments: Attachment[]) => Promise<boolean>;
+  onSend: (prompt: string, attachments: Attachment[], ai: AiChoice | null) => Promise<boolean>;
   onSelectVersion: (id: string) => void;
 }) {
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
+  // Which AI runs the next generation (null: the server default).
+  const [ai, setAi] = useState<AiChoice | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const logEnd = useRef<HTMLDivElement>(null);
   const history = [...versions].sort((a, b) => a.number - b.number);
@@ -94,7 +97,7 @@ export function ChatPanel({
     setSending(true);
     try {
       // On failure keep the prompt and images so the user can retry.
-      if (!(await onSend(prompt.trim(), attachments))) return;
+      if (!(await onSend(prompt.trim(), attachments, ai))) return;
       attachments.forEach((a) => URL.revokeObjectURL(a.url));
       setAttachments([]);
       setPrompt("");
@@ -193,6 +196,7 @@ export function ChatPanel({
           placeholder={isEdit ? "Describe a change, e.g. make the header sticky" : "Optional notes about the design"}
           className="w-full resize-none rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-zinc-300"
         />
+        {!blockedReason && <AiPicker needsVision={attachments.length > 0} onChange={setAi} />}
         <div className="flex items-center gap-2">
           <input
             ref={fileInput}

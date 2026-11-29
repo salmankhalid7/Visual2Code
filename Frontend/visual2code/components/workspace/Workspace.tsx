@@ -15,6 +15,7 @@ import {
   saveVersion,
   startGeneration,
   uploadAsset,
+  type AiChoice,
   type Job,
   type ProjectDetail,
   type Version,
@@ -242,7 +243,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }
   }
 
-  async function send(prompt: string, attachments: Attachment[]): Promise<boolean> {
+  async function send(prompt: string, attachments: Attachment[], ai: AiChoice | null): Promise<boolean> {
     setError(null);
     try {
       const assets = await Promise.all(attachments.map((a) => uploadAsset(projectId, a.file, a.label || undefined)));
@@ -250,6 +251,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         ...(prompt ? { prompt } : {}),
         ...(assets.length ? { assetIds: assets.map((a) => a.id) } : {}),
         ...(current ? { baseVersionId: current.id } : {}),
+        ...(ai ? { ai } : {}),
       });
       setJob(started);
       setWatching(false);
