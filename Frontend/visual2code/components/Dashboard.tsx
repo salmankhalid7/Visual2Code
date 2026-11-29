@@ -79,6 +79,9 @@ function ProjectList() {
     <div className="mx-auto w-full max-w-4xl px-4 py-10">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h1 className="text-2xl font-semibold tracking-tight">{organization ? organization.name : "Your projects"}</h1>
+        <Link href="/settings/ai" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
+          AI settings
+        </Link>
         {canSeeActivity && (
           <Link href="/activity" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
             Activity

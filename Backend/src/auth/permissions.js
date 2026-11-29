@@ -20,6 +20,9 @@ export const Permission = Object.freeze({
   // Delete only projects you created.
   PROJECT_DELETE_OWN: "project:delete_own",
   AUDIT_READ: "audit:read",
+  // Connect, replace, test and remove the workspace's own AI provider keys.
+  // Everyone who can edit projects may *use* them.
+  AI_KEYS_MANAGE: "ai_keys:manage",
 });
 
 const P = Permission;
@@ -64,6 +67,7 @@ const DENIED = {
   [P.PROJECT_EXPORT]: "You don't have permission to download this project",
   [P.PROJECT_DELETE]: "Only team admins and the project's creator can delete it",
   [P.AUDIT_READ]: "Only team admins can view this team's activity",
+  [P.AI_KEYS_MANAGE]: "Only team admins can connect or change this team's AI keys",
 };
 
 /** Throws 403 unless the caller has the permission. */
@@ -84,5 +88,5 @@ export function projectPermissions(access, project) {
 
 /** Workspace-level actions (not about one project). */
 export function workspacePermissions(access) {
-  return [P.PROJECT_CREATE, P.AUDIT_READ].filter((permission) => can(access, permission));
+  return [P.PROJECT_CREATE, P.AUDIT_READ, P.AI_KEYS_MANAGE].filter((permission) => can(access, permission));
 }

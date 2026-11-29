@@ -133,7 +133,8 @@ test("each workspace sees only its own projects", () => {
 
 test("the API refuses to start without Clerk keys", () => {
   const problems = clerkConfigProblems(readEnv({ NODE_ENV: "production", REDIS_URL: "redis://localhost:6379" }).values);
-  assert.equal(problems.length, 3);
+  assert.equal(problems.length, 4);
+  assert.match(problems.join("\n"), /AI_KEYS_ENCRYPTION_KEY is required in production/);
   assert.match(problems.join("\n"), /CLERK_SECRET_KEY.*\n.*CLERK_PUBLISHABLE_KEY.*\n.*CLERK_AUTHORIZED_PARTIES/);
 
   const good = readEnv({
@@ -144,6 +145,7 @@ test("the API refuses to start without Clerk keys", () => {
   assert.deepEqual(good.clerkAuthorizedParties, ["https://app.example.com", "http://localhost:3001"]);
   assert.deepEqual(clerkConfigProblems(good), []);
   assert.equal(clerkConfigProblems({ ...good, clerkAuthorizedParties: ["https://app.example.com/path"] }).length, 1);
+  assert.match(clerkConfigProblems({ ...good, aiKeysEncryptionKey: "dG9vIHNob3J0" }).join(), /32 random bytes/);
 });
 
 

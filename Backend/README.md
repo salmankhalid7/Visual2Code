@@ -320,6 +320,37 @@ production only.
 Model IDs were checked against each provider's docs on 2026-11-29. Update
 `src/ai/catalog.js` when providers release or retire models.
 
+### Bring your own key
+
+Users connect their own provider keys on the **Connect an AI** page
+(`/settings/ai`), with step-by-step instructions for getting a key from each
+provider. A workspace's own key always takes precedence over your platform
+key, so its generations are billed to the user's provider account.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /ai/credentials` | The workspace's connected keys: provider, hint (`sk-…a1b2`), who added it, when checked and used. Never the key |
+| `PUT /ai/credentials/:provider` | Connect or replace a key: `{ "apiKey": "..." }`. Checked with the provider first (a free call: listing models, or OpenRouter's key info), then stored encrypted |
+| `POST /ai/credentials/:provider/test` | Check the stored key again |
+| `DELETE /ai/credentials/:provider` | Remove the key |
+
+- **Who:** anyone in the workspace can *use* its keys for generations; only
+  the personal workspace owner and team admins can add, replace, test or
+  remove them (`ai_keys:manage`). Connecting, replacing and removing are in
+  the audit log.
+- **Encryption:** AES-256-GCM with a fresh IV per key and the workspace and
+  provider as associated data (a key copied to another row won't decrypt).
+  The master key is `AI_KEYS_ENCRYPTION_KEY` (32 random bytes, base64),
+  required in production and never stored in the database. Back it up:
+  without it, stored keys can't be read. To rotate, move the old value to
+  `AI_KEYS_ENCRYPTION_KEY_PREVIOUS` and set a new one.
+- **Abuse:** saving and testing keys is limited to 20 per hour per user, so
+  the API can't be used to test stolen keys.
+- A job remembers which key it was started with; if that key is removed
+  before it runs, the job fails with a clear message.
+- Errors are in plain words, e.g. "OpenAI rejected this key. Check you copied
+  the whole key…" or "This DeepSeek account has no credit left."
+
 ## Permissions, audit log and rate limits
 
 ### Permissions

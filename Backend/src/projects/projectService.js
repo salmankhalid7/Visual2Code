@@ -10,6 +10,7 @@ import { createZip } from "./zip.js";
 import { assertCan, can, Permission, projectPermissions } from "../auth/permissions.js";
 import { AuditAction, recordAudit } from "../audit/auditLog.js";
 import { resolveAiChoice } from "../ai/resolve.js";
+import { workspaceCredentialIds } from "../ai/credentials.js";
 import {
   GeneratedOutputError,
   normaliseGeneratedPath,
@@ -200,16 +201,20 @@ export async function getAssetContent(access, projectId, assetId) {
 
 export async function startGeneration(access, projectId, body, idempotencyKey) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
-  // Fix the AI now (the default, if none was named), so the job runs with
-  // exactly what was chosen even if settings change while it waits.
+  // Fix the AI and whose key pays now (the default, if none was named), so
+  // the job runs with exactly what was chosen even if settings change while
+  // it waits. The workspace's own key wins over the platform's.
+  let ai = null;
   if (body !== null && typeof body === "object" && !Array.isArray(body)) {
     const hasImages = Array.isArray(body.assetIds) && body.assetIds.length > 0;
-    body = { ...body, ai: resolveAiChoice(body.ai, { hasImages }) };
+    const requested = body.ai !== null && typeof body.ai === "object" ? body.ai : undefined;
+    ai = resolveAiChoice(requested, { hasImages, connected: await workspaceCredentialIds(access) });
   }
 
   const { job, created } = await submitGenerationJob(body, idempotencyKey, {
     userId: access.user.id,
     projectId: project.id,
+    ...(ai ? { inputOverrides: { ai } } : {}),
     beforeCreate: async (input) => {
       // One generation at a time per project. In a team, two members' AI edits
       // would otherwise each start from the version they had open, and the
@@ -236,7 +241,11 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
       targetType: "job",
       targetId: job.id,
       // The prompt itself stays in the job; the log notes only what kind of run it was.
-      metadata: { edit: Boolean(body?.baseVersionId), imageCount: body?.assetIds?.length ?? 0, ai: body?.ai ?? null },
+      metadata: {
+        edit: Boolean(body?.baseVersionId),
+        imageCount: body?.assetIds?.length ?? 0,
+        ai: ai ? { provider: ai.provider, model: ai.model, keySource: ai.keySource } : null,
+      },
     });
   }
   return { job, created };

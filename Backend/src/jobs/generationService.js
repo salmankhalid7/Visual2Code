@@ -36,6 +36,9 @@ export async function submitGenerationJob(body, idempotencyKey, context = {}) {
   if ((input.assetIds || input.baseVersionId) && !context.projectId) {
     throw badRequest("assetIds and baseVersionId can only be used when generating for a project");
   }
+  // Fields the server decides (e.g. which AI key a job uses) are added after
+  // validation, so a request body can never set them itself.
+  if (context.inputOverrides) Object.assign(input, context.inputOverrides);
   await context.beforeCreate?.(input);
   const id = randomUUID();
 

@@ -16,32 +16,65 @@ datasource db {
 // time a Clerk user calls the API (src/auth/clerkUsers.js); users who existed
 // before Clerk are linked by their verified email instead.
 model User {
-  id             Int              @id @default(autoincrement())
-  clerkId        String?          @unique
-  email          String           @unique
-  name           String?
-  imageUrl       String?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @default(now()) @updatedAt
-  generationJobs GenerationJob[]
-  projects       Project[]
-  versions       ProjectVersion[]
-  assets         Asset[]
-  auditEvents    AuditEvent[]
+  id                 Int              @id @default(autoincrement())
+  clerkId            String?          @unique
+  email              String           @unique
+  name               String?
+  imageUrl           String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @default(now()) @updatedAt
+  generationJobs     GenerationJob[]
+  projects           Project[]
+  versions           ProjectVersion[]
+  assets             Asset[]
+  auditEvents        AuditEvent[]
+  aiCredentials      AiCredential[]   @relation("PersonalAiCredentials")
+  addedAiCredentials AiCredential[]   @relation("AiCredentialAddedBy")
 }
 
 // A team (Clerk Organization). Membership and roles are managed by Clerk and
 // arrive with each request in the session token; this row only anchors the
 // team's projects.
 model Organization {
-  id          String       @id @default(uuid()) @db.Uuid
-  clerkId     String       @unique
-  name        String
-  slug        String?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @default(now()) @updatedAt
-  projects    Project[]
-  auditEvents AuditEvent[]
+  id            String         @id @default(uuid()) @db.Uuid
+  clerkId       String         @unique
+  name          String
+  slug          String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @default(now()) @updatedAt
+  projects      Project[]
+  auditEvents   AuditEvent[]
+  aiCredentials AiCredential[]
+}
+
+// A workspace's own API key for one AI provider ("bring your own key").
+// The key is stored encrypted (AES-256-GCM, src/ai/credentialCrypto.js) and
+// never returned by the API; only its last four characters are shown.
+// Exactly one of userId (personal workspace) or organizationId (team) is set;
+// `workspace` is "u:<userId>" or "o:<organizationId>" so each workspace has
+// at most one key per provider.
+model AiCredential {
+  id        String @id @default(uuid()) @db.Uuid
+  workspace String
+  provider  String
+
+  userId         Int?
+  user           User?         @relation("PersonalAiCredentials", fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String?       @db.Uuid
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  encryptedKey String
+  keyHint      String
+
+  addedById Int?
+  addedBy   User? @relation("AiCredentialAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  lastVerifiedAt DateTime?
+  lastUsedAt     DateTime?
+
+  @@unique([workspace, provider])
 }
 
 // Who did what, and when, in a workspace (src/audit/auditLog.js). Rows are

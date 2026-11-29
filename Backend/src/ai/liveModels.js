@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { env } from "../env.js";
 import { httpError } from "../lib/httpError.js";
@@ -15,14 +16,16 @@ import { platformKey } from "./resolve.js";
 const TTL_MS = 10 * 60 * 1000;
 const cache = new Map();
 
-export async function listLiveModels(provider, { config = env, fetchImpl = fetch, now = Date.now } = {}) {
+export async function listLiveModels(provider, { config = env, apiKey, fetchImpl = fetch, now = Date.now } = {}) {
   const entry = catalogEntry(provider);
   if (!entry) throw httpError(404, "Unknown AI provider");
 
-  const cached = cache.get(provider);
+  // `apiKey`: the workspace's own key, which may see other models than ours.
+  const key = apiKey ?? platformKey(provider, config);
+  const cacheKey = `${provider}|${key ? createHash("sha256").update(key).digest("hex").slice(0, 16) : "public"}`;
+  const cached = cache.get(cacheKey);
   if (cached && now() - cached.at < TTL_MS) return cached.models;
 
-  const key = platformKey(provider, config);
   if (provider !== "openrouter" && !key) {
     throw httpError(409, `${entry.label} isn't connected, so its models can't be listed`);
   }
@@ -44,7 +47,7 @@ export async function listLiveModels(provider, { config = env, fetchImpl = fetch
     const known = catalogModel(provider, model.id);
     return known ? { ...model, label: known.label, vision: known.vision } : model;
   });
-  cache.set(provider, { at: now(), models });
+  cache.set(cacheKey, { at: now(), models });
   return models;
 }
 

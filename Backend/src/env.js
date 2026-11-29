@@ -186,6 +186,9 @@ export function readEnv(source = process.env) {
     aiApiKey,
     // Your platform's own key per provider, so users can pick between several
     // (src/ai/resolve.js). Users can also bring their own keys (Phase 2).
+    // Master key(s) that encrypt users' own AI keys (src/ai/credentialCrypto.js).
+    aiKeysEncryptionKey: readString(source, "AI_KEYS_ENCRYPTION_KEY", undefined),
+    aiKeysEncryptionKeyPrevious: readString(source, "AI_KEYS_ENCRYPTION_KEY_PREVIOUS", undefined),
     aiPlatformKeys: Object.freeze({
       anthropic: readString(source, "AI_ANTHROPIC_API_KEY", undefined),
       openai: readString(source, "AI_OPENAI_API_KEY", undefined),
@@ -248,6 +251,16 @@ export function assertValidEnv({ api = false } = {}) {
 /** Settings the API server needs to authenticate requests with Clerk. */
 export function clerkConfigProblems(values) {
   const problems = [];
+  // Users' own AI keys can't be stored without the master key.
+  for (const name of ["aiKeysEncryptionKey", "aiKeysEncryptionKeyPrevious"]) {
+    if (!values[name]) continue;
+    if (Buffer.from(values[name], "base64").length !== 32) {
+      problems.push(`${name === "aiKeysEncryptionKey" ? "AI_KEYS_ENCRYPTION_KEY" : "AI_KEYS_ENCRYPTION_KEY_PREVIOUS"} must be 32 random bytes, base64-encoded`);
+    }
+  }
+  if (values.nodeEnv === "production" && !values.aiKeysEncryptionKey) {
+    problems.push("AI_KEYS_ENCRYPTION_KEY is required in production, to store users' AI keys encrypted");
+  }
   if (!values.clerkSecretKey?.startsWith("sk_")) {
     problems.push("CLERK_SECRET_KEY is required (Clerk Dashboard > API keys; starts with sk_test_ or sk_live_)");
   }

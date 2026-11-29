@@ -12,7 +12,7 @@ const mine = { organizationId: "team-1", userId: 1 };
 const theirs = { organizationId: "team-1", userId: 2 };
 
 test("permission matrix by role", () => {
-  const actions = [P.PROJECT_READ, P.PROJECT_CREATE, P.PROJECT_EDIT, P.PROJECT_EXPORT, P.AUDIT_READ];
+  const actions = [P.PROJECT_READ, P.PROJECT_CREATE, P.PROJECT_EDIT, P.PROJECT_EXPORT, P.AUDIT_READ, P.AI_KEYS_MANAGE];
   const matrix = (access) => actions.filter((permission) => can(access, permission));
   assert.deepEqual(matrix(personal), actions, "you own your personal workspace");
   assert.deepEqual(matrix(team("org:admin")), actions);
@@ -34,7 +34,8 @@ test("the UI gets the same answers the API enforces", () => {
   assert.deepEqual(projectPermissions(team("org:viewer"), mine), [P.PROJECT_READ, P.PROJECT_EXPORT]);
   assert.deepEqual(projectPermissions(team("org:member"), theirs), [P.PROJECT_READ, P.PROJECT_EDIT, P.PROJECT_EXPORT]);
   assert.deepEqual(workspacePermissions(team("org:member")), [P.PROJECT_CREATE]);
-  assert.deepEqual(workspacePermissions(team("org:admin")), [P.PROJECT_CREATE, P.AUDIT_READ]);
+  assert.deepEqual(workspacePermissions(team("org:admin")), [P.PROJECT_CREATE, P.AUDIT_READ, P.AI_KEYS_MANAGE]);
+  assert.deepEqual(workspacePermissions(personal), [P.PROJECT_CREATE, P.AUDIT_READ, P.AI_KEYS_MANAGE]);
 });
 
 test("only team admins can read a team's activity", async () => {

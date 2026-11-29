@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { getAiProviders, getLiveModels, type AiChoice, type AiModel, type AiProvider } from "@/lib/api";
 
@@ -77,7 +78,11 @@ export function AiPicker({
   if (error) return <p className="text-xs text-red-600">{error}</p>;
   if (!providers) return <p className="text-xs text-zinc-500">Loading AI options…</p>;
   if (providers.length === 0) {
-    return <p className="text-xs text-amber-700 dark:text-amber-400">No AI is connected yet. Ask your admin to add an AI key.</p>;
+    return (
+      <p className="text-xs text-amber-700 dark:text-amber-400">
+        No AI is connected yet. <Link href="/settings/ai" className="underline">Connect an AI</Link> to start generating.
+      </p>
+    );
   }
 
   const selected = providers.find((p) => p.id === choice?.provider)?.models.find((m) => m.id === choice?.model);
@@ -99,7 +104,10 @@ export function AiPicker({
         className="min-w-0 flex-1 truncate rounded border border-zinc-300 bg-white px-1.5 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900"
       >
         {providers.map((provider) => (
-          <optgroup key={provider.id} label={`${provider.label} (${provider.company})`}>
+          <optgroup
+            key={provider.id}
+            label={`${provider.label} (${provider.company})${provider.keySource === "workspace" ? " · your key" : ""}`}
+          >
             {provider.models.map((model) => (
               <option key={model.id} value={`${provider.id}::${model.id}`} disabled={blind(model)}>
                 {model.label}
