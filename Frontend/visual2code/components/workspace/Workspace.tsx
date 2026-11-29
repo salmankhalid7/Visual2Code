@@ -261,7 +261,13 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }
   }
 
-  const blockedReason = dirty ? "Save or discard your code edits before asking the AI for changes." : null;
+  // View-only team members (and anyone else without edit rights) can look,
+  // preview and download, but not change anything. The API enforces the same.
+  const canEdit = project?.permissions.includes("project:edit") ?? false;
+  const canExport = project?.permissions.includes("project:export") ?? false;
+  const blockedReason = project && !canEdit
+    ? "You have view-only access to this project."
+    : dirty ? "Save or discard your code edits before asking the AI for changes." : null;
 
   if (notFound) return <NotInWorkspace />;
 
@@ -271,6 +277,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         <Link href="/" className="text-sm text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">← Projects</Link>
         <h1 className="truncate font-semibold">{project?.name ?? "Loading…"}</h1>
         {project && <StatusBadge status={job ? "GENERATING" : project.status} />}
+        {project && !canEdit && (
+          <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">view only</span>
+        )}
         <div className="ml-auto flex items-center gap-2">
           {versions.length > 0 && (
             <>
@@ -289,7 +298,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               </select>
             </>
           )}
-          {current && viewingOld && (
+          {current && viewingOld && canEdit && (
             <button
               onClick={() => void restore()}
               disabled={Boolean(busy || job || dirty)}
@@ -299,7 +308,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               {busy === "restoring" ? "Restoring…" : `Restore v${current.number}`}
             </button>
           )}
-          {current && (
+          {current && canExport && (
             <button
               onClick={() => void download()}
               disabled={Boolean(busy || dirty)}
@@ -309,7 +318,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               {busy === "downloading" ? "Preparing…" : "Download ZIP"}
             </button>
           )}
-          {dirty && (
+          {dirty && canEdit && (
             <button
               onClick={() => setDrafts({})}
               className="rounded-md px-3 py-1 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
@@ -317,14 +326,16 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               Discard
             </button>
           )}
-          <button
-            onClick={() => void save()}
-            // The backend refuses saves while a generation is running.
-            disabled={!dirty || saving || Boolean(job)}
-            className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
-          >
-            {saving ? "Saving…" : dirty ? `Save (${modified.size})` : "Saved"}
-          </button>
+          {canEdit && (
+            <button
+              onClick={() => void save()}
+              // The backend refuses saves while a generation is running.
+              disabled={!dirty || saving || Boolean(job)}
+              className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
+            >
+              {saving ? "Saving…" : dirty ? `Save (${modified.size})` : "Saved"}
+            </button>
+          )}
           <UserButton />
         </div>
       </header>
@@ -363,16 +374,16 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               <div className="flex min-w-0 flex-1 flex-col">
                 <p className="border-b border-zinc-200 px-3 py-1.5 font-mono text-xs text-zinc-500 dark:border-zinc-800">
                   {activePath}
-                  {activePath && isReadOnly(activePath) && " (read-only)"}
+                  {activePath && (isReadOnly(activePath) || (project && !canEdit)) && " (read-only)"}
                 </p>
                 <div className="min-h-0 flex-1">
                   {activePath && activePath in files && (
                     <CodeEditor
                       path={activePath}
                       value={files[activePath]}
-                      readOnly={isReadOnly(activePath) || Boolean(job)}
+                      readOnly={isReadOnly(activePath) || Boolean(job) || !canEdit}
                       onChange={(path, value) => {
-                        if (isReadOnly(path) || !(path in original)) return;
+                        if (isReadOnly(path) || !canEdit || !(path in original)) return;
                         setDrafts((d) => ({ ...d, [path]: value }));
                       }}
                     />

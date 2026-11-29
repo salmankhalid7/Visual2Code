@@ -1,6 +1,15 @@
 import { apiDownload, apiFetch } from "./client";
 
 export type ProjectStatus = "DRAFT" | "GENERATING" | "READY" | "FAILED";
+
+/** What the caller may do; mirrors Backend/src/auth/permissions.js. */
+export type Permission =
+  | "project:read"
+  | "project:create"
+  | "project:edit"
+  | "project:export"
+  | "project:delete"
+  | "audit:read";
 export type VersionSource = "GENERATION" | "CHAT_EDIT" | "MANUAL_EDIT" | "ROLLBACK";
 
 export type Project = {
@@ -56,7 +65,37 @@ export type ProjectDetail = Project & {
   latestVersion: Version | null;
   /** The generation running for this project right now, whoever started it. */
   activeJob: Job | null;
+  /** What the caller may do here. The API still checks every action. */
+  permissions: Permission[];
 };
+
+export type Me = {
+  user: { id: number; email: string; name: string | null; imageUrl: string | null };
+  workspace: { organizationId: string | null; role: string | null; permissions: Permission[] };
+};
+
+/** The signed-in user and their permissions in the current workspace. */
+export async function getMe(): Promise<Me> {
+  return (await apiFetch<Data<Me>>("/me")).data;
+}
+
+export type AuditEvent = {
+  id: string;
+  createdAt: string;
+  action: string;
+  actor: { id: number; name: string | null; email: string; imageUrl: string | null } | null;
+  projectId: string | null;
+  targetType: string | null;
+  targetId: string | null;
+  metadata: Record<string, unknown>;
+  ip: string | null;
+};
+
+/** The current workspace's activity, newest first. Team admins only. */
+export async function listAuditEvents(before?: string): Promise<{ events: AuditEvent[]; nextCursor: string | null }> {
+  const query = before ? `?before=${encodeURIComponent(before)}` : "";
+  return (await apiFetch<Data<{ events: AuditEvent[]; nextCursor: string | null }>>(`/audit-events${query}`)).data;
+}
 
 export type JobStatus = "queued" | "active" | "retrying" | "completed" | "failed" | "cancelled";
 
@@ -70,8 +109,8 @@ export type Job = {
 
 type Data<T> = { data: T };
 
-/** A project in the dashboard list, with whether the caller may delete it. */
-export type ProjectListItem = Project & { canDelete: boolean };
+/** A project in the dashboard list, with what the caller may do to it. */
+export type ProjectListItem = Project & { canDelete: boolean; permissions: Permission[] };
 
 /** Projects of the current workspace (personal, or the team selected in Clerk). */
 export async function listProjects(): Promise<ProjectListItem[]> {

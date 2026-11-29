@@ -7,6 +7,8 @@ import { deleteStoredFile, readStoredFile, saveImage } from "../storage/assetSto
 import { validateAssetLabel, validateCreateProject, validateOriginalName } from "./projectValidation.js";
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
 import { createZip } from "./zip.js";
+import { assertCan, can, Permission, projectPermissions } from "../auth/permissions.js";
+import { AuditAction, recordAudit } from "../audit/auditLog.js";
 import {
   GeneratedOutputError,
   normaliseGeneratedPath,
@@ -63,21 +65,29 @@ export function workspaceFilter(access) {
     : { organizationId: null, userId: access.user.id };
 }
 
-/** Loads a project in the caller's workspace, or 404 (never 403, to avoid leaking IDs). */
-async function findAccessibleProject(access, projectId) {
+/**
+ * Loads a project in the caller's workspace and checks they may do
+ * `permission` on it (see auth/permissions.js). Outside the workspace: 404,
+ * never 403, to avoid leaking IDs. Inside but not allowed: 403.
+ */
+async function findAccessibleProject(access, projectId, permission = Permission.PROJECT_READ) {
   requireId(projectId, "project");
   const project = await prisma.project.findFirst({
     where: { id: projectId, archivedAt: null, ...workspaceFilter(access) },
   });
   if (!project) throw notFound("Project not found");
+  assertCan(access, permission, project);
   return project;
 }
 
 export async function createProject(access, body) {
+  assertCan(access, Permission.PROJECT_CREATE);
   const data = validateCreateProject(body);
-  return prisma.project.create({
+  const project = await prisma.project.create({
     data: { ...data, userId: access.user.id, organizationId: access.organizationId ?? null },
   });
+  await recordAudit(access, AuditAction.PROJECT_CREATED, { projectId: project.id, metadata: { name: project.name } });
+  return project;
 }
 
 export async function listProjects(access) {
@@ -86,14 +96,12 @@ export async function listProjects(access) {
     orderBy: { updatedAt: "desc" },
     take: 100,
   });
-  // Lets the dashboard show a Delete button only where it would work.
-  return projects.map((project) => ({ ...project, canDelete: canDeleteProject(access, project) }));
-}
-
-/** Personal projects: the owner. Team projects: team admins and the creator. */
-export function canDeleteProject(access, project) {
-  if (!project.organizationId) return project.userId === access.user.id;
-  return access.role === "org:admin" || project.userId === access.user.id;
+  // Lets the dashboard show only the actions that would work.
+  return projects.map((project) => ({
+    ...project,
+    canDelete: can(access, Permission.PROJECT_DELETE, project),
+    permissions: projectPermissions(access, project),
+  }));
 }
 
 /**
@@ -102,12 +110,10 @@ export function canDeleteProject(access, project) {
  * created the project may do this.
  */
 export async function archiveProject(access, projectId) {
-  const project = await findAccessibleProject(access, projectId);
-  if (!canDeleteProject(access, project)) {
-    throw httpError(403, "Only team admins and the project's creator can delete it");
-  }
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_DELETE);
   rejectWhileGenerating(project, "deleting the project");
   await prisma.project.update({ where: { id: project.id }, data: { archivedAt: new Date() } });
+  await recordAudit(access, AuditAction.PROJECT_DELETED, { projectId: project.id, metadata: { name: project.name } });
 }
 
 const RUNNING_JOB_STATUSES = [GenerationJobStatus.QUEUED, GenerationJobStatus.ACTIVE, GenerationJobStatus.RETRYING];
@@ -140,11 +146,13 @@ export async function getProject(access, projectId) {
     latestVersion: latestVersion ? toPublicVersion(latestVersion) : null,
     // Lets every team member, not only whoever started it, follow progress.
     activeJob: runningJob ? toPublicJob(runningJob) : null,
+    // What the caller may do here, for the UI; the API checks each action.
+    permissions: projectPermissions(access, project),
   };
 }
 
 export async function uploadAsset(access, projectId, { buffer, originalName, label }) {
-  await findAccessibleProject(access, projectId);
+  await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw badRequest("Send the image bytes as the request body with an image/* Content-Type");
   }
@@ -168,6 +176,12 @@ export async function uploadAsset(access, projectId, { buffer, originalName, lab
         label: cleanLabel,
       },
     });
+    await recordAudit(access, AuditAction.ASSET_UPLOADED, {
+      projectId,
+      targetType: "asset",
+      targetId: asset.id,
+      metadata: { mimeType: asset.mimeType, sizeBytes: asset.sizeBytes, label: asset.label },
+    });
     return toPublicAsset(asset);
   } catch (error) {
     await deleteStoredFile(stored.storageKey).catch(() => {});
@@ -184,7 +198,7 @@ export async function getAssetContent(access, projectId, assetId) {
 }
 
 export async function startGeneration(access, projectId, body, idempotencyKey) {
-  const project = await findAccessibleProject(access, projectId);
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
 
   const { job, created } = await submitGenerationJob(body, idempotencyKey, {
     userId: access.user.id,
@@ -210,6 +224,13 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
 
   if (created) {
     await prisma.project.update({ where: { id: projectId }, data: { status: ProjectStatus.GENERATING } });
+    await recordAudit(access, AuditAction.GENERATION_STARTED, {
+      projectId,
+      targetType: "job",
+      targetId: job.id,
+      // The prompt itself stays in the job; the log notes only what kind of run it was.
+      metadata: { edit: Boolean(body?.baseVersionId), imageCount: body?.assetIds?.length ?? 0 },
+    });
   }
   return { job, created };
 }
@@ -242,7 +263,7 @@ export async function getVersion(access, projectId, versionId) {
  * src/ files; scaffold files are carried over from the base version.
  */
 export async function saveManualVersion(access, projectId, body) {
-  const project = await findAccessibleProject(access, projectId);
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
   rejectWhileGenerating(project, "saving");
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw badRequest("Request body must be a JSON object");
@@ -283,6 +304,9 @@ export async function saveManualVersion(access, projectId, body) {
     createdById: access.user.id,
     files: saved,
   });
+  await recordAudit(access, AuditAction.VERSION_SAVED, {
+    projectId, targetType: "version", targetId: version.id, metadata: { number: version.number, fileCount: Object.keys(source).length },
+  });
   return toPublicVersionWithFiles(version, saved);
 }
 
@@ -292,7 +316,7 @@ export async function saveManualVersion(access, projectId, body) {
  * stay, and the restore can itself be undone by restoring again.
  */
 export async function restoreVersion(access, projectId, versionId) {
-  const project = await findAccessibleProject(access, projectId);
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
   rejectWhileGenerating(project, "restoring a version");
   requireId(versionId, "version");
 
@@ -312,6 +336,9 @@ export async function restoreVersion(access, projectId, versionId) {
     meta: { restoredFromId: target.id, restoredFromNumber: target.number },
     files,
   });
+  await recordAudit(access, AuditAction.VERSION_RESTORED, {
+    projectId, targetType: "version", targetId: version.id, metadata: { number: version.number, restoredFromNumber: target.number },
+  });
   return toPublicVersionWithFiles(version, files);
 }
 
@@ -321,7 +348,7 @@ export async function restoreVersion(access, projectId, versionId) {
  * current directory. `versionId` may be "latest".
  */
 export async function exportVersion(access, projectId, versionId) {
-  const project = await findAccessibleProject(access, projectId);
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EXPORT);
   if (versionId !== "latest") requireId(versionId, "version");
   const version = await prisma.projectVersion.findFirst({
     where: versionId === "latest" ? { projectId } : { id: versionId, projectId },
@@ -335,7 +362,11 @@ export async function exportVersion(access, projectId, versionId) {
   if (!version.files.some((file) => file.path === "README.md")) {
     entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version) });
   }
-  return { filename: `${folder}.zip`, buffer: createZip(entries, { modifiedAt: version.createdAt }) };
+  const buffer = createZip(entries, { modifiedAt: version.createdAt });
+  await recordAudit(access, AuditAction.PROJECT_EXPORTED, {
+    projectId, targetType: "version", targetId: version.id, metadata: { number: version.number },
+  });
+  return { filename: `${folder}.zip`, buffer };
 }
 
 /** ASCII-only, so it is safe in file names and the Content-Disposition header. */

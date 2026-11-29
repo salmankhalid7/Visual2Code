@@ -17,97 +17,105 @@ import {
   uploadAsset,
 } from "./projectService.js";
 
-const router = Router();
+const pass = (req, res, next) => next();
 
+/**
+ * Project routes. `limits` holds the stricter rate limits for the expensive
+ * actions (see app.js); each defaults to no extra limit.
+ */
+export function createProjectRouter({ generationLimit = pass, uploadLimit = pass, exportLimit = pass } = {}) {
+  const router = Router();
 
-// Save hand-edited code: { "baseVersionId": "...", "files": { "src/App.jsx": "..." } }
-// A whole project's code is bigger than the default body limit, so this route
-// parses its own body and is registered before the router-wide parser.
-router.post("/:projectId/versions", jsonBody("2mb"), async (req, res) => {
-  res.status(201).json({ data: await saveManualVersion(accessFrom(req), req.params.projectId, req.body) });
-});
-
-router.use(jsonBody());
-
-router.post("/", async (req, res) => {
-  res.status(201).json({ data: await createProject(accessFrom(req), req.body) });
-});
-
-router.get("/", async (req, res) => {
-  res.json({ data: await listProjects(accessFrom(req)) });
-});
-
-router.get("/:projectId", async (req, res) => {
-  res.json({ data: await getProject(accessFrom(req), req.params.projectId) });
-});
-
-// Delete a project (soft delete). In a team: admins and the creator only.
-router.delete("/:projectId", async (req, res) => {
-  await archiveProject(accessFrom(req), req.params.projectId);
-  res.status(204).end();
-});
-
-// Upload one reference image as the raw request body, e.g.
-//   curl -X POST --data-binary @shot.png -H "Content-Type: image/png" \
-//        -H "X-File-Name: shot.png" ".../projects/<id>/assets?label=desktop"
-router.post(
-  "/:projectId/assets",
-  express.raw({ type: ["image/*", "application/octet-stream"], limit: env.maxUploadBytes }),
-  async (req, res) => {
-    const asset = await uploadAsset(accessFrom(req), req.params.projectId, {
-      buffer: req.body,
-      originalName: req.get("X-File-Name"),
-      label: req.query.label,
-    });
-    res.status(201).json({ data: asset });
-  },
-);
-
-router.get("/:projectId/assets/:assetId/content", async (req, res) => {
-  const { asset, buffer } = await getAssetContent(accessFrom(req), req.params.projectId, req.params.assetId);
-  res.set({
-    "Content-Type": asset.mimeType,
-    "Cache-Control": "private, max-age=86400",
-    "X-Content-Type-Options": "nosniff",
+  // Save hand-edited code: { "baseVersionId": "...", "files": { "src/App.jsx": "..." } }
+  // A whole project's code is bigger than the default body limit, so this route
+  // parses its own body and is registered before the router-wide parser.
+  router.post("/:projectId/versions", jsonBody("2mb"), async (req, res) => {
+    res.status(201).json({ data: await saveManualVersion(accessFrom(req), req.params.projectId, req.body) });
   });
-  res.send(buffer);
-});
 
-// Start a generation from uploaded images and/or a prompt:
-//   { "assetIds": ["<asset id>"], "prompt": "optional instructions" }
-router.post("/:projectId/generations", async (req, res) => {
-  const { job, created } = await startGeneration(
-    accessFrom(req),
-    req.params.projectId,
-    req.body,
-    req.get("Idempotency-Key"),
+  router.use(jsonBody());
+
+  router.post("/", async (req, res) => {
+    res.status(201).json({ data: await createProject(accessFrom(req), req.body) });
+  });
+
+  router.get("/", async (req, res) => {
+    res.json({ data: await listProjects(accessFrom(req)) });
+  });
+
+  router.get("/:projectId", async (req, res) => {
+    res.json({ data: await getProject(accessFrom(req), req.params.projectId) });
+  });
+
+  // Delete a project (soft delete). In a team: admins and the creator only.
+  router.delete("/:projectId", async (req, res) => {
+    await archiveProject(accessFrom(req), req.params.projectId);
+    res.status(204).end();
+  });
+
+  // Upload one reference image as the raw request body, e.g.
+  //   curl -X POST --data-binary @shot.png -H "Content-Type: image/png" \
+  //        -H "X-File-Name: shot.png" ".../projects/<id>/assets?label=desktop"
+  router.post(
+    "/:projectId/assets",
+    uploadLimit,
+    express.raw({ type: ["image/*", "application/octet-stream"], limit: env.maxUploadBytes }),
+    async (req, res) => {
+      const asset = await uploadAsset(accessFrom(req), req.params.projectId, {
+        buffer: req.body,
+        originalName: req.get("X-File-Name"),
+        label: req.query.label,
+      });
+      res.status(201).json({ data: asset });
+    },
   );
-  res.status(created ? 202 : 200).json({ data: job });
-});
 
-router.get("/:projectId/versions", async (req, res) => {
-  res.json({ data: await listVersions(accessFrom(req), req.params.projectId) });
-});
-
-// `latest` or a version ID; includes every file's contents.
-router.get("/:projectId/versions/:versionId", async (req, res) => {
-  res.json({ data: await getVersion(accessFrom(req), req.params.projectId, req.params.versionId) });
-});
-
-// Make an older version current again; creates a new ROLLBACK version.
-router.post("/:projectId/versions/:versionId/restore", async (req, res) => {
-  res.status(201).json({ data: await restoreVersion(accessFrom(req), req.params.projectId, req.params.versionId) });
-});
-
-// Download a version (or `latest`) as a runnable Vite project ZIP.
-router.get("/:projectId/versions/:versionId/export", async (req, res) => {
-  const { filename, buffer } = await exportVersion(accessFrom(req), req.params.projectId, req.params.versionId);
-  res.set({
-    "Content-Type": "application/zip",
-    "Content-Disposition": `attachment; filename="${filename}"`,
-    "Cache-Control": "private, no-store",
+  router.get("/:projectId/assets/:assetId/content", async (req, res) => {
+    const { asset, buffer } = await getAssetContent(accessFrom(req), req.params.projectId, req.params.assetId);
+    res.set({
+      "Content-Type": asset.mimeType,
+      "Cache-Control": "private, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.send(buffer);
   });
-  res.send(buffer);
-});
 
-export default router;
+  // Start a generation from uploaded images and/or a prompt:
+  //   { "assetIds": ["<asset id>"], "prompt": "optional instructions" }
+  router.post("/:projectId/generations", generationLimit, async (req, res) => {
+    const { job, created } = await startGeneration(
+      accessFrom(req),
+      req.params.projectId,
+      req.body,
+      req.get("Idempotency-Key"),
+    );
+    res.status(created ? 202 : 200).json({ data: job });
+  });
+
+  router.get("/:projectId/versions", async (req, res) => {
+    res.json({ data: await listVersions(accessFrom(req), req.params.projectId) });
+  });
+
+  // `latest` or a version ID; includes every file's contents.
+  router.get("/:projectId/versions/:versionId", async (req, res) => {
+    res.json({ data: await getVersion(accessFrom(req), req.params.projectId, req.params.versionId) });
+  });
+
+  // Make an older version current again; creates a new ROLLBACK version.
+  router.post("/:projectId/versions/:versionId/restore", async (req, res) => {
+    res.status(201).json({ data: await restoreVersion(accessFrom(req), req.params.projectId, req.params.versionId) });
+  });
+
+  // Download a version (or `latest`) as a runnable Vite project ZIP.
+  router.get("/:projectId/versions/:versionId/export", exportLimit, async (req, res) => {
+    const { filename, buffer } = await exportVersion(accessFrom(req), req.params.projectId, req.params.versionId);
+    res.set({
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="${filename}"`,
+      "Cache-Control": "private, no-store",
+    });
+    res.send(buffer);
+  });
+
+  return router;
+}

@@ -1,18 +1,29 @@
 import express from 'express';
 import { clerkAuth, requireUser } from './auth/currentUser.js';
 import { clerkWebhookRouter } from './auth/clerkWebhooks.js';
+import meRoutes from './auth/meRoutes.js';
 import generationRoutes from './jobs/generationRoutes.js';
-import projectRoutes from './projects/projectRoutes.js';
+import { createProjectRouter } from './projects/projectRoutes.js';
+import { env } from './env.js';
 import { logger } from './lib/logger.js';
 import { redactSecrets } from './lib/redact.js';
 import { jsonBody } from './lib/jsonBody.js';
+import { createRateLimiter, rateLimit } from './lib/rateLimit.js';
+import { getRedisClient } from './redis/connection.js';
+
+const HOUR = 60 * 60;
 
 /**
- * Builds the Express app. Tests pass `clerkOptions` (e.g. a local `jwtKey`)
- * and a stand-in `clerk` client so no request reaches Clerk's servers.
+ * Builds the Express app. Tests pass `clerkOptions` (e.g. a local `jwtKey`),
+ * a stand-in `clerk` client and their own `rateLimiter`, so no request
+ * reaches Clerk's servers or the shared Redis.
  */
-export function createApp({ clerkOptions, clerk, webhookSigningSecret } = {}) {
+export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimiter, limits = env.rateLimits } = {}) {
     const app = express();
+
+    // The frontend reaches the API through its own server (the Next.js /api
+    // rewrite); trust that proxy's X-Forwarded-For for the client IP.
+    app.set('trust proxy', env.trustProxy);
 
     app.get('/', (req, res) => {
         res.send('Hello World!');
@@ -23,13 +34,49 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret } = {}) {
         webhookSigningSecret === undefined ? {} : { signingSecret: webhookSigningSecret },
     ));
 
+    // Rate limits, counted in Redis per signed-in user (and per workspace
+    // for AI generations, which cost money). See README "Rate limits".
+    const limiter = rateLimiter ?? createRateLimiter(getRedisClient, { prefix: env.redisKeyPrefix });
+    const byUser = (req) => `u${req.user.id}`;
+    const byWorkspace = (req) => (req.workspace.organizationId ? `o${req.workspace.organizationId}` : `u${req.user.id}`);
+    const apiLimit = rateLimit(limiter, [
+        { name: 'api', limit: limits.apiPerMinute, windowSeconds: 60, key: byUser },
+    ]);
+    const projectLimits = {
+        generationLimit: rateLimit(limiter, [
+            {
+                name: 'gen-user', limit: limits.generationsPerHour, windowSeconds: HOUR, key: byUser,
+                message: `You can start up to ${limits.generationsPerHour} generations per hour. Please try again later.`,
+            },
+            {
+                name: 'gen-workspace', limit: limits.workspaceGenerationsPerHour, windowSeconds: HOUR, key: byWorkspace,
+                message: `This workspace has reached its ${limits.workspaceGenerationsPerHour} generations per hour. Please try again later.`,
+            },
+        ]),
+        uploadLimit: rateLimit(limiter, [
+            { name: 'upload', limit: limits.uploadsPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many image uploads. Please try again later.' },
+        ]),
+        exportLimit: rateLimit(limiter, [
+            { name: 'export', limit: limits.exportsPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many downloads. Please try again later.' },
+        ]),
+    };
+
     // Everything below needs a signed-in Clerk user.
-    const signedIn = [clerkAuth({ ...clerkOptions, ...(clerk ? { clerkClient: clerk } : {}) }), requireUser({ clerk })];
+    // Token checks always use the real Clerk client (tests pass a local
+    // `jwtKey` in clerkOptions); a test's stand-in `clerk` only answers the
+    // user and team lookups in requireUser.
+    const signedIn = [
+        clerkAuth(clerkOptions),
+        requireUser({ clerk }),
+        apiLimit,
+    ];
 
     // Each router parses its own JSON bodies (lib/jsonBody.js), so a route
     // that needs a bigger limit sets it where the route is defined.
     app.use('/jobs', ...signedIn, jsonBody(), generationRoutes);
-    app.use('/projects', ...signedIn, projectRoutes);
+    app.use('/projects', ...signedIn, createProjectRouter(projectLimits));
+    app.use(['/me', '/audit-events'], ...signedIn);
+    app.use(meRoutes);
 
     // Catch-all: any request not matched above returns a JSON 404
     app.use((req, res) => {

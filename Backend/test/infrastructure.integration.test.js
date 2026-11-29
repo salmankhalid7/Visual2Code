@@ -177,6 +177,42 @@ test("deleting a user removes their images, prompts and personal projects", { sk
   await assert.rejects(readStoredFile(storageKey), { code: "ENOENT" }, "the image file is gone");
 });
 
+test("team roles: viewers read only, admins see the activity log", { skip: skipReason }, async () => {
+  const admin = `user_admin_${randomUUID()}`;
+  const viewer = `user_viewer_${randomUUID()}`;
+  const team = { id: `org_${randomUUID()}`, slug: "roles-team" };
+  const as = (clerkUserId, role) => (path, init = {}) => fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: {
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      Authorization: `Bearer ${testClerk.sessionToken(clerkUserId, { org: { ...team, role } })}`,
+    },
+  });
+  const asAdmin = as(admin, "admin");
+  const asViewer = as(viewer, "viewer");
+  try {
+    const project = (await (await asAdmin("/projects", { method: "POST", body: JSON.stringify({ name: "roles" }) })).json()).data;
+
+    assert.equal((await asViewer(`/projects/${project.id}`)).status, 200, "viewers can open team projects");
+    const detail = (await (await asViewer(`/projects/${project.id}`)).json()).data;
+    assert.deepEqual(detail.permissions, ["project:read", "project:export"]);
+    assert.equal((await asViewer("/projects", { method: "POST", body: JSON.stringify({ name: "nope" }) })).status, 403);
+    assert.equal((await asViewer(`/projects/${project.id}/generations`, { method: "POST", body: JSON.stringify({ prompt: "x" }) })).status, 403);
+    assert.equal((await asViewer(`/projects/${project.id}`, { method: "DELETE" })).status, 403);
+    assert.equal((await asViewer("/audit-events")).status, 403);
+
+    const me = (await (await asViewer("/me")).json()).data;
+    assert.deepEqual(me.workspace.permissions, [], "viewers can neither create nor see activity");
+
+    const log = (await (await asAdmin("/audit-events")).json()).data;
+    assert.deepEqual(log.events.map((event) => event.action), ["project.created"]);
+    assert.equal(log.events[0].projectId, project.id);
+  } finally {
+    await prisma.organization.deleteMany({ where: { clerkId: team.id } });
+    await prisma.user.deleteMany({ where: { clerkId: { in: [admin, viewer] } } });
+  }
+});
+
 test("job routes reject requests without a session", { skip: skipReason }, async () => {
   const response = await fetch(`${baseUrl}/jobs/generation/${randomUUID()}`);
   assert.equal(response.status, 401);

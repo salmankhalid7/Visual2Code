@@ -146,19 +146,7 @@ test("the API refuses to start without Clerk keys", () => {
   assert.equal(clerkConfigProblems({ ...good, clerkAuthorizedParties: ["https://app.example.com/path"] }).length, 1);
 });
 
-test("who may delete a project", async () => {
-  const { canDeleteProject } = await import("../src/projects/projectService.js");
-  const me = { id: 1 };
-  const personal = { organizationId: null, userId: 1 };
-  const teamMine = { organizationId: "t", userId: 1 };
-  const teamOther = { organizationId: "t", userId: 2 };
-  assert.equal(canDeleteProject({ user: me, role: null }, personal), true);
-  assert.equal(canDeleteProject({ user: { id: 2 }, role: null }, personal), false);
-  assert.equal(canDeleteProject({ user: me, role: "org:member" }, teamMine), true, "creator");
-  assert.equal(canDeleteProject({ user: me, role: "org:member" }, teamOther), false, "other member's project");
-  assert.equal(canDeleteProject({ user: me, role: "org:admin" }, teamOther), true, "admin");
-  assert.equal(canDeleteProject({ user: me, role: "org:member" }, { organizationId: "t", userId: null }), false, "creator deleted");
-});
+
 
 test("development accepts the frontend on any local port 3000-3010", () => {
   const dev = readEnv({ NODE_ENV: "development" }).values.clerkAuthorizedParties;

@@ -90,5 +90,11 @@ function logRejectedToken(req, res) {
 
 /** What service functions need to know about the caller. */
 export function accessFrom(req) {
-  return { user: req.user, organizationId: req.workspace.organizationId, role: req.workspace.role };
+  return {
+    user: req.user,
+    organizationId: req.workspace.organizationId,
+    role: req.workspace.role,
+    // For the audit log.
+    request: { ip: req.ip, userAgent: req.get("User-Agent") ?? null },
+  };
 }

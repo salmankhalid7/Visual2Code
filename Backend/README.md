@@ -298,6 +298,64 @@ token` with Clerk's reason (once a minute per reason). Common causes:
   your frontend origin, e.g. `https://app.example.com`.
 - Point the webhook endpoint at the production API.
 
+## Permissions, audit log and rate limits
+
+### Permissions
+
+Every project action checks a permission in one module,
+`src/auth/permissions.js`, instead of comparing roles inline. Roles come from
+Clerk (the member's role in the active team); in a personal workspace you
+can do everything.
+
+| Permission | Personal | `org:admin` | `org:member` | `org:viewer` |
+| --- | --- | --- | --- | --- |
+| `project:read` (open, preview) | yes | yes | yes | yes |
+| `project:export` (download ZIP) | yes | yes | yes | yes |
+| `project:create` | yes | yes | yes | no |
+| `project:edit` (upload, generate, save, restore) | yes | yes | yes | no |
+| `project:delete` | yes | any project | own projects | no |
+| `audit:read` (Activity page) | own activity | yes | no | no |
+
+A role the app doesn't know gets `org:viewer` access (least privilege).
+`org:admin` and `org:member` are built into Clerk. To use the **viewer**
+role, create it in the Clerk Dashboard > **Organizations > Roles &
+permissions** with the key `org:viewer`, then assign it to members.
+
+Outside the caller's workspace a project answers `404`; inside it, a missing
+permission answers `403`. `GET /projects/:id` and `GET /projects` return the
+caller's `permissions` so the UI shows only actions that will work, and
+`GET /me` returns the workspace-level ones.
+
+### Audit log
+
+`src/audit/auditLog.js` records, with the actor, workspace, project, IP and
+browser: `project.created`, `project.deleted`, `project.exported`,
+`asset.uploaded`, `generation.started`, `version.saved`, `version.restored`.
+Prompts and file contents are not copied into the log.
+
+`GET /audit-events?limit=50&before=<event id>` returns the current
+workspace's events, newest first: a team's log for its admins, and your own
+activity in your personal workspace. The frontend shows it at `/activity`.
+Deleting a team deletes its log; deleting a user deletes their personal
+log and leaves their team events unattributed.
+
+### Rate limits
+
+Counted in Redis (fixed windows), per signed-in user unless noted. Over a
+limit the API answers `429` with `Retry-After`; every response carries
+`RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`.
+
+| Limit | Default | Setting |
+| --- | --- | --- |
+| Any API request | 300 / minute | `RATE_LIMIT_API_PER_MINUTE` |
+| AI generations | 30 / hour | `RATE_LIMIT_GENERATIONS_PER_HOUR` |
+| AI generations, whole workspace | 100 / hour | `RATE_LIMIT_WORKSPACE_GENERATIONS_PER_HOUR` |
+| Image uploads | 120 / hour | `RATE_LIMIT_UPLOADS_PER_HOUR` |
+| ZIP downloads | 60 / hour | `RATE_LIMIT_EXPORTS_PER_HOUR` |
+
+If Redis is unreachable, requests are allowed and a warning is logged, so a
+limiter outage doesn't take the API down.
+
 ## Projects API (screenshot to code)
 
 Every route needs a Clerk session token (see
@@ -307,8 +365,10 @@ current workspace: personal, or the team selected in Clerk.
 | Method and path | Purpose |
 | --- | --- |
 | `POST /projects` | Create a project in the current workspace: `{ "name": "Landing page" }` (React only for now) |
-| `GET /projects` | List the current workspace's projects (each with `canDelete`) |
-| `DELETE /projects/:id` | Delete a project (team: admins and its creator only) |
+| `GET /projects` | List the current workspace's projects (each with `canDelete` and `permissions`) |
+| `DELETE /projects/:id` | Delete a project (needs `project:delete`, see Permissions) |
+| `GET /me` | The signed-in user and their permissions in the current workspace |
+| `GET /audit-events` | The current workspace's activity (needs `audit:read`) |
 | `GET /projects/:id` | Project with its assets and latest version summary |
 | `POST /projects/:id/assets?label=desktop` | Upload one image as the raw body (`Content-Type: image/png`, optional `X-File-Name`) |
 | `GET /projects/:id/assets/:assetId/content` | Download an uploaded image |

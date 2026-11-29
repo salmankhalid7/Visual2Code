@@ -27,19 +27,52 @@ model User {
   projects       Project[]
   versions       ProjectVersion[]
   assets         Asset[]
+  auditEvents    AuditEvent[]
 }
 
 // A team (Clerk Organization). Membership and roles are managed by Clerk and
 // arrive with each request in the session token; this row only anchors the
 // team's projects.
 model Organization {
-  id        String    @id @default(uuid()) @db.Uuid
-  clerkId   String    @unique
-  name      String
-  slug      String?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @default(now()) @updatedAt
-  projects  Project[]
+  id          String       @id @default(uuid()) @db.Uuid
+  clerkId     String       @unique
+  name        String
+  slug        String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @default(now()) @updatedAt
+  projects    Project[]
+  auditEvents AuditEvent[]
+}
+
+// Who did what, and when, in a workspace (src/audit/auditLog.js). Rows are
+// only ever added. A team's events go when the team is deleted; a user's
+// personal-workspace events go when the user is deleted; in a team, a deleted
+// member's events stay with the actor link cleared.
+model AuditEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  createdAt DateTime @default(now())
+  // e.g. "project.created", "generation.started" (see AuditAction).
+  action    String
+
+  actorUserId Int?
+  actor       User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  // Null for a personal workspace.
+  organizationId String?       @db.Uuid
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // Plain IDs, not relations: the record must outlive a deleted project.
+  projectId  String? @db.Uuid
+  targetType String?
+  targetId   String?
+  metadata   Json    @default("{}") @db.JsonB
+
+  ip        String?
+  userAgent String?
+
+  @@index([organizationId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([projectId, createdAt])
 }
 
 enum GenerationJobStatus {

@@ -19,6 +19,13 @@ const AI_PROVIDERS = new Set([
 const LOCAL_DEV_ORIGINS = Array.from({ length: 11 }, (_, i) => 3000 + i)
   .flatMap((port) => [`http://localhost:${port}`, `http://127.0.0.1:${port}`]);
 
+/** Express "trust proxy": "true"/"false", a hop count, or names like "loopback". */
+function readTrustProxy(raw) {
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return /^\d+$/.test(raw) ? Number(raw) : raw;
+}
+
 function readInt(source, name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
   const raw = source[name];
 
@@ -185,6 +192,21 @@ export function readEnv(source = process.env) {
       max: 128_000,
     }),
     aiTimeoutMs: int("AI_TIMEOUT_MS", 600_000, { min: 10_000, max: 3_600_000 }),
+
+    // Which proxies may set X-Forwarded-For, i.e. where the client IP in the
+    // audit log comes from. "loopback" trusts the Next.js server proxying
+    // /api on the same machine; set your load balancer's in production.
+    trustProxy: readTrustProxy(readString(source, "TRUST_PROXY", "loopback")),
+
+    // Rate limits (see README "Rate limits"). Per signed-in user unless noted.
+    rateLimits: Object.freeze({
+      apiPerMinute: int("RATE_LIMIT_API_PER_MINUTE", 300, { min: 1 }),
+      generationsPerHour: int("RATE_LIMIT_GENERATIONS_PER_HOUR", 30, { min: 1 }),
+      // Shared by everyone in a team (or the user, in a personal workspace).
+      workspaceGenerationsPerHour: int("RATE_LIMIT_WORKSPACE_GENERATIONS_PER_HOUR", 100, { min: 1 }),
+      uploadsPerHour: int("RATE_LIMIT_UPLOADS_PER_HOUR", 120, { min: 1 }),
+      exportsPerHour: int("RATE_LIMIT_EXPORTS_PER_HOUR", 60, { min: 1 }),
+    }),
 
     // Uploaded reference images are stored on local disk under this folder.
     storageDir: readString(source, "STORAGE_DIR", "storage"),

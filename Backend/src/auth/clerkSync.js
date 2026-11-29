@@ -176,6 +176,8 @@ export async function deleteUserByClerkId(clerkId) {
     prisma.generationJob.deleteMany({
       where: { OR: [{ projectId: { in: projectIds } }, { userId: user.id, projectId: null }] },
     }),
+    // Their personal activity log; in teams the events stay, unattributed.
+    prisma.auditEvent.deleteMany({ where: { actorUserId: user.id, organizationId: null } }),
     prisma.project.deleteMany({ where: { id: { in: projectIds } } }),
     prisma.user.delete({ where: { id: user.id } }),
   ]);
