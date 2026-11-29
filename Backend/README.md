@@ -256,11 +256,13 @@ project's creator may delete it (`403` otherwise).
    `CLERK_SECRET_KEY`).
 5. Restart the API and the frontend. The API refuses to start without the keys.
 
-### Webhooks (recommended)
+### Webhooks (needed for deleting data)
 
-Users and teams are created on demand, so the app works without webhooks.
-Webhooks keep names/emails current and delete data when someone deletes
-their account or a team:
+Users and teams are created on demand, and their names, emails and avatars
+are re-read from Clerk at most once an hour, so the app works without
+webhooks. Webhooks apply those changes immediately and are the only way the
+app learns that someone **deleted their account or a team**, so set them up
+before launch:
 
 1. Clerk Dashboard > **Webhooks** > Add endpoint:
    `https://<your API host>/webhooks/clerk`.
@@ -270,8 +272,23 @@ their account or a team:
 3. Put the endpoint's signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`.
 
 Every delivery's signature is verified; unsigned or tampered requests get
-`400`. Deleting a user deletes their personal projects (team projects stay
-with the team); deleting a team deletes its projects.
+`400`. Deleting a user deletes their personal projects with their uploaded
+images and generation prompts (team projects stay with the team); deleting a
+team deletes its projects, images and prompts.
+
+### When requests get `401`
+
+If a token is sent but refused, the API logs `Rejected a Clerk session
+token` with Clerk's reason (once a minute per reason). Common causes:
+
+- **`token-expired` right after signing in**: the server's clock is off.
+  Session tokens live 60 seconds; turn on time sync
+  (`sudo timedatectl set-ntp true`).
+- **An `azp` / authorized-party error**: the frontend's origin is missing from
+  `CLERK_AUTHORIZED_PARTIES`. Left empty in development, any
+  `http://localhost:3000`-`3010` origin is accepted.
+- **A signature error**: the frontend and API use keys from different Clerk
+  instances.
 
 ### Going to production
 
@@ -304,8 +321,9 @@ current workspace: personal, or the team selected in Clerk.
 | `POST /projects/:id/versions/:versionId/restore` | Make an older version current again: copies it into a new `ROLLBACK` version (nothing is deleted) |
 | `GET /projects/:id/versions/:versionId/export` | Download a version (or `latest`) as a ZIP that runs with `npm install && npm run dev` |
 
-Saving, restoring and AI edits are refused with `409` while a generation for
-the project is running.
+Only one generation runs per project at a time: starting another, saving,
+restoring or deleting while one runs is refused with `409`. `GET
+/projects/:id` includes `activeJob`, so every team member can follow it.
 
 Example:
 

@@ -33,7 +33,6 @@ const CodeEditor = dynamic(() => import("./CodeEditor").then((m) => m.CodeEditor
 });
 
 const POLL_MS = 1000;
-const jobKey = (projectId: string) => `v2c.job.${projectId}`;
 
 /** Scaffold files hold the project together; only src/ app code is edited. */
 const isReadOnly = (path: string) => !path.startsWith("src/") || path === "src/main.jsx";
@@ -75,6 +74,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [activePath, setActivePath] = useState<string | null>(null);
   const [job, setJob] = useState<Job | null>(null);
+  // True while following a job this tab didn't start (see the polling effect).
+  const [watching, setWatching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<"restoring" | "downloading" | null>(null);
@@ -111,6 +112,11 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         if (!active) return;
         setProject(detail);
         setVersions(list);
+        // A generation started earlier, in another tab, or by a teammate.
+        if (detail.activeJob) {
+          setJob(detail.activeJob);
+          setWatching(true);
+        }
         if (detail.latestVersion) await openVersion(detail.latestVersion.id);
       })
       .catch((err) => {
@@ -119,53 +125,54 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         else setError(err instanceof Error ? err.message : "Could not load the project");
       });
 
-    let saved: string | null = null;
-    try {
-      saved = window.sessionStorage.getItem(jobKey(projectId));
-    } catch {
-      // Storage unavailable: nothing to resume.
-    }
-    if (saved) {
-      getJob(saved)
-        .then((resumed) => active && setJob(resumed))
-        .catch(() => window.sessionStorage.removeItem(jobKey(projectId)));
-    }
     return () => {
       active = false;
     };
   }, [projectId, openVersion]);
 
-  // Poll the running job until it finishes.
+  // Poll the running job until it finishes. A job this tab started is read
+  // directly (it has the error message); one started elsewhere, e.g. by a
+  // teammate, is followed through the project, since job details are only
+  // readable by whoever started the job.
   const jobId = job?.id;
   useEffect(() => {
     if (!jobId) return;
     let cancelled = false;
+    const finish = async (outcome: "completed" | "failed" | "cancelled", message?: string | null) => {
+      clearInterval(timer);
+      setJob(null);
+      setWatching(false);
+      if (outcome === "failed") setError(message ?? "Generation failed");
+      await refresh(outcome === "completed");
+    };
     const timer = setInterval(async () => {
       try {
+        if (watching) {
+          const detail = await getProject(projectId);
+          if (cancelled) return;
+          if (detail.activeJob) setJob(detail.activeJob);
+          else await finish(detail.status === "FAILED" ? "failed" : "completed", "The generation failed");
+          return;
+        }
         const next = await getJob(jobId);
         if (cancelled) return;
         if (next.status === "completed" || next.status === "failed" || next.status === "cancelled") {
-          clearInterval(timer);
-          try {
-            window.sessionStorage.removeItem(jobKey(projectId));
-          } catch {
-            // ignore
-          }
-          setJob(null);
-          if (next.status === "failed") setError(next.error ?? "Generation failed");
-          await refresh(next.status === "completed");
+          await finish(next.status, next.error);
         } else {
           setJob(next);
         }
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Lost track of the generation");
+        if (cancelled) return;
+        // Not ours to read (a teammate's job): follow it through the project.
+        if (err instanceof ApiError && err.status === 404) setWatching(true);
+        else setError(err instanceof Error ? err.message : "Lost track of the generation");
       }
     }, POLL_MS);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [jobId, projectId, refresh]);
+  }, [jobId, watching, projectId, refresh]);
 
   // Warn before leaving with unsaved edits.
   useEffect(() => {
@@ -244,12 +251,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         ...(assets.length ? { assetIds: assets.map((a) => a.id) } : {}),
         ...(current ? { baseVersionId: current.id } : {}),
       });
-      try {
-        window.sessionStorage.setItem(jobKey(projectId), started.id);
-      } catch {
-        // ignore
-      }
       setJob(started);
+      setWatching(false);
       setProject((p) => (p ? { ...p, status: "GENERATING" } : p));
       return true;
     } catch (err) {

@@ -1,6 +1,7 @@
 import { prisma } from "../prisma.js";
 import { httpError } from "../lib/httpError.js";
 import { logger } from "../lib/logger.js";
+import { deleteStoredFile } from "../storage/assetStorage.js";
 
 const log = logger.child({ component: "clerk-sync" });
 
@@ -38,10 +39,32 @@ export function userFieldsFromClerk(clerkUser) {
  */
 export async function findOrCreateUser(clerkUserId, { clerk }) {
   const existing = await prisma.user.findUnique({ where: { clerkId: clerkUserId } });
-  if (existing) return existing;
+  if (existing) {
+    refreshLater(existing, `user:${clerkUserId}`, async () =>
+      upsertUserFromClerk(userFieldsFromClerk(await clerk.users.getUser(clerkUserId))));
+    return existing;
+  }
 
   const fields = userFieldsFromClerk(await clerk.users.getUser(clerkUserId));
   return upsertUserFromClerk(fields);
+}
+
+// Rows older than this are re-read from Clerk, so names, emails and team
+// names stay current even without webhooks (which apply changes at once).
+export const REFRESH_AFTER_MS = 60 * 60 * 1000;
+const refreshing = new Set();
+
+/**
+ * Re-syncs a stale row from Clerk in the background: the request goes on
+ * with the stored row and never waits for Clerk. One refresh per row at a
+ * time; failures are logged and retried on a later request.
+ */
+function refreshLater(row, key, refresh) {
+  if (Date.now() - row.updatedAt.getTime() < REFRESH_AFTER_MS || refreshing.has(key)) return;
+  refreshing.add(key);
+  refresh()
+    .catch((error) => log.warn("Could not refresh details from Clerk", { key, error: error?.message }))
+    .finally(() => refreshing.delete(key));
 }
 
 export async function upsertUserFromClerk({ clerkId, email, emailVerified, name, imageUrl }) {
@@ -74,22 +97,33 @@ export async function upsertUserFromClerk({ clerkId, email, emailVerified, name,
   }
 }
 
+// Always writes, even when nothing changed, so `updatedAt` records that the
+// row was checked against Clerk and isn't refreshed again for an hour.
 async function updateUserIfEmailFree(user, data) {
-  if (user.email === data.email && user.name === data.name && user.imageUrl === data.imageUrl) return user;
+  const checkedAt = new Date();
   try {
-    return await prisma.user.update({ where: { id: user.id }, data });
+    return await prisma.user.update({ where: { id: user.id }, data: { ...data, updatedAt: checkedAt } });
   } catch (error) {
     if (error?.code !== "P2002") throw error;
     // The new address is taken by another row; keep the old one for now.
     log.warn("Could not update email: already used by another account", { userId: user.id });
-    return prisma.user.update({ where: { id: user.id }, data: { name: data.name, imageUrl: data.imageUrl } });
+    return prisma.user.update({
+      where: { id: user.id },
+      data: { name: data.name, imageUrl: data.imageUrl, updatedAt: checkedAt },
+    });
   }
 }
 
 /** Returns the app's Organization row for a Clerk organization, creating it on first use. */
 export async function findOrCreateOrganization(clerkOrgId, { clerk }) {
   const existing = await prisma.organization.findUnique({ where: { clerkId: clerkOrgId } });
-  if (existing) return existing;
+  if (existing) {
+    refreshLater(existing, `org:${clerkOrgId}`, async () => {
+      const org = await clerk.organizations.getOrganization({ organizationId: clerkOrgId });
+      return upsertOrganizationFromClerk({ clerkId: org.id, name: org.name, slug: org.slug ?? null });
+    });
+    return existing;
+  }
 
   const org = await clerk.organizations.getOrganization({ organizationId: clerkOrgId });
   return upsertOrganizationFromClerk({ clerkId: org.id, name: org.name, slug: org.slug ?? null });
@@ -99,26 +133,66 @@ export function upsertOrganizationFromClerk({ clerkId, name, slug }) {
   return prisma.organization.upsert({
     where: { clerkId },
     create: { clerkId, name, slug },
-    update: { name, slug },
+    // updatedAt is set explicitly: it marks when the row was last checked.
+    update: { name, slug, updatedAt: new Date() },
   });
 }
 
 /**
- * Removes a user. Their personal projects go with them; projects they made
- * in a team stay with the team (the creator link is cleared).
+ * Everything stored for a set of projects that a cascade would not remove:
+ * the uploaded images on disk (Asset rows only hold a storage key) and the
+ * generation jobs, whose `input` keeps the user's prompts and whose project
+ * link is merely set to null when the project goes.
+ */
+async function collectProjectData(where) {
+  const projects = await prisma.project.findMany({
+    where,
+    select: { id: true, assets: { select: { storageKey: true } } },
+  });
+  return {
+    projectIds: projects.map((project) => project.id),
+    storageKeys: projects.flatMap((project) => project.assets.map((asset) => asset.storageKey)),
+  };
+}
+
+/** Deletes image files after their rows are gone; failures are logged, not thrown. */
+async function removeStoredFiles(storageKeys, context) {
+  const results = await Promise.allSettled(storageKeys.map((key) => deleteStoredFile(key)));
+  const failed = results.filter((result) => result.status === "rejected").length;
+  if (failed > 0) log.warn("Some uploaded images could not be deleted", { ...context, failed, total: storageKeys.length });
+}
+
+/**
+ * Removes a user and everything personal to them: their personal projects
+ * (with versions, images and generation prompts) and jobs not tied to a
+ * project. Projects they made in a team stay with the team; the creator link
+ * is cleared.
  */
 export async function deleteUserByClerkId(clerkId) {
   const user = await prisma.user.findUnique({ where: { clerkId } });
   if (!user) return false;
+  const { projectIds, storageKeys } = await collectProjectData({ userId: user.id, organizationId: null });
   await prisma.$transaction([
-    prisma.project.deleteMany({ where: { userId: user.id, organizationId: null } }),
+    prisma.generationJob.deleteMany({
+      where: { OR: [{ projectId: { in: projectIds } }, { userId: user.id, projectId: null }] },
+    }),
+    prisma.project.deleteMany({ where: { id: { in: projectIds } } }),
     prisma.user.delete({ where: { id: user.id } }),
   ]);
+  await removeStoredFiles(storageKeys, { userId: user.id });
   return true;
 }
 
-/** Removes a team and, by cascade, all of its projects. */
+/** Removes a team with all of its projects, images and generation prompts. */
 export async function deleteOrganizationByClerkId(clerkId) {
-  const { count } = await prisma.organization.deleteMany({ where: { clerkId } });
-  return count > 0;
+  const organization = await prisma.organization.findUnique({ where: { clerkId } });
+  if (!organization) return false;
+  const { projectIds, storageKeys } = await collectProjectData({ organizationId: organization.id });
+  await prisma.$transaction([
+    prisma.generationJob.deleteMany({ where: { projectId: { in: projectIds } } }),
+    // Cascades to the team's projects, their versions, files and assets.
+    prisma.organization.delete({ where: { id: organization.id } }),
+  ]);
+  await removeStoredFiles(storageKeys, { organizationId: organization.id });
+  return true;
 }

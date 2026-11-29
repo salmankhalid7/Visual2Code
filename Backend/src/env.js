@@ -16,6 +16,9 @@ const AI_PROVIDERS = new Set([
   "openai-compatible",
 ]);
 
+const LOCAL_DEV_ORIGINS = Array.from({ length: 11 }, (_, i) => 3000 + i)
+  .flatMap((port) => [`http://localhost:${port}`, `http://127.0.0.1:${port}`]);
+
 function readInt(source, name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
   const raw = source[name];
 
@@ -98,10 +101,12 @@ export function readEnv(source = process.env) {
   const clerkPublishableKey = readString(source, "CLERK_PUBLISHABLE_KEY", undefined);
   // Origins allowed to have issued a session token (the token's `azp` claim):
   // the frontend's URL(s). Stops tokens minted for another site being replayed.
+  // Outside production the default covers the frontend dev server on any
+  // local port 3000-3010, since the port moves when 3001 is busy.
   const clerkAuthorizedParties = readString(
     source,
     "CLERK_AUTHORIZED_PARTIES",
-    nodeEnv === "production" ? "" : "http://localhost:3001",
+    nodeEnv === "production" ? "" : LOCAL_DEV_ORIGINS.join(","),
   ).split(",").map((origin) => origin.trim()).filter(Boolean);
 
   const aiProvider = readString(source, "AI_PROVIDER", "mock").toLowerCase();

@@ -51,7 +51,12 @@ export type Version = {
 
 export type VersionWithFiles = Version & { files: { path: string; content: string }[] };
 
-export type ProjectDetail = Project & { assets: Asset[]; latestVersion: Version | null };
+export type ProjectDetail = Project & {
+  assets: Asset[];
+  latestVersion: Version | null;
+  /** The generation running for this project right now, whoever started it. */
+  activeJob: Job | null;
+};
 
 export type JobStatus = "queued" | "active" | "retrying" | "completed" | "failed" | "cancelled";
 

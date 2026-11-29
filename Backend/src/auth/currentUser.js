@@ -1,6 +1,7 @@
 import { clerkMiddleware, createClerkClient, getAuth } from "@clerk/express";
 import { env } from "../env.js";
 import { httpError } from "../lib/httpError.js";
+import { logger } from "../lib/logger.js";
 import { findOrCreateOrganization, findOrCreateUser } from "./clerkSync.js";
 
 /**
@@ -9,6 +10,8 @@ import { findOrCreateOrganization, findOrCreateUser } from "./clerkSync.js";
  * clerkMiddleware verifies its signature, expiry and `azp` (the site that
  * issued it), and requireUser turns it into the app's own user and workspace.
  */
+
+const log = logger.child({ component: "auth" });
 
 let defaultClerk;
 export function getClerkClient() {
@@ -43,7 +46,10 @@ export function clerkAuth(options = {}) {
 export function requireUser({ clerk } = {}) {
   return async (req, res, next) => {
     const auth = getAuth(req);
-    if (!auth.isAuthenticated || !auth.userId) return next(httpError(401, "Sign in to continue"));
+    if (!auth.isAuthenticated || !auth.userId) {
+      logRejectedToken(req, res);
+      return next(httpError(401, "Sign in to continue"));
+    }
 
     const client = clerk ?? getClerkClient();
     req.user = await findOrCreateUser(auth.userId, { clerk: client });
@@ -55,6 +61,31 @@ export function requireUser({ clerk } = {}) {
     }
     next();
   };
+}
+
+const REJECTION_LOG_INTERVAL_MS = 60_000;
+const lastRejectionLog = new Map();
+
+/**
+ * A token that was sent but refused is almost always a setup problem: an
+ * expired token from a wrong system clock, a frontend origin missing from
+ * CLERK_AUTHORIZED_PARTIES, or keys from another Clerk instance. Clerk
+ * explains why in the x-clerk-auth-reason / -message response headers; log
+ * that (once a minute per reason) so the cause shows up in the API logs.
+ * Requests with no token at all are just signed out and are not logged.
+ */
+function logRejectedToken(req, res) {
+  if (!req.get("Authorization")) return;
+  const reason = String(res.getHeader("x-clerk-auth-reason") ?? "unknown");
+  const now = Date.now();
+  if (now - (lastRejectionLog.get(reason) ?? 0) < REJECTION_LOG_INTERVAL_MS) return;
+  lastRejectionLog.set(reason, now);
+  log.warn("Rejected a Clerk session token", {
+    reason,
+    detail: String(res.getHeader("x-clerk-auth-message") ?? "").slice(0, 300),
+    origin: req.get("Origin") ?? null,
+    authorizedParties: env.clerkAuthorizedParties,
+  });
 }
 
 /** What service functions need to know about the caller. */

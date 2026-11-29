@@ -159,3 +159,45 @@ test("who may delete a project", async () => {
   assert.equal(canDeleteProject({ user: me, role: "org:admin" }, teamOther), true, "admin");
   assert.equal(canDeleteProject({ user: me, role: "org:member" }, { organizationId: "t", userId: null }), false, "creator deleted");
 });
+
+test("development accepts the frontend on any local port 3000-3010", () => {
+  const dev = readEnv({ NODE_ENV: "development" }).values.clerkAuthorizedParties;
+  for (const origin of ["http://localhost:3001", "http://localhost:3002", "http://127.0.0.1:3010", "http://localhost:3000"]) {
+    assert.ok(dev.includes(origin), origin);
+  }
+  assert.ok(!dev.includes("http://localhost:3011"));
+  assert.deepEqual(readEnv({ NODE_ENV: "production", REDIS_URL: "redis://x:6379" }).values.clerkAuthorizedParties, []);
+  assert.deepEqual(readEnv({ CLERK_AUTHORIZED_PARTIES: "https://app.example.com" }).values.clerkAuthorizedParties, ["https://app.example.com"]);
+});
+
+test("a rejected token is logged with Clerk's reason; no token is not", async () => {
+  const { requireUser } = await import("../src/auth/currentUser.js");
+  const app = express();
+  app.use(clerkAuth(clerk.middlewareOptions));
+  app.get("/me", requireUser({ clerk: {} }), (req, res) => res.json({ ok: true }));
+  app.use((err, req, res, next) => res.status(err.status || 500).json({ error: err.message }));
+  const local = app.listen(0);
+  await new Promise((resolve) => local.once("listening", resolve));
+  const url = `http://127.0.0.1:${local.address().port}/me`;
+
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (line) => warnings.push(String(line));
+  try {
+    assert.equal((await fetch(url)).status, 401);
+    assert.equal(warnings.length, 0, "a signed-out request is not a problem worth logging");
+
+    const expired = clerk.sessionToken("user_abc", { expiresInSeconds: -120 });
+    assert.equal((await fetch(url, { headers: { Authorization: `Bearer ${expired}` } })).status, 401);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Rejected a Clerk session token/);
+    assert.match(warnings[0], /expired/i);
+    assert.ok(!warnings[0].includes(expired), "the token itself is never logged");
+
+    await fetch(url, { headers: { Authorization: `Bearer ${expired}` } });
+    assert.equal(warnings.length, 1, "repeats of the same reason are rate-limited");
+  } finally {
+    console.warn = original;
+    await new Promise((resolve) => local.close(resolve));
+  }
+});

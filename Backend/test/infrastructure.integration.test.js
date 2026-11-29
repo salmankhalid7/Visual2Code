@@ -10,6 +10,8 @@ import { createGenerationWorker } from "../src/workers/generationWorker.js";
 import { processGenerationJob } from "../src/jobs/generationProcessor.js";
 import { recoverQueuedGenerationJobs } from "../src/jobs/generationOutbox.js";
 import { env } from "../src/env.js";
+import { deleteUserByClerkId } from "../src/auth/clerkSync.js";
+import { readStoredFile } from "../src/storage/assetStorage.js";
 
 const enabled = process.env.RUN_INFRASTRUCTURE_INTEGRATION_TESTS === "1";
 const skipReason = enabled
@@ -118,6 +120,61 @@ test("projects are isolated by personal and team workspace", { skip: skipReason 
     await prisma.project.deleteMany({ where: { user: { clerkId: { in: [alice, bob] } } } });
     await prisma.user.deleteMany({ where: { clerkId: { in: [alice, bob] } } });
   }
+});
+
+test("only one generation runs per project, and everyone can see it", { skip: skipReason }, async () => {
+  const owner = `user_guard_${randomUUID()}`;
+  const call = (path, init = {}) => fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${testClerk.sessionToken(owner)}` },
+  });
+  try {
+    const project = (await (await call("/projects", { method: "POST", body: JSON.stringify({ name: "guard" }) })).json()).data;
+    const user = await prisma.user.findUnique({ where: { clerkId: owner } });
+    // A job someone else started is still queued for this project.
+    const running = await prisma.generationJob.create({
+      data: { id: randomUUID(), input: { prompt: "first" }, projectId: project.id, userId: user.id, status: "QUEUED" },
+    });
+
+    const second = await call(`/projects/${project.id}/generations`, { method: "POST", body: JSON.stringify({ prompt: "second" }) });
+    assert.equal(second.status, 409);
+    assert.match((await second.json()).error, /already running/);
+
+    const detail = (await (await call(`/projects/${project.id}`)).json()).data;
+    assert.equal(detail.activeJob.id, running.id, "the running job is visible in the project");
+  } finally {
+    await prisma.generationJob.deleteMany({ where: { user: { clerkId: owner } } });
+    await prisma.project.deleteMany({ where: { user: { clerkId: owner } } });
+    await prisma.user.deleteMany({ where: { clerkId: owner } });
+  }
+});
+
+test("deleting a user removes their images, prompts and personal projects", { skip: skipReason }, async () => {
+  const owner = `user_delete_${randomUUID()}`;
+  const auth = { Authorization: `Bearer ${testClerk.sessionToken(owner)}` };
+  const project = (await (await fetch(`${baseUrl}/projects`, {
+    method: "POST",
+    headers: { ...auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "to delete" }),
+  })).json()).data;
+  // Smallest valid PNG (1x1).
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+  const asset = (await (await fetch(`${baseUrl}/projects/${project.id}/assets`, {
+    method: "POST",
+    headers: { ...auth, "Content-Type": "image/png" },
+    body: png,
+  })).json()).data;
+  const { storageKey } = await prisma.asset.findUnique({ where: { id: asset.id } });
+  const user = await prisma.user.findUnique({ where: { clerkId: owner } });
+  await prisma.generationJob.create({
+    data: { id: randomUUID(), input: { prompt: "private prompt" }, projectId: project.id, userId: user.id, status: "COMPLETED" },
+  });
+
+  assert.equal(await deleteUserByClerkId(owner), true);
+  assert.equal(await prisma.user.count({ where: { clerkId: owner } }), 0);
+  assert.equal(await prisma.project.count({ where: { id: project.id } }), 0);
+  assert.equal(await prisma.generationJob.count({ where: { userId: user.id } }), 0, "prompts are gone");
+  await assert.rejects(readStoredFile(storageKey), { code: "ENOENT" }, "the image file is gone");
 });
 
 test("job routes reject requests without a session", { skip: skipReason }, async () => {

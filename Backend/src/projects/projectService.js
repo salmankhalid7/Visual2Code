@@ -1,8 +1,8 @@
-import { ProjectStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
+import { GenerationJobStatus, ProjectStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
 import { prisma } from "../prisma.js";
 import { badRequest, conflict, httpError, notFound } from "../lib/httpError.js";
 import { isValidJobId } from "../jobs/generationValidation.js";
-import { submitGenerationJob } from "../jobs/generationService.js";
+import { submitGenerationJob, toPublicJob } from "../jobs/generationService.js";
 import { deleteStoredFile, readStoredFile, saveImage } from "../storage/assetStorage.js";
 import { validateAssetLabel, validateCreateProject, validateOriginalName } from "./projectValidation.js";
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
@@ -110,16 +110,36 @@ export async function archiveProject(access, projectId) {
   await prisma.project.update({ where: { id: project.id }, data: { archivedAt: new Date() } });
 }
 
+const RUNNING_JOB_STATUSES = [GenerationJobStatus.QUEUED, GenerationJobStatus.ACTIVE, GenerationJobStatus.RETRYING];
+
+/** The generation currently running for a project, if any. */
+function findRunningJob(projectId, { exceptIdempotencyKey } = {}) {
+  return prisma.generationJob.findFirst({
+    where: {
+      projectId,
+      status: { in: RUNNING_JOB_STATUSES },
+      // `not` alone would skip rows whose key is NULL (SQL three-valued logic).
+      ...(exceptIdempotencyKey
+        ? { OR: [{ idempotencyKey: null }, { idempotencyKey: { not: exceptIdempotencyKey } }] }
+        : {}),
+    },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
 export async function getProject(access, projectId) {
   const project = await findAccessibleProject(access, projectId);
-  const [assets, latestVersion] = await Promise.all([
+  const [assets, latestVersion, runningJob] = await Promise.all([
     prisma.asset.findMany({ where: { projectId }, orderBy: { createdAt: "asc" } }),
     prisma.projectVersion.findFirst({ where: { projectId }, orderBy: { number: "desc" } }),
+    findRunningJob(projectId),
   ]);
   return {
     ...project,
     assets: assets.map(toPublicAsset),
     latestVersion: latestVersion ? toPublicVersion(latestVersion) : null,
+    // Lets every team member, not only whoever started it, follow progress.
+    activeJob: runningJob ? toPublicJob(runningJob) : null,
   };
 }
 
@@ -170,6 +190,13 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
     userId: access.user.id,
     projectId: project.id,
     beforeCreate: async (input) => {
+      // One generation at a time per project. In a team, two members' AI edits
+      // would otherwise each start from the version they had open, and the
+      // later result would silently drop the earlier one's changes. A retry
+      // of the same request (same Idempotency-Key) still returns its job.
+      if (await findRunningJob(projectId, { exceptIdempotencyKey: idempotencyKey })) {
+        throw conflict("A generation is already running for this project. Wait for it to finish, then try again.");
+      }
       if (input.assetIds) {
         const found = await prisma.asset.count({ where: { projectId, id: { in: input.assetIds } } });
         if (found !== input.assetIds.length) throw badRequest("One or more assets do not belong to this project");
