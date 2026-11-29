@@ -12,6 +12,8 @@ import { transform } from "sucrase";
  */
 
 const REACT_VERSION = "19.3.1";
+// Icons available to generated code (same version as the scaffold's package.json).
+const LUCIDE_VERSION = "1.84.0";
 const TAILWIND_BROWSER = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5";
 
 export type PreviewBuild = { html: string; errors: string[] };
@@ -19,6 +21,13 @@ export type PreviewBuild = { html: string; errors: string[] };
 /** Makes a value safe to embed inside an inline <script>. */
 function embedJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+// @import url("https://fonts.googleapis.com/...") lines, https only.
+const FONT_IMPORT = /@import\s+url\(\s*["']?(https:\/\/[^"')\s]+)["']?\s*\)\s*;?/g;
+
+function escapeAttribute(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 }
 
 function escapeStyle(css: string): string {
@@ -29,12 +38,16 @@ export function buildPreviewHtml(files: Record<string, string>): PreviewBuild {
   const modules: Record<string, string> = {};
   const errors: string[] = [];
   let css = "";
+  const fontLinks = new Set<string>();
 
   for (const [path, content] of Object.entries(files)) {
     if (!path.startsWith("src/")) continue;
     if (path.endsWith(".css")) {
       // The browser build of Tailwind includes it already.
-      css += `${content.replace(/@import\s+["']tailwindcss["'];?/g, "")}\n`;
+      // Google Fonts (and other) @import url(...) lines become <link> tags,
+      // since @import must come first and the Tailwind build rewrites the CSS.
+      for (const match of content.matchAll(FONT_IMPORT)) fontLinks.add(match[1]);
+      css += `${content.replace(/@import\s+["']tailwindcss["'];?/g, "").replace(FONT_IMPORT, "")}\n`;
       continue;
     }
     if (!/\.(jsx?|tsx?)$/.test(path)) continue;
@@ -56,6 +69,7 @@ export function buildPreviewHtml(files: Record<string, string>): PreviewBuild {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <script src="${TAILWIND_BROWSER}"></script>
+${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}
 <style type="text/tailwindcss">${escapeStyle(css)}</style>
 <style>
   #v2c-error { position: fixed; inset: auto 0 0 0; max-height: 50%; overflow: auto; margin: 0;
@@ -80,12 +94,13 @@ if (compileErrors.length) {
   report("Could not compile:\\n\\n" + compileErrors.join("\\n\\n"));
 } else {
   try {
-    const [React, ReactDOMClient, JsxRuntime] = await Promise.all([
+    const [React, ReactDOMClient, JsxRuntime, LucideReact] = await Promise.all([
       import("https://esm.sh/react@${REACT_VERSION}"),
       // Pin react-dom's own React import to the same copy, or hooks in the
       // generated code fail with "Invalid hook call".
       import("https://esm.sh/react-dom@${REACT_VERSION}/client?deps=react@${REACT_VERSION}"),
       import("https://esm.sh/react@${REACT_VERSION}/jsx-runtime"),
+      import("https://esm.sh/lucide-react@${LUCIDE_VERSION}?deps=react@${REACT_VERSION}"),
     ]);
     const sources = ${embedJson(modules)};
     const external = {
@@ -93,6 +108,7 @@ if (compileErrors.length) {
       "react-dom/client": ReactDOMClient,
       "react/jsx-runtime": JsxRuntime,
       "react/jsx-dev-runtime": JsxRuntime,
+      "lucide-react": LucideReact,
     };
     const cache = {};
 

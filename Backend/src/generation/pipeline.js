@@ -1,4 +1,4 @@
-import { permanentProviderError } from "../ai/errors.js";
+import { GenerationCancelledError, permanentProviderError } from "../ai/errors.js";
 import { GeneratedOutputError, applyModelEdit, parseModelOutput, splitSourceFiles, validateSourceFiles } from "./parseFiles.js";
 import { checkProject, formatProblems } from "./checkProject.js";
 import {
@@ -6,6 +6,7 @@ import {
   REACT_SYSTEM_PROMPT,
   buildEditContent,
   buildGenerationContent,
+  buildVisualCheckContent,
   continuationInstructions,
   repairInstructions,
 } from "./prompt.js";
@@ -32,16 +33,27 @@ export async function runGeneration({
   base,
   images,
   prompt,
-  onStage = () => {},
+  onStage: reportStage = () => {},
+  // Optional live view (liveTracker.js) and the user's Cancel (AbortSignal).
+  live,
+  signal,
+  // Optional visual check: { render(files) -> { shots, runtimeErrors }, rounds }.
+  visual,
   maxContinuations = 2,
   maxRepairs = 1,
 }) {
+  const onStage = (stage) => {
+    live?.setStage(stage);
+    return reportStage(stage);
+  };
   const start = base ?? splitSourceFiles(REACT_SCAFFOLD);
   const usage = { inputTokens: 0, outputTokens: 0 };
   const calls = [];
   const call = async (request) => {
+    if (signal?.aborted) throw new GenerationCancelledError();
     const startedAt = Date.now();
-    const output = await provider.generate(request);
+    live?.beginCall();
+    const output = await provider.generate({ ...request, signal, onText: live ? (delta) => live.addText(delta) : undefined });
     usage.inputTokens += output.usage?.inputTokens ?? 0;
     usage.outputTokens += output.usage?.outputTokens ?? 0;
     calls.push({ model: output.model, truncated: output.truncated, durationMs: Date.now() - startedAt });
@@ -49,7 +61,7 @@ export async function runGeneration({
   };
 
   // 1. The first answer.
-  onStage("generating");
+  await onStage("generating");
   let output = await call(base
     ? { system: REACT_EDIT_SYSTEM_PROMPT, content: buildEditContent({ files: base.source, images, instructions: prompt }) }
     : { system: REACT_SYSTEM_PROMPT, content: buildGenerationContent({ images, instructions: prompt }) });
@@ -64,7 +76,7 @@ export async function runGeneration({
       );
     }
     continuations += 1;
-    onStage("continuing");
+    await onStage("continuing");
     const received = Object.keys(source).filter((filePath) => source[filePath] !== start.source[filePath]).sort();
     output = await call({
       system: REACT_EDIT_SYSTEM_PROMPT,
@@ -81,13 +93,13 @@ export async function runGeneration({
   source = validateOrThrow(source);
 
   // 3–4. Check it builds; let the model fix what doesn't.
-  onStage("checking");
+  await onStage("checking");
   let check = await checkProject({ ...start.scaffold, ...source });
   let repairs = 0;
   const fixedProblems = [];
   while (!check.ok && repairs < maxRepairs) {
     repairs += 1;
-    onStage("repairing");
+    await onStage("repairing");
     fixedProblems.push(...check.errors.map((e) => e.message));
     const repair = await call({
       system: REACT_EDIT_SYSTEM_PROMPT,
@@ -103,7 +115,7 @@ export async function runGeneration({
       if (!(error instanceof GeneratedOutputError)) throw error;
       // The repair itself was unusable; the check below reports the original problems.
     }
-    onStage("checking");
+    await onStage("checking");
     check = await checkProject({ ...start.scaffold, ...source });
   }
   if (!check.ok) {
@@ -113,12 +125,47 @@ export async function runGeneration({
     );
   }
 
+  // 5. Visual check: render the result, show it next to the reference, and
+  //    let the model fix what looks different. Only with reference images.
+  //    A failed render or a "fix" that doesn't build never fails the run:
+  //    the last working version is kept.
+  let visualCheck = "off";
+  if (visual && images.length > 0) {
+    visualCheck = "matched";
+    for (let round = 0; round < (visual.rounds ?? 1); round += 1) {
+      await onStage("comparing");
+      let rendered;
+      try {
+        rendered = await visual.render({ ...start.scaffold, ...source });
+      } catch (error) {
+        visualCheck = `skipped: ${String(error?.message ?? error).slice(0, 120)}`;
+        break;
+      }
+      const answer = await call({
+        system: REACT_EDIT_SYSTEM_PROMPT,
+        content: buildVisualCheckContent({ files: source, references: images, renders: rendered.shots, runtimeErrors: rendered.runtimeErrors }),
+      });
+      let candidate;
+      try {
+        const { files: written, deletes } = parseModelOutput(answer.text);
+        if (Object.keys(written).length === 0 && deletes.length === 0) break; // NO_CHANGES
+        candidate = validateOrThrow(applyModelEdit(source, answer.text).files);
+      } catch (error) {
+        if (!(error instanceof GeneratedOutputError)) throw error;
+        break;
+      }
+      if (!(await checkProject({ ...start.scaffold, ...candidate })).ok) break;
+      source = candidate;
+      visualCheck = "improved";
+    }
+  }
+
   return {
     files: { ...start.scaffold, ...source },
     changes: describeChanges(start.source, source),
     model: calls.at(-1)?.model ?? provider.model,
     usage,
-    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10) },
+    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck },
   };
 }
 

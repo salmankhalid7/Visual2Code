@@ -19,3 +19,16 @@ export function transientProviderError(message) {
 export function isPermanentStatus(status) {
   return status === 400 || status === 401 || status === 403 || status === 404 || status === 422;
 }
+
+/** The user cancelled the generation; the worker stops quietly. */
+export class GenerationCancelledError extends Error {
+  constructor() {
+    super("The generation was cancelled");
+    this.name = "GenerationCancelledError";
+  }
+}
+
+/** True for an abort caused by our own AbortSignal (fetch or the Anthropic SDK). */
+export function isAbortError(error, signal) {
+  return Boolean(signal?.aborted) && (error?.name === "AbortError" || error?.name === "APIUserAbortError" || error instanceof GenerationCancelledError);
+}

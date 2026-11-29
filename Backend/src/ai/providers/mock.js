@@ -1,4 +1,5 @@
 import { sleep } from "../../lib/async.js";
+import { GenerationCancelledError } from "../errors.js";
 
 /**
  * Offline provider: returns a small fixed React project in the same
@@ -11,8 +12,7 @@ export function createMockProvider({ delayMs = 0 } = {}) {
     model: "mock",
     supportsVision: true,
 
-    async generate({ content }) {
-      if (delayMs > 0) await sleep(delayMs);
+    async generate({ content, onText, signal }) {
       const imageCount = content.filter((part) => part.type === "image").length;
       // Echo the user's request so edits visibly change the page.
       const request = content.filter((part) => part.type === "text").at(-1)?.text
@@ -45,6 +45,17 @@ export default function Hero() {
   );
 }
 </file>`;
+
+      // Stream it in pieces like a real model, so live progress and Cancel
+      // can be tried without a key.
+      const pieces = 8;
+      const size = Math.ceil(text.length / pieces);
+      for (let index = 0; index < pieces; index += 1) {
+        if (signal?.aborted) throw new GenerationCancelledError();
+        if (delayMs > 0) await sleep(delayMs / pieces);
+        onText?.(text.slice(index * size, (index + 1) * size));
+      }
+      if (signal?.aborted) throw new GenerationCancelledError();
 
       return { text, model: "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
     },

@@ -221,6 +221,14 @@ export function readEnv(source = process.env) {
       exportsPerHour: int("RATE_LIMIT_EXPORTS_PER_HOUR", 60, { min: 1 }),
     }),
 
+    // Visual check (src/generation/pipeline.js): render each result in a
+    // headless browser and let the AI compare it with the screenshots. Needs
+    // Chromium (CHROMIUM_PATH, or `npx playwright install chromium-headless-shell`);
+    // skipped when none is found. Each round is one more AI call with images.
+    aiVisualCheck: readString(source, "AI_VISUAL_CHECK", "true") !== "false",
+    aiVisualCheckRounds: int("AI_VISUAL_CHECK_ROUNDS", 1, { min: 1, max: 3 }),
+    chromiumPath: readString(source, "CHROMIUM_PATH", undefined),
+
     // Uploaded reference images are stored on local disk under this folder.
     storageDir: readString(source, "STORAGE_DIR", "storage"),
     maxUploadBytes: int("MAX_UPLOAD_BYTES", 5 * 1024 * 1024, { min: 1_024, max: 20 * 1024 * 1024 }),

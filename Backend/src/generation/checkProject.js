@@ -1,4 +1,5 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 /**
@@ -10,8 +11,12 @@ import { build } from "esbuild";
  * Returns { ok: true } or { ok: false, errors: [{ file, line, column, message }] }.
  */
 
-// The only packages a generated project has (see scaffold.js package.json).
+// The packages a generated project has (see scaffold.js package.json).
+// React stays external; lucide-react is bundled from this server's copy so a
+// made-up icon name is reported as a missing export.
 const INSTALLED_PACKAGES = ["react", "react-dom"];
+const CHECKED_PACKAGES = ["lucide-react"];
+const SERVER_ROOT = path.dirname(fileURLToPath(new URL("../../package.json", import.meta.url)));
 const MAX_ERRORS = 20;
 const NAMESPACE = "v2c";
 
@@ -33,9 +38,18 @@ export async function checkProject(files) {
   const virtualFiles = {
     name: "visual2code-files",
     setup(pluginBuild) {
-      pluginBuild.onResolve({ filter: /.*/ }, (args) => {
+      pluginBuild.onResolve({ filter: /.*/ }, async (args) => {
+        // Our own lookup of a package below, and files inside an installed
+        // package (lucide-react's own modules): esbuild's normal resolution.
+        if (args.pluginData?.ownLookup || args.namespace === "file") return undefined;
         if (args.kind === "entry-point") return { path: entry, namespace: NAMESPACE };
         if (isInstalled(args.path)) return { path: args.path, external: true };
+        if (CHECKED_PACKAGES.includes(args.path)) {
+          // pluginData marks this lookup so the callback above steps aside
+          // (otherwise it would resolve itself forever).
+          const result = await pluginBuild.resolve(args.path, { kind: args.kind, resolveDir: SERVER_ROOT, pluginData: { ownLookup: true } });
+          return result.errors.length ? { errors: result.errors } : { path: result.path };
+        }
         if (args.path.startsWith(".")) {
           const resolved = resolveLocal(files, args.importer, args.path);
           if (resolved) return { path: resolved, namespace: NAMESPACE };
@@ -43,7 +57,7 @@ export async function checkProject(files) {
         }
         return {
           errors: [{
-            text: `The package "${args.path}" isn't installed. Only React is available: write it without that package.`,
+            text: `The package "${args.path}" isn't installed. Only React and lucide-react (icons) are available: write it without that package.`,
           }],
         };
       });

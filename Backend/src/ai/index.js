@@ -19,11 +19,11 @@ import { createOpenAICompatibleProvider } from "./providers/openaiCompatible.js"
 // list; AI_VISION overrides it for the env-configured provider.
 const OPENAI_COMPATIBLE_PRESETS = {
   // OpenAI's current models reject max_tokens in favour of max_completion_tokens.
-  openai: { baseUrl: "https://api.openai.com/v1", vision: true, maxTokensParam: "max_completion_tokens", maxOutputTokens: 32_000 },
-  deepseek: { baseUrl: "https://api.deepseek.com", vision: false, maxOutputTokens: 32_000 },
+  openai: { baseUrl: "https://api.openai.com/v1", vision: true, maxTokensParam: "max_completion_tokens", maxOutputTokens: 32_000, streamUsage: true },
+  deepseek: { baseUrl: "https://api.deepseek.com", vision: false, maxOutputTokens: 32_000, streamUsage: true },
   kimi: { baseUrl: "https://api.moonshot.ai/v1", vision: false, maxOutputTokens: 16_000 },
   gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", vision: true, maxOutputTokens: 32_000 },
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", vision: true, maxOutputTokens: 16_000 },
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", vision: true, maxOutputTokens: 16_000, streamUsage: true },
   "openai-compatible": { baseUrl: undefined, vision: false, maxOutputTokens: 8_192 },
 };
 
@@ -63,6 +63,7 @@ export function createProviderClient({
     supportsVision: vision ?? preset.vision,
     maxOutputTokens: maxOutputTokens ?? preset.maxOutputTokens,
     maxTokensParam: preset.maxTokensParam,
+    streamUsage: preset.streamUsage ?? false,
     timeoutMs,
     ...(fetchImpl ? { fetchImpl } : {}),
   });

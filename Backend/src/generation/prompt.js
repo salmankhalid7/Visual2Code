@@ -8,6 +8,7 @@ export const REACT_SYSTEM_PROMPT = `You are Visual2Code, a senior frontend engin
 Target stack, already set up for you:
 - React 19 with function components, plain JavaScript (.jsx), Vite.
 - Tailwind CSS v4 utility classes for all styling. src/index.css already contains @import "tailwindcss".
+- Icons: lucide-react is installed. Import icons by name, e.g. import { Menu, ArrowRight, Star } from "lucide-react", and size them with Tailwind classes (className="size-5"). Use only icons that exist in lucide-react.
 - No other npm packages are installed, and you cannot add any.
 
 What to build:
@@ -15,7 +16,8 @@ What to build:
 - When several images are given, they are different sections or screen sizes of the same page, as labelled. Combine them into one page.
 - Make the page responsive: it must work on mobile, tablet and desktop widths.
 - Use semantic HTML (header, nav, main, section, footer, button, a) and give images alt text and form fields labels.
-- Use realistic text that matches the reference. For photos, use https://placehold.co/WIDTHxHEIGHT placeholders of the right size. Draw icons as small inline SVG.
+- Use realistic text that matches the reference. For photos, use placeholders of the right size that say what belongs there, e.g. https://placehold.co/600x400?text=Team+photo, with width and height attributes.
+- Fonts: if the reference uses a recognisable typeface, load it from Google Fonts at the very top of src/index.css, before @import "tailwindcss", e.g. @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap"); then set it for the page in src/index.css with @theme { --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif; }. Keep @import "tailwindcss" in the file.
 - Split the page into a few components in src/components/ where it helps readability, one component per file. Do not add abstractions, state, routing or features the reference does not need.
 
 Output format, which is parsed by a program:
@@ -109,6 +111,38 @@ export function repairInstructions(problems) {
   return [
     "The project above doesn't build. A compiler reported these problems:",
     problems,
-    "Fix them with the smallest change that makes the project build, keeping the design exactly as it is. Return only the files you change, each complete. If a file is imported but missing, write it. Use only React: no other packages are installed.",
+    "Fix them with the smallest change that makes the project build, keeping the design exactly as it is. Return only the files you change, each complete. If a file is imported but missing, write it. Use only React and lucide-react (icons): no other packages are installed. A missing export from lucide-react means that icon doesn't exist: pick a similar one that does.",
   ].join("\n\n");
+}
+
+export const VISUAL_CHECK_NO_CHANGES = "NO_CHANGES";
+
+/**
+ * The visual check: the project's files, the user's reference images and
+ * screenshots of what the code actually renders, so the model can fix the
+ * differences it sees.
+ */
+export function buildVisualCheckContent({ files, references, renders, runtimeErrors = [] }) {
+  const content = buildEditContent({ files, instructions: "(see below)", heading: "Instructions:" }).slice(0, 1);
+  references.forEach((image, index) => {
+    const label = image.label ? ` (${image.label})` : "";
+    content.push({ type: "text", text: `Reference image ${index + 1}${label}: what the page should look like.` });
+    content.push({ type: "image", mimeType: image.mimeType, base64: image.base64 });
+  });
+  renders.forEach((shot) => {
+    content.push({ type: "text", text: `Screenshot of your code as it renders now, ${shot.label} (${shot.width}px wide):` });
+    content.push({ type: "image", mimeType: shot.mimeType, base64: shot.base64 });
+  });
+  content.push({
+    type: "text",
+    text: [
+      "Instructions:",
+      "Compare the screenshots of your code with the reference images.",
+      runtimeErrors.length ? `The page also reported these errors in the browser:\n${runtimeErrors.join("\n")}` : "",
+      "If there are clear differences (layout, spacing, sizes, colours, fonts, alignment, missing or extra sections, wrong text), fix them: return only the files you change, each complete.",
+      "Ignore differences caused only by placeholder images or tiny anti-aliasing.",
+      `If the result already matches closely, reply with exactly ${VISUAL_CHECK_NO_CHANGES} and no files.`,
+    ].filter(Boolean).join("\n\n"),
+  });
+  return content;
 }

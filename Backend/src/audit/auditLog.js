@@ -12,6 +12,7 @@ export const AuditAction = Object.freeze({
   PROJECT_EXPORTED: "project.exported",
   ASSET_UPLOADED: "asset.uploaded",
   GENERATION_STARTED: "generation.started",
+  GENERATION_CANCELLED: "generation.cancelled",
   VERSION_SAVED: "version.saved",
   VERSION_RESTORED: "version.restored",
   AI_KEY_CONNECTED: "ai_key.connected",

@@ -1,4 +1,4 @@
-import { GenerationJobStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
+import { GenerationJobStatus, ProjectStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
 import { prisma } from "../prisma.js";
 import { env } from "../env.js";
 import { sleep } from "../lib/async.js";
@@ -6,7 +6,9 @@ import { logger } from "../lib/logger.js";
 import { redactSecrets } from "../lib/redact.js";
 import { providerForJob } from "../ai/resolve.js";
 import { loadCredentialKey } from "../ai/credentials.js";
-import { permanentProviderError } from "../ai/errors.js";
+import { GenerationCancelledError, permanentProviderError } from "../ai/errors.js";
+import { createLiveTracker } from "../generation/liveTracker.js";
+import { findBrowser, renderProject } from "../generation/renderPreview.js";
 import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
@@ -69,8 +71,87 @@ async function loadImages(record) {
   }));
 }
 
+const MONITOR_INTERVAL_MS = 750;
+
+/**
+ * While a job runs: saves the live view (stage, files being written) for
+ * the workspace, and watches for the user's Cancel, aborting the AI call
+ * when it appears. One small database write/read per interval.
+ */
+function startJobMonitor(recordId, live, controller) {
+  let busy = false;
+  const tick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const snapshot = live.takeIfChanged();
+      const row = snapshot
+        ? await prisma.generationJob.update({ where: { id: recordId }, data: { live: snapshot }, select: { cancelRequestedAt: true } })
+        : await prisma.generationJob.findUnique({ where: { id: recordId }, select: { cancelRequestedAt: true } });
+      if (row?.cancelRequestedAt && !controller.signal.aborted) {
+        log.info("Cancel requested; stopping the AI call", { jobId: recordId });
+        controller.abort();
+      }
+    } catch (error) {
+      log.warn("Could not update live progress", { jobId: recordId, error: error?.message });
+    } finally {
+      busy = false;
+    }
+  };
+  const timer = setInterval(tick, MONITOR_INTERVAL_MS);
+  let stopped = null;
+  return {
+    stop() {
+      stopped ??= (async () => {
+        clearInterval(timer);
+        const snapshot = live.takeIfChanged();
+        if (snapshot) {
+          await prisma.generationJob.update({ where: { id: recordId }, data: { live: snapshot } }).catch(() => {});
+        }
+      })();
+      return stopped;
+    },
+  };
+}
+
+/**
+ * Ends a job the user cancelled: no version is saved, the job shows as
+ * cancelled, and the project goes back to ready (or draft if it has no
+ * version yet). Returned normally, so the queue doesn't retry it.
+ */
+async function markCancelled(record) {
+  await prisma.generationJob.update({
+    where: { id: record.id },
+    data: { status: GenerationJobStatus.CANCELLED, completedAt: new Date() },
+  });
+  if (record.projectId) {
+    const hasVersion = await prisma.projectVersion.count({ where: { projectId: record.projectId } });
+    await prisma.project.update({
+      where: { id: record.projectId },
+      data: { status: hasVersion ? ProjectStatus.READY : ProjectStatus.DRAFT },
+    });
+  }
+  log.info("Generation cancelled", { jobId: record.id });
+  return { cancelled: true };
+}
+
 // Job progress per pipeline stage; the UI turns these into words (ChatPanel stageFor).
-const STAGE_PROGRESS = { generating: 25, continuing: 55, checking: 80, repairing: 85 };
+const STAGE_PROGRESS = { generating: 25, continuing: 55, checking: 80, repairing: 83, comparing: 86 };
+
+let browserPath;
+/**
+ * The visual check for a job, or undefined when it's off or no browser is
+ * installed. Renders at desktop width, plus phone width when a reference
+ * image is labelled "mobile".
+ */
+function visualCheckFor(images) {
+  if (!env.aiVisualCheck) return undefined;
+  browserPath ??= findBrowser(env.chromiumPath) ?? false;
+  if (!browserPath) return undefined;
+  const widths = [{ label: "desktop", width: 1280 }];
+  if (images.some((image) => image.label === "mobile")) widths.push({ label: "mobile", width: 390 });
+  return { rounds: env.aiVisualCheckRounds, render: (files) => renderProject(files, { executablePath: browserPath, widths }) };
+}
 
 async function processProjectJob(job, record, provider) {
   const { baseVersionId, prompt } = record.input;
@@ -89,13 +170,30 @@ async function processProjectJob(job, record, provider) {
   // Generate, continue cut-off answers, check the code builds and repair it
   // if needed (src/generation/pipeline.js). Progress: see STAGE_PROGRESS.
   const startedAt = Date.now();
-  const result = await runGeneration({
-    provider,
-    base,
-    images,
-    prompt,
-    onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
-  });
+  const live = createLiveTracker();
+  const controller = new AbortController();
+  const monitor = startJobMonitor(record.id, live, controller);
+  let result;
+  try {
+    result = await runGeneration({
+      provider,
+      base,
+      images,
+      prompt,
+      live,
+      signal: controller.signal,
+      visual: visualCheckFor(images),
+      onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
+    });
+  } catch (error) {
+    if (controller.signal.aborted || error instanceof GenerationCancelledError) {
+      await monitor.stop();
+      return markCancelled(record);
+    }
+    throw error;
+  } finally {
+    await monitor.stop();
+  }
   log.info("Generation finished", {
     jobId: record.id,
     provider: provider.name,
@@ -152,6 +250,8 @@ async function runGenerationJob(job, provider) {
   const record = await prisma.generationJob.findUnique({ where: { id: job.data.jobId } });
   if (!record) throw new Error("Persisted generation job record is missing");
   if (record.status === GenerationJobStatus.CANCELLED) return { cancelled: true };
+  // Cancelled while it waited in the queue.
+  if (record.cancelRequestedAt) return markCancelled(record);
 
   await prisma.generationJob.update({
     where: { id: record.id },

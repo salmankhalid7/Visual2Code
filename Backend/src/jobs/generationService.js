@@ -19,6 +19,9 @@ export function toPublicJob(job) {
     status: job.status.toLowerCase(),
     progress: job.progress,
     error: job.error,
+    // What the AI is doing right now (stage, files being written).
+    live: job.live ?? null,
+    cancelRequested: Boolean(job.cancelRequestedAt),
     createdAt: job.createdAt,
     startedAt: job.startedAt,
     completedAt: job.completedAt,

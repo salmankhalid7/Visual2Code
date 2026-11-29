@@ -370,10 +370,35 @@ only code that builds is ever saved as a version:
    for the smallest fix; the project is then checked again. If it still
    doesn't build, the job fails and is retried from scratch.
 
+5. **Visual check** (when screenshots were attached and Chromium is
+   available): the result is rendered in headless Chromium
+   (`src/generation/renderPreview.js`) at desktop width, plus phone width
+   when a reference is labelled "mobile". The AI then compares its
+   screenshot with the reference and fixes clear differences, or replies
+   `NO_CHANGES`. A fix that doesn't build is dropped, and a render that fails
+   is skipped; neither fails the run. `AI_VISUAL_CHECK=false` turns it off;
+   `AI_VISUAL_CHECK_ROUNDS` (1-3) sets how many rounds. Each round is one more
+   AI call with images.
+
 Progress maps to stages the workspace shows in words: generating (25),
-continuing (55), checking (80), repairing (85), saving (90). Each version's
-`meta.pipeline` records the AI calls, continuations, repairs and the
-problems fixed.
+continuing (55), checking (80), repairing (83), comparing (86), saving (90).
+Each version's `meta.pipeline` records the AI calls, continuations, repairs,
+the problems fixed, and `visualCheck` (`off`, `matched`, `improved` or
+`skipped: <why>`).
+
+**Live progress.** Answers are streamed. While the AI writes, the job's
+`live` field (`GET /jobs/generation/:id`, and `activeJob` on the project)
+holds `{ stage, chars, files: [{ path, done }] }`, saved about every 0.75
+seconds. The workspace lists each file as it is started and finished.
+
+**Cancel.** `POST /projects/:id/generations/:jobId/cancel` (anyone who may
+edit the project) stops a generation. A waiting job is removed from the
+queue; a running one is flagged, and the worker aborts the AI call within
+about a second. No version is saved, and the project goes back to ready.
+
+**Generated projects** may use `lucide-react` for icons (a made-up icon name
+is caught by the build check and repaired) and Google Fonts imported at the
+top of `src/index.css`. Image placeholders say what belongs there.
 
 **Busy providers** are retried inside the request: 429s that aren't quota
 problems, 5xx errors and network failures get 2 retries, honouring

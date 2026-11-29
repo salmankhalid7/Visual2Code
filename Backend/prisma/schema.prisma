@@ -255,24 +255,29 @@ model Asset {
 }
 
 model GenerationJob {
-  id             String              @id @db.Uuid
-  userId         Int?
-  user           User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
-  projectId      String?             @db.Uuid
-  project        Project?            @relation(fields: [projectId], references: [id], onDelete: SetNull)
-  idempotencyKey String?             @unique
-  type           String              @default("generation")
-  status         GenerationJobStatus @default(QUEUED)
-  progress       Int                 @default(0)
-  priority       Int                 @default(10)
-  delayMs        Int                 @default(0)
-  input          Json                @db.JsonB
-  result         Json?               @db.JsonB
-  error          String?             @db.Text
-  createdAt      DateTime            @default(now())
-  startedAt      DateTime?
-  completedAt    DateTime?
-  version        ProjectVersion?
+  id                String              @id @db.Uuid
+  userId            Int?
+  user              User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  projectId         String?             @db.Uuid
+  project           Project?            @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  idempotencyKey    String?             @unique
+  type              String              @default("generation")
+  status            GenerationJobStatus @default(QUEUED)
+  progress          Int                 @default(0)
+  priority          Int                 @default(10)
+  delayMs           Int                 @default(0)
+  input             Json                @db.JsonB
+  result            Json?               @db.JsonB
+  error             String?             @db.Text
+  // What the AI is doing right now, for the workspace to show while it works:
+  // { stage, files: [{ path, done }], chars } (src/generation/liveTracker.js).
+  live              Json?               @db.JsonB
+  // Set by the Cancel button; the worker stops the AI call when it sees it.
+  cancelRequestedAt DateTime?
+  createdAt         DateTime            @default(now())
+  startedAt         DateTime?
+  completedAt       DateTime?
+  version           ProjectVersion?
 
   @@index([status, createdAt])
   @@index([userId])

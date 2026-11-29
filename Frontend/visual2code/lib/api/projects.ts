@@ -101,13 +101,24 @@ export async function listAuditEvents(before?: string): Promise<{ events: AuditE
 
 export type JobStatus = "queued" | "active" | "retrying" | "completed" | "failed" | "cancelled";
 
+export type LiveFile = { path: string; done: boolean };
+
 export type Job = {
   id: string;
   projectId: string | null;
   status: JobStatus;
   progress: number;
   error: string | null;
+  /** What the AI is doing right now: the files it is writing and has written. */
+  live?: { stage: string; chars: number; files: LiveFile[] } | null;
+  /** Cancel was pressed; the AI call stops within about a second. */
+  cancelRequested?: boolean;
 };
+
+/** Stops a generation that is waiting or running (anyone who may edit the project). */
+export async function cancelGeneration(projectId: string, jobId: string): Promise<Job> {
+  return (await apiFetch<Data<Job>>(`/projects/${projectId}/generations/${jobId}/cancel`, { method: "POST" })).data;
+}
 
 type Data<T> = { data: T };
 

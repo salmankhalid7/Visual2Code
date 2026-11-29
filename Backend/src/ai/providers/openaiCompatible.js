@@ -1,4 +1,4 @@
-import { permanentProviderError, transientProviderError } from "../errors.js";
+import { GenerationCancelledError, isAbortError, permanentProviderError, transientProviderError } from "../errors.js";
 import { explainProviderError, providerLabel } from "../providerErrors.js";
 
 const backoffMs = (attempt) => 1_000 * 3 ** attempt; // 1s, 3s
@@ -44,6 +44,9 @@ export function createOpenAICompatibleProvider({
   fetchImpl = fetch,
   retries = 2,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  // Whether to ask for token usage in streamed answers (stream_options);
+  // only for servers known to accept it.
+  streamUsage = false,
 }) {
   const endpoint = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
 
@@ -52,7 +55,7 @@ export function createOpenAICompatibleProvider({
     model,
     supportsVision,
 
-    async generate({ system, content, maxTokens = maxOutputTokens }) {
+    async generate({ system, content, maxTokens = maxOutputTokens, onText, signal }) {
       const hasImages = content.some((part) => part.type === "image");
       if (hasImages && !supportsVision) {
         throw permanentProviderError(
@@ -78,8 +81,13 @@ export function createOpenAICompatibleProvider({
             { role: "system", content: system },
             { role: "user", content: userContent },
           ],
+          // Streaming when someone is watching (live progress), so text
+          // arrives as it is written. Usage then comes in the last chunk.
+          ...(onText ? { stream: true, ...(streamUsage ? { stream_options: { include_usage: true } } : {}) } : {}),
         }),
       };
+      // Our own timeout, plus the user's Cancel.
+      const requestSignal = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs));
 
       // Busy (429 without a quota problem), 5xx and network failures are
       // retried here a couple of times, honouring Retry-After, before the job
@@ -87,8 +95,9 @@ export function createOpenAICompatibleProvider({
       let response;
       for (let attempt = 0; ; attempt += 1) {
         try {
-          response = await fetchImpl(endpoint, { ...request, signal: AbortSignal.timeout(timeoutMs) });
+          response = await fetchImpl(endpoint, { ...request, signal: requestSignal() });
         } catch (error) {
+          if (isAbortError(error, signal)) throw new GenerationCancelledError();
           if (attempt < retries && error?.name !== "TimeoutError") {
             await sleep(backoffMs(attempt));
             continue;
@@ -121,6 +130,15 @@ export function createOpenAICompatibleProvider({
         throw explained;
       }
 
+      if (onText) {
+        try {
+          return await readStream(response, { name, model, onText });
+        } catch (error) {
+          if (isAbortError(error, signal)) throw new GenerationCancelledError();
+          throw error;
+        }
+      }
+
       const body = await response.json();
       const choice = body?.choices?.[0];
       if (!choice) throw transientProviderError(`${providerLabel(name)} returned an empty answer. Retrying shortly.`);
@@ -135,5 +153,62 @@ export function createOpenAICompatibleProvider({
         },
       };
     },
+  };
+}
+
+/**
+ * Reads a Chat Completions server-sent-event stream: "data: {json}" lines,
+ * ending with "data: [DONE]". Calls onText for each piece of text.
+ */
+async function readStream(response, { name, model, onText }) {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let text = "";
+  let finishReason = null;
+  let usage = null;
+  let servedModel = model;
+
+  const handle = (line) => {
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let chunk;
+    try {
+      chunk = JSON.parse(data);
+    } catch {
+      return; // A keep-alive or malformed line; skip it.
+    }
+    if (chunk.error) {
+      throw transientProviderError(`${providerLabel(name)} stopped while answering. Retrying shortly.`);
+    }
+    servedModel = chunk.model ?? servedModel;
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    const delta = choice.delta?.content;
+    const piece = typeof delta === "string" ? delta : Array.isArray(delta) ? delta.map((p) => p?.text ?? "").join("") : "";
+    if (piece) {
+      text += piece;
+      onText(piece);
+    }
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+  };
+
+  for await (const bytes of response.body) {
+    buffer += decoder.decode(bytes, { stream: true });
+    let newline;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      handle(buffer.slice(0, newline).replace(/\r$/, ""));
+      buffer = buffer.slice(newline + 1);
+    }
+  }
+  handle(buffer.trim());
+
+  if (!finishReason && !text) throw transientProviderError(`${providerLabel(name)} returned an empty answer. Retrying shortly.`);
+  return {
+    text,
+    model: servedModel,
+    truncated: finishReason === "length",
+    usage: { inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens },
   };
 }

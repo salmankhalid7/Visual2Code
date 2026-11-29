@@ -4,6 +4,7 @@ import { accessFrom } from "../auth/currentUser.js";
 import { jsonBody } from "../lib/jsonBody.js";
 import {
   archiveProject,
+  cancelProjectGeneration,
   createProject,
   exportVersion,
   getAssetContent,
@@ -90,6 +91,11 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
       req.get("Idempotency-Key"),
     );
     res.status(created ? 202 : 200).json({ data: job });
+  });
+
+  // Stop a generation that is waiting or running.
+  router.post("/:projectId/generations/:jobId/cancel", async (req, res) => {
+    res.json({ data: await cancelProjectGeneration(accessFrom(req), req.params.projectId, req.params.jobId) });
   });
 
   router.get("/:projectId/versions", async (req, res) => {

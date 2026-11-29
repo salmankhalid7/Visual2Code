@@ -16,6 +16,7 @@ export const REACT_SCAFFOLD = Object.freeze({
         preview: "vite preview",
       },
       dependencies: {
+        "lucide-react": "^1.84.0",
         react: "^19.3.1",
         "react-dom": "^19.3.1",
       },

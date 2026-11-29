@@ -48,7 +48,7 @@ test("a clean answer is saved after one call", async () => {
   assert.deepEqual(stages, ["generating", "checking"]);
   assert.deepEqual(result.changes.changedFiles, ["src/App.jsx", "src/components/Hero.jsx"]);
   assert.ok(result.files["src/main.jsx"] && result.files["package.json"], "scaffold included");
-  assert.deepEqual(result.pipeline, { calls: 1, continuations: 0, repairs: 0, fixedProblems: [] });
+  assert.deepEqual(result.pipeline, { calls: 1, continuations: 0, repairs: 0, fixedProblems: [], visualCheck: "off" });
   assert.deepEqual(result.usage, { inputTokens: 10, outputTokens: 5 });
 });
 
@@ -168,4 +168,74 @@ test("problems retrying can't fix stop at once, with advice", async () => {
 test("error explanations for Claude", () => {
   assert.match(explainProviderError("anthropic", { status: 400, detail: "Your credit balance is too low to access the Anthropic API." }).message, /Claude account is out of credit/);
   assert.equal(explainProviderError("anthropic", { status: 503, detail: "Overloaded" }).code, "PROVIDER_TRANSIENT");
+});
+
+test("icons: real lucide-react icons build; made-up names are caught for repair", async () => {
+  const app = (icons) => ({ ...REACT_SCAFFOLD, "src/App.jsx": `import { ${icons} } from "lucide-react";\nexport default function App() { return <p><Menu className="size-5" /></p>; }\n` });
+  assert.deepEqual(await checkProject(app("Menu, ArrowRight")), { ok: true });
+  const bad = await checkProject(app("Menu, TotallyMadeUpIcon"));
+  assert.match(bad.errors[0].message, /No matching export .* for import "TotallyMadeUpIcon"/);
+  assert.ok(JSON.parse(REACT_SCAFFOLD["package.json"]).dependencies["lucide-react"], "exported projects get it too");
+});
+
+const SHOT = { label: "desktop", width: 1280, mimeType: "image/jpeg", base64: "AA==" };
+const REFERENCE = [{ mimeType: "image/png", base64: "BB==", label: "desktop" }];
+const visualWith = (render) => ({ rounds: 1, render });
+
+test("visual check: only with reference images; NO_CHANGES keeps the code", async () => {
+  const off = await runGeneration({ provider: scripted({ text: `${APP}\n${HERO}` }).provider, base: null, images: [], prompt: "x", visual: visualWith(async () => assert.fail("no render without references")) });
+  assert.equal(off.pipeline.visualCheck, "off");
+
+  const ai = scripted({ text: `${APP}\n${HERO}` }, { text: "NO_CHANGES" });
+  const stages = [];
+  const result = await runGeneration({ provider: ai.provider, base: null, images: REFERENCE, prompt: "x", visual: visualWith(async () => ({ shots: [SHOT], runtimeErrors: [] })), onStage: (s) => stages.push(s) });
+  assert.deepEqual(stages, ["generating", "checking", "comparing"]);
+  assert.equal(result.pipeline.visualCheck, "matched");
+  const compare = ai.requests[1].content;
+  assert.equal(compare.filter((part) => part.type === "image").length, 2, "reference + screenshot of the result");
+  assert.match(compare.at(-1).text, /Compare the screenshots[\s\S]*NO_CHANGES/);
+});
+
+test("visual check: improvements are kept, a fix that breaks the build is dropped", async () => {
+  const better = file("src/components/Hero.jsx", 'export default function Hero() { return <h1 className="text-6xl">Hi</h1>; }');
+  const improved = await runGeneration({
+    provider: scripted({ text: `${APP}\n${HERO}` }, { text: better }).provider,
+    base: null, images: REFERENCE, prompt: "x",
+    visual: visualWith(async () => ({ shots: [SHOT], runtimeErrors: ["TypeError: x is undefined"] })),
+  });
+  assert.equal(improved.pipeline.visualCheck, "improved");
+  assert.match(improved.files["src/components/Hero.jsx"], /text-6xl/);
+
+  const broken = file("src/components/Hero.jsx", 'import Gone from "./Gone";\nexport default function Hero() { return <Gone />; }');
+  const kept = await runGeneration({
+    provider: scripted({ text: `${APP}\n${HERO}` }, { text: broken }).provider,
+    base: null, images: REFERENCE, prompt: "x",
+    visual: visualWith(async () => ({ shots: [SHOT], runtimeErrors: [] })),
+  });
+  assert.equal(kept.pipeline.visualCheck, "matched", "the broken fix is not applied");
+  assert.match(kept.files["src/components/Hero.jsx"], /<h1>Hi<\/h1>/);
+});
+
+test("visual check: a failed render is skipped, never failing the run", async () => {
+  const result = await runGeneration({
+    provider: scripted({ text: `${APP}\n${HERO}` }).provider,
+    base: null, images: REFERENCE, prompt: "x",
+    visual: visualWith(async () => { throw new Error("no browser"); }),
+  });
+  assert.equal(result.pipeline.visualCheck, "skipped: no browser");
+  assert.ok(result.files["src/App.jsx"]);
+});
+
+test("the screenshot page bundles the project (React, icons, fonts) without a browser", async () => {
+  const { buildPreviewPage, findBrowser } = await import("../src/generation/renderPreview.js");
+  const html = await buildPreviewPage({
+    ...REACT_SCAFFOLD,
+    "src/index.css": '@import url("https://fonts.googleapis.com/css2?family=Inter&display=swap");\n@import "tailwindcss";\n',
+    "src/App.jsx": 'import { Star } from "lucide-react";\nexport default function App() { return <h1 className="text-4xl"><Star />Hi</h1>; }\n',
+  });
+  assert.match(html, /<link rel="stylesheet" href="https:\/\/fonts\.googleapis\.com\/css2\?family=Inter&amp;display=swap" \/>/);
+  assert.match(html, /@tailwindcss\/browser@4\.3\.5/);
+  assert.ok(!/@import "tailwindcss"/.test(html), "the browser build provides Tailwind");
+  assert.ok(html.includes('createRoot') || html.includes("createRoot"), "React is bundled in");
+  assert.equal(findBrowser("/definitely/not/here"), null);
 });

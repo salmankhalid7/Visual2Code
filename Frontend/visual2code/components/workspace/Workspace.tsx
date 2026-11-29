@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiError,
+  cancelGeneration,
   getJob,
   getProject,
   getVersion,
@@ -243,6 +244,16 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }
   }
 
+  async function cancel() {
+    if (!job) return;
+    try {
+      // The poll picks up the cancelled state and refreshes the page.
+      setJob(await cancelGeneration(projectId, job.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not cancel the generation");
+    }
+  }
+
   async function send(prompt: string, attachments: Attachment[], ai: AiChoice | null): Promise<boolean> {
     setError(null);
     try {
@@ -358,6 +369,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             blockedReason={blockedReason}
             onSend={send}
             onSelectVersion={(id) => void selectVersion(id)}
+            onCancel={canEdit ? cancel : undefined}
           />
         </div>
 

@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { permanentProviderError, transientProviderError } from "../errors.js";
+import { GenerationCancelledError, isAbortError, permanentProviderError, transientProviderError } from "../errors.js";
 import { explainProviderError } from "../providerErrors.js";
 
 // Models that accept the server-side refusal fallback (opt in by default).
@@ -50,7 +50,7 @@ export function createAnthropicProvider({ apiKey, model, maxOutputTokens, timeou
     model,
     supportsVision: true,
 
-    async generate({ system, content, maxTokens = maxOutputTokens }) {
+    async generate({ system, content, maxTokens = maxOutputTokens, onText, signal }) {
       let message;
       try {
         // Streaming keeps long generations under HTTP timeouts.
@@ -73,9 +73,12 @@ export function createAnthropicProvider({ apiKey, model, maxOutputTokens, timeou
               fallbacks: "default",
             }
             : {}),
-        });
+        }, { signal });
+        // Text arrives as it is written, for live progress.
+        if (onText) stream.on("text", (delta) => onText(delta));
         message = await stream.finalMessage();
       } catch (error) {
+        if (isAbortError(error, signal)) throw new GenerationCancelledError();
         throw mapError(error, model);
       }
 

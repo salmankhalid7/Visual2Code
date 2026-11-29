@@ -22,8 +22,9 @@ function stageFor(job: Job): string {
   if (job.progress < 25) return "Reading your screenshots";
   if (job.progress < 55) return "Writing the code";
   if (job.progress < 80) return "Writing the rest of the page";
-  if (job.progress < 85) return "Checking the code works";
-  if (job.progress < 90) return "Fixing a few problems in the code";
+  if (job.progress < 83) return "Checking the code works";
+  if (job.progress < 86) return "Fixing a few problems in the code";
+  if (job.progress < 90) return "Comparing with your screenshot and polishing";
   return "Saving the new version";
 }
 
@@ -50,6 +51,7 @@ export function ChatPanel({
   blockedReason,
   onSend,
   onSelectVersion,
+  onCancel,
 }: {
   versions: Version[];
   currentVersionId: string | null;
@@ -58,6 +60,8 @@ export function ChatPanel({
   /** Resolves to whether the request was accepted; errors are shown by the caller. */
   onSend: (prompt: string, attachments: Attachment[], ai: AiChoice | null) => Promise<boolean>;
   onSelectVersion: (id: string) => void;
+  /** Stops the running generation; absent for people who can't edit. */
+  onCancel?: () => Promise<void>;
 }) {
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -148,10 +152,35 @@ export function ChatPanel({
         ))}
         {job && (
           <div role="status" className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-            <p className="text-zinc-600 dark:text-zinc-400">{stageFor(job)}…</p>
+            <div className="flex items-center gap-2">
+              <p className="flex-1 text-zinc-600 dark:text-zinc-400">
+                {job.cancelRequested ? "Cancelling" : stageFor(job)}…
+              </p>
+              {onCancel && !job.cancelRequested && (
+                <button
+                  type="button"
+                  onClick={() => void onCancel()}
+                  className="rounded px-2 py-0.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
               <div className="h-full bg-zinc-900 transition-all dark:bg-zinc-100" style={{ width: `${Math.max(job.progress, 4)}%` }} />
             </div>
+            {/* Files appear here as the AI writes them. */}
+            {job.live && job.live.files.length > 0 && (
+              <ul className="mt-2 space-y-0.5 font-mono text-xs" aria-label="Files being written">
+                {job.live.files.map((file) => (
+                  <li key={file.path} className={file.done ? "text-zinc-500" : "text-zinc-900 dark:text-zinc-100"}>
+                    <span aria-hidden="true">{file.done ? "✓" : "…"}</span>{" "}
+                    {file.path.replace(/^src\//, "")}
+                    <span className="sr-only">{file.done ? " written" : " being written"}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
         <div ref={logEnd} />

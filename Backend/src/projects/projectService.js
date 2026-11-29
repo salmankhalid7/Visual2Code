@@ -1,4 +1,5 @@
 import { GenerationJobStatus, ProjectStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
+import { getGenerationQueue } from "../queues/generationQueue.js";
 import { prisma } from "../prisma.js";
 import { badRequest, conflict, httpError, notFound } from "../lib/httpError.js";
 import { isValidJobId } from "../jobs/generationValidation.js";
@@ -249,6 +250,50 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
     });
   }
   return { job, created };
+}
+
+/**
+ * Cancels a project's generation. Anyone who may edit the project can, so a
+ * teammate can stop a run that's no longer wanted. A job still waiting in
+ * the queue is removed at once; a running one is flagged and the worker
+ * stops the AI call within about a second (generationProcessor.js).
+ */
+export async function cancelProjectGeneration(access, projectId, jobId) {
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  requireId(jobId, "job");
+  const record = await prisma.generationJob.findFirst({ where: { id: jobId, projectId: project.id } });
+  if (!record) throw notFound("Generation not found");
+  if ([GenerationJobStatus.COMPLETED, GenerationJobStatus.FAILED, GenerationJobStatus.CANCELLED].includes(record.status)) {
+    throw conflict("This generation has already finished");
+  }
+
+  await prisma.generationJob.update({ where: { id: record.id }, data: { cancelRequestedAt: new Date() } });
+  await recordAudit(access, AuditAction.GENERATION_CANCELLED, { projectId, targetType: "job", targetId: record.id });
+
+  // Not started yet: take it off the queue and finish it here.
+  if (record.status !== GenerationJobStatus.ACTIVE && await removeWaitingJob(record.id)) {
+    await prisma.generationJob.update({
+      where: { id: record.id },
+      data: { status: GenerationJobStatus.CANCELLED, completedAt: new Date() },
+    });
+    const hasVersion = await prisma.projectVersion.count({ where: { projectId } });
+    await prisma.project.update({ where: { id: projectId }, data: { status: hasVersion ? ProjectStatus.READY : ProjectStatus.DRAFT } });
+  }
+  return toPublicJob(await prisma.generationJob.findUniqueOrThrow({ where: { id: record.id } }));
+}
+
+/** Removes a job that is still waiting (or waiting to retry); false if it's already running. */
+async function removeWaitingJob(jobId) {
+  try {
+    const queued = await getGenerationQueue().getJob(jobId);
+    if (!queued) return true; // Never queued, or already gone: nothing will run it.
+    const state = await queued.getState();
+    if (!["waiting", "delayed", "prioritized", "paused"].includes(state)) return false;
+    await queued.remove();
+    return true;
+  } catch {
+    return false; // The worker sees the flag instead.
+  }
 }
 
 export async function listVersions(access, projectId) {
