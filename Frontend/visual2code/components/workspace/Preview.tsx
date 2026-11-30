@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { buildStackPreviewAsync, htmlPages, type PreviewBuild } from "@/lib/preview";
+import { buildStackPreviewAsync, previewRoutes, routeLabel, type PreviewBuild } from "@/lib/preview";
 
 const VIEWPORTS = {
   desktop: { label: "Desktop", width: "100%" },
@@ -19,8 +19,9 @@ export function Preview({ files, stack = "react" }: { files: Record<string, stri
   const [viewport, setViewport] = useState<Viewport>("desktop");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  // HTML sites: which page is shown (links between pages switch it).
-  const [page, setPage] = useState("index.html");
+  // Sites with several pages: which one is shown ("/", "/about", or for
+  // HTML "/about.html"). Links between HTML pages switch it too.
+  const [route, setRoute] = useState("/");
   const frameRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -28,20 +29,20 @@ export function Preview({ files, stack = "react" }: { files: Record<string, stri
     return () => clearTimeout(timer);
   }, [files]);
 
-  const pages = useMemo(() => (stack === "html" && debounced ? htmlPages(debounced) : []), [stack, debounced]);
-  const shownPage = pages.includes(page) ? page : "index.html";
+  const routes = useMemo(() => (debounced ? previewRoutes(debounced, stack) : []), [stack, debounced]);
+  const shownRoute = routes.includes(route) ? route : "/";
   // Built asynchronously (a Vue project first loads Vue's compiler). The
   // last build stays on screen until the next one is ready.
   const [built, setBuilt] = useState<PreviewBuild | null>(null);
   useEffect(() => {
     if (!debounced) return;
     let active = true;
-    buildStackPreviewAsync(debounced, stack, shownPage).then(
+    buildStackPreviewAsync(debounced, stack, shownRoute).then(
       (result) => active && setBuilt(result),
       (error) => active && setBuilt({ html: `<pre style="color:#991b1b;padding:16px">${String(error?.message ?? error).replace(/</g, "&lt;")}</pre>`, errors: [String(error)] }),
     );
     return () => { active = false; };
-  }, [debounced, stack, shownPage]);
+  }, [debounced, stack, shownRoute]);
   const build = debounced ? built : null;
 
   // A loaded build posts "ready" (clearing the error) or "error"; no reset needed here.
@@ -53,7 +54,10 @@ export function Preview({ files, stack = "react" }: { files: Record<string, stri
       if (data?.source !== "v2c-preview") return;
       if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
       if (data.type === "ready") setRuntimeError(null);
-      if (data.type === "navigate" && typeof (data as { page?: unknown }).page === "string") setPage((data as { page: string }).page);
+      if (data.type === "navigate" && typeof (data as { page?: unknown }).page === "string") {
+        const page = (data as { page: string }).page;
+        setRoute(page === "index.html" ? "/" : `/${page}`);
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -63,14 +67,14 @@ export function Preview({ files, stack = "react" }: { files: Record<string, stri
     <section aria-label="Preview" className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-1 border-b border-zinc-200 px-2 py-1.5 dark:border-zinc-800">
         <span className="px-1 text-xs font-medium text-zinc-500">Preview</span>
-        {pages.length > 1 ? (
+        {routes.length > 1 ? (
           <select
             aria-label="Page"
-            value={shownPage}
-            onChange={(e) => setPage(e.target.value)}
+            value={shownRoute}
+            onChange={(e) => setRoute(e.target.value)}
             className="mr-auto rounded border border-zinc-300 bg-white px-1 py-0.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
           >
-            {pages.map((p) => <option key={p} value={p}>{p}</option>)}
+            {routes.map((r) => <option key={r} value={r}>{routeLabel(r)} ({r})</option>)}
           </select>
         ) : <span className="mr-auto" />}
         {(Object.keys(VIEWPORTS) as Viewport[]).map((key) => (

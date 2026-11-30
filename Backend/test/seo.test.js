@@ -68,7 +68,7 @@ test("SEO files: head tags, structured data, robots and sitemap", () => {
   assert.match(html, /<link rel="canonical" href="https:\/\/bloom.example\/" \/>/);
   assert.match(html, /<meta property="og:image" content="https:\/\/bloom.example\/og-image.jpg" \/>/);
   assert.match(html, /summary_large_image/);
-  assert.match(html, /<div id="root"><main><h1>Bloom<\/h1><\/main><\/div>/);
+  assert.match(html, /<div id="root"><!--v2c-page--><main><h1>Bloom<\/h1><\/main><!--\/v2c-page--><\/div>/);
   assert.match(files["public/robots.txt"], /Sitemap: https:\/\/bloom.example\/sitemap.xml/);
   assert.match(files["public/sitemap.xml"], /<loc>https:\/\/bloom.example\/<\/loc>/);
   assert.match(files["public/favicon.svg"], /fill="#111827"/);

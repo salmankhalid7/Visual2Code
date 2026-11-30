@@ -12,11 +12,38 @@ import { transform } from "sucrase";
  */
 
 const REACT_VERSION = "19.3.1";
+const REACT_ROUTER_VERSION = "8.5.3";
 // Icons available to generated code (same version as the scaffold's package.json).
 const LUCIDE_VERSION = "1.84.0";
 const TAILWIND_BROWSER = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5";
 
 export type PreviewBuild = { html: string; errors: string[] };
+
+/**
+ * The preview runs in a sandboxed iframe, where the browser refuses
+ * localStorage and sessionStorage. Pages (and libraries such as Vue's
+ * router) that use them would crash, so they get in-memory stand-ins.
+ * Goes first in <head>.
+ */
+export const STORAGE_SHIM = `<script>
+(() => {
+  try { window.localStorage.length; return; } catch {}
+  const memory = () => {
+    const items = new Map();
+    return {
+      getItem: (key) => (items.has(String(key)) ? items.get(String(key)) : null),
+      setItem: (key, value) => { items.set(String(key), String(value)); },
+      removeItem: (key) => { items.delete(String(key)); },
+      clear: () => items.clear(),
+      key: (index) => [...items.keys()][index] ?? null,
+      get length() { return items.size; },
+    };
+  };
+  for (const name of ["localStorage", "sessionStorage"]) {
+    try { Object.defineProperty(window, name, { value: memory(), configurable: true }); } catch {}
+  }
+})();
+</script>`;
 
 /** Makes a value safe to embed inside an inline <script>. */
 function embedJson(value: unknown): string {
@@ -34,7 +61,10 @@ function escapeStyle(css: string): string {
   return css.replace(/<\/style/gi, "<\\/style");
 }
 
-export function buildPreviewHtml(files: Record<string, string>): PreviewBuild {
+export function buildPreviewHtml(files: Record<string, string>, route = "/"): PreviewBuild {
+  // Sites with several pages run inside a MemoryRouter that starts on
+  // `route` (main.jsx's BrowserRouter would read the preview's own address).
+  const usesRouter = Object.entries(files).some(([path, content]) => path.startsWith("src/") && /from\s+["']react-router["']/.test(content));
   const modules: Record<string, string> = {};
   const errors: string[] = [];
   let css = "";
@@ -68,6 +98,7 @@ export function buildPreviewHtml(files: Record<string, string>): PreviewBuild {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+${STORAGE_SHIM}
 <script src="${TAILWIND_BROWSER}"></script>
 ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}
 <style type="text/tailwindcss">${escapeStyle(css)}</style>
@@ -94,13 +125,14 @@ if (compileErrors.length) {
   report("Could not compile:\\n\\n" + compileErrors.join("\\n\\n"));
 } else {
   try {
-    const [React, ReactDOMClient, JsxRuntime, LucideReact] = await Promise.all([
+    const [React, ReactDOMClient, JsxRuntime, LucideReact, ReactRouter] = await Promise.all([
       import("https://esm.sh/react@${REACT_VERSION}"),
       // Pin react-dom's own React import to the same copy, or hooks in the
       // generated code fail with "Invalid hook call".
       import("https://esm.sh/react-dom@${REACT_VERSION}/client?deps=react@${REACT_VERSION}"),
       import("https://esm.sh/react@${REACT_VERSION}/jsx-runtime"),
       import("https://esm.sh/lucide-react@${LUCIDE_VERSION}?deps=react@${REACT_VERSION}"),
+      ${usesRouter ? `import("https://esm.sh/react-router@${REACT_ROUTER_VERSION}?deps=react@${REACT_VERSION},react-dom@${REACT_VERSION}")` : "null"},
     ]);
     const sources = ${embedJson(modules)};
     const external = {
@@ -109,6 +141,7 @@ if (compileErrors.length) {
       "react/jsx-runtime": JsxRuntime,
       "react/jsx-dev-runtime": JsxRuntime,
       "lucide-react": LucideReact,
+      ...(ReactRouter ? { "react-router": ReactRouter } : {}),
     };
     const cache = {};
 
@@ -153,8 +186,11 @@ if (compileErrors.length) {
 
     const App = load("src/App.jsx").default;
     if (typeof App !== "function") throw new Error("src/App.jsx must default-export a component");
+    const app = ReactRouter
+      ? React.createElement(ReactRouter.MemoryRouter, { initialEntries: [${embedJson(route)}] }, React.createElement(App))
+      : React.createElement(App);
     ReactDOMClient.createRoot(document.getElementById("root")).render(
-      React.createElement(ErrorBoundary, null, React.createElement(App)),
+      React.createElement(ErrorBoundary, null, app),
     );
     parent.postMessage({ source: "v2c-preview", type: "ready" }, "*");
   } catch (error) {
@@ -227,7 +263,8 @@ export function buildHtmlPreview(files: Record<string, string>, page = "index.ht
   });
   html = html.replace(LOCAL_STYLESHEET, "");
 
-  const head = `<script src="${TAILWIND_BROWSER}"></script>
+  const head = `${STORAGE_SHIM}
+<script src="${TAILWIND_BROWSER}"></script>
 ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}
 <style type="text/tailwindcss">${escapeStyle(css)}</style>
 <style>
@@ -301,19 +338,60 @@ ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(h
   return { html, errors };
 }
 
-/** The preview document for a project of `stack` (and, for HTML, which page). */
-export function buildStackPreview(files: Record<string, string>, stack: string, page?: string): PreviewBuild {
-  return stack === "html" ? buildHtmlPreview(files, page) : buildPreviewHtml(files);
+const PLAIN_PATH = /^\/[a-z0-9\-/._~]*$/i;
+
+function tidyRoutes(paths: string[]): string[] {
+  const unique = new Set(["/"]);
+  for (const raw of paths) {
+    const path = raw.startsWith("/") ? raw : `/${raw}`;
+    const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
+    if (PLAIN_PATH.test(clean)) unique.add(clean);
+  }
+  return [...unique];
+}
+
+/**
+ * The site's pages as addresses ("/", "/about"), read from its code like
+ * Backend/src/stacks/routes.js: React's <Route path>, Vue's src/router.js,
+ * HTML's *.html files ("/about.html").
+ */
+export function previewRoutes(files: Record<string, string>, stack: string): string[] {
+  if (stack === "html") return ["/", ...htmlPages(files).filter((page) => page !== "index.html").map((page) => `/${page}`)];
+  if (stack === "vue") {
+    return tidyRoutes([...(files["src/router.js"] ?? "").matchAll(/\bpath\s*:\s*["'`]([^"'`]*)["'`]/g)].map((m) => m[1]));
+  }
+  const paths: string[] = [];
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.startsWith("src/") || !/\.(jsx|js)$/.test(path)) continue;
+    for (const [tag] of content.matchAll(/<Route\b[^>]*>/g)) {
+      const match = /\bpath\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*["'`]([^"'`]*)["'`]\s*\})/.exec(tag);
+      if (match) paths.push(match[1] ?? match[2] ?? match[3]);
+    }
+  }
+  return tidyRoutes(paths);
+}
+
+/** "/our-team" -> "Our team"; "/" -> "Home". */
+export function routeLabel(route: string): string {
+  if (route === "/") return "Home";
+  const last = (route.split("/").filter(Boolean).pop() ?? "").replace(/\.html$/, "").replace(/[-_]+/g, " ").trim();
+  return last.charAt(0).toUpperCase() + last.slice(1);
+}
+
+/** The preview document for a project of `stack`, showing the page at `route`. */
+export function buildStackPreview(files: Record<string, string>, stack: string, route = "/"): PreviewBuild {
+  if (stack === "html") return buildHtmlPreview(files, route === "/" ? "index.html" : route.replace(/^\//, ""));
+  return buildPreviewHtml(files, route);
 }
 
 /**
  * Like buildStackPreview, for every stack: Vue's compiler is large, so it
  * loads (once) only when a Vue project is previewed.
  */
-export async function buildStackPreviewAsync(files: Record<string, string>, stack: string, page?: string): Promise<PreviewBuild> {
+export async function buildStackPreviewAsync(files: Record<string, string>, stack: string, route = "/"): Promise<PreviewBuild> {
   if (stack === "vue") {
     const { buildVuePreview } = await import("./vuePreview");
-    return buildVuePreview(files);
+    return buildVuePreview(files, route);
   }
-  return buildStackPreview(files, stack, page);
+  return buildStackPreview(files, stack, route);
 }

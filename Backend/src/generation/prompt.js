@@ -12,15 +12,17 @@ export const REACT_PROMPT_PARTS = Object.freeze({
   stack: `- React 19 with function components, plain JavaScript (.jsx), Vite.
 - Tailwind CSS v4 utility classes for all styling. src/index.css already contains @import "tailwindcss".
 - Icons: lucide-react is installed. Import icons by name, e.g. import { Menu, ArrowRight, Star } from "lucide-react", and size them with Tailwind classes (className="size-5"). Use only icons that exist in lucide-react.
+- Routing: react-router is installed and the app already runs inside a <BrowserRouter>.
 - No other npm packages are installed, and you cannot add any.`,
   stylesheet: "src/index.css",
-  structure: "- Split the page into a few components in src/components/ where it helps readability, one component per file. Do not add abstractions, state, routing or features the reference does not need.",
+  structure: `- Split the page into a few components in src/components/ where it helps readability, one component per file. Do not add abstractions, state or features the reference does not need.
+- Several pages: only when the user asks for more than one page, or the reference images are labelled as different pages. Then write one component per page in src/pages/ (src/pages/Home.jsx, src/pages/About.jsx…). In src/App.jsx put the shared header and footer around <Routes> from react-router, with <Route path="/" element={<Home />} /> and one <Route> per page (paths in lowercase with hyphens, e.g. "/about", "/our-team"). Link pages with <Link to="/about"> (or NavLink in the menu), never <a href> for the site's own pages. Each page sets its title with a <title> element at the top of the page (React 19 moves it into <head>). A one-page site has no routing.`,
   appFile: "src/App.jsx",
   output: `- src/App.jsx is required and must default-export the page component.
 - Paths must be under src/. Allowed extensions: .jsx, .js, .css.
 - Do not write package.json, vite.config.js, index.html or src/main.jsx.`,
   keep: ["src/App.jsx", "src/index.css"],
-  repairHint: "Use only React and lucide-react (icons): no other packages are installed. A missing export from lucide-react means that icon doesn't exist: pick a similar one that does.",
+  repairHint: "Use only React, react-router (routing) and lucide-react (icons): no other packages are installed. A missing export from lucide-react means that icon doesn't exist: pick a similar one that does.",
 });
 
 /** The system prompt for a new page in the stack described by `parts`. */
@@ -56,8 +58,8 @@ ${parts.output}
 - Write complete files, with no placeholders like "rest of code here".
 - Outside the <file> blocks, write at most two sentences.
 - After the files, describe the page for search engines in one block of JSON:
-<seo>{"siteName": "…", "title": "…", "description": "…", "businessType": "website", "themeColor": "#111827", "language": "en"}</seo>
-  title: up to 60 characters; description: 120 to 160 characters, a plain summary of what the page offers; businessType: one of website, organization, local_business, product, blog, portfolio; themeColor: the page's main brand colour; language: the page text's language code.`;
+<seo>{"siteName": "…", "title": "…", "description": "…", "businessType": "website", "themeColor": "#111827", "language": "en", "pages": [{"path": "/about", "title": "…", "description": "…"}]}</seo>
+  title: up to 60 characters; description: 120 to 160 characters, a plain summary of what the page offers; businessType: one of website, organization, local_business, product, blog, portfolio; themeColor: the page's main brand colour; language: the page text's language code; pages: only for a site with several pages, one entry per page other than the home page, with its path and its own title and description.`;
 }
 
 /** Used when changing an existing project, e.g. "make the button blue". */

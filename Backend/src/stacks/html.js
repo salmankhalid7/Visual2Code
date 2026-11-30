@@ -1,6 +1,7 @@
 import path from "node:path";
 import { build } from "esbuild";
 import { escapeHtml, seoHeadTags, seoSiteFiles } from "../seo/seoFiles.js";
+import { STORAGE_SHIM } from "../generation/renderPreview.js";
 
 /**
  * The HTML stack: plain HTML pages, Tailwind CSS and a little vanilla
@@ -252,6 +253,7 @@ export async function buildHtmlPreviewPage(files, { page = "index.html" } = {}) 
   html = html.replace(/<link\b[^>]*href=["'](?:\.?\/)?src\/[^"']+\.css["'][^>]*>/gi, "");
 
   const head = [
+    STORAGE_SHIM,
     ...[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeHtml(href)}" />`),
     `<script src="${TAILWIND_BROWSER}"></script>`,
     `<style type="text/tailwindcss">${css.replace(/<\/style/gi, "<\\/style")}</style>`,

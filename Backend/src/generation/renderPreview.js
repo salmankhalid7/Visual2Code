@@ -44,14 +44,36 @@ function escapeAttribute(value) {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 }
 
-/** A self-contained HTML page that runs the project (src/main.jsx). */
-export async function buildPreviewPage(files) {
+const PREVIEW_ENTRY = "v2c-entry.jsx";
+
+/**
+ * Pages rendered from setContent have no storage: the browser refuses
+ * localStorage and sessionStorage. Pages that use them (a remembered theme,
+ * say) would crash, so they get in-memory stand-ins. Goes first in <head>;
+ * the workspace preview has the same (lib/preview.ts).
+ */
+export const STORAGE_SHIM = `<script>(() => { try { window.localStorage.length; return; } catch {} const memory = () => { const items = new Map(); return { getItem: (k) => (items.has(String(k)) ? items.get(String(k)) : null), setItem: (k, v) => { items.set(String(k), String(v)); }, removeItem: (k) => { items.delete(String(k)); }, clear: () => items.clear(), key: (i) => [...items.keys()][i] ?? null, get length() { return items.size; } }; }; for (const name of ["localStorage", "sessionStorage"]) { try { Object.defineProperty(window, name, { value: memory(), configurable: true }); } catch {} } })();</script>`;
+
+/**
+ * A self-contained HTML page that runs the project at `route`. Instead of
+ * src/main.jsx (whose BrowserRouter would read the preview's own address),
+ * the app runs inside a MemoryRouter that starts on `route`.
+ */
+export async function buildPreviewPage(files, { route = "/" } = {}) {
+  const entrySource = `import { createRoot } from "react-dom/client";
+import { MemoryRouter } from "react-router";
+import App from "./src/App.jsx";
+
+createRoot(document.getElementById("root")).render(
+  <MemoryRouter initialEntries={${JSON.stringify([route])}}><App /></MemoryRouter>,
+);
+`;
   const resolveLocal = (importer, specifier) => {
     const base = path.posix.normalize(path.posix.join(path.posix.dirname(importer), specifier));
     return [base, `${base}.jsx`, `${base}.js`, `${base}/index.jsx`, `${base}/index.js`].find((p) => Object.hasOwn(files, p)) ?? null;
   };
   const result = await build({
-    entryPoints: ["src/main.jsx"],
+    entryPoints: [PREVIEW_ENTRY],
     bundle: true,
     write: false,
     format: "iife",
@@ -64,7 +86,7 @@ export async function buildPreviewPage(files) {
       setup(pluginBuild) {
         pluginBuild.onResolve({ filter: /.*/ }, async (args) => {
           if (args.pluginData?.ownLookup || args.namespace === "file") return undefined;
-          if (args.kind === "entry-point") return { path: "src/main.jsx", namespace: NAMESPACE };
+          if (args.kind === "entry-point") return { path: PREVIEW_ENTRY, namespace: NAMESPACE };
           if (args.path.startsWith(".")) {
             const resolved = resolveLocal(args.importer, args.path);
             return resolved ? { path: resolved, namespace: NAMESPACE } : { errors: [{ text: `Cannot find ${args.path}` }] };
@@ -74,7 +96,7 @@ export async function buildPreviewPage(files) {
           return found.errors.length ? { errors: found.errors } : { path: found.path };
         });
         pluginBuild.onLoad({ filter: /.*/, namespace: NAMESPACE }, (args) => ({
-          contents: files[args.path],
+          contents: args.path === PREVIEW_ENTRY ? entrySource : files[args.path],
           loader: args.path.endsWith(".css") ? "empty" : "jsx",
           resolveDir: "/",
         }));
@@ -93,6 +115,7 @@ export async function buildPreviewPage(files) {
   const script = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+${STORAGE_SHIM}
 ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}
 <script src="${TAILWIND_BROWSER}"></script>
 <style type="text/tailwindcss">${css.replace(/<\/style/gi, "<\\/style")}</style>

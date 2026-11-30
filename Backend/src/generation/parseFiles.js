@@ -107,11 +107,14 @@ export function validateSourceFiles(files, { complete = false, rules = REACT_FIL
   const count = Object.keys(result).length;
   if (count > LIMITS.maxFiles) throw new GeneratedOutputError(`The project has too many files (${count})`);
   if (totalBytes > LIMITS.maxTotalBytes) throw new GeneratedOutputError("The project is too large");
+  // Fixups first: they may add what older projects lack (e.g. Vue's
+  // src/router.js), which the required-files check then accepts.
+  rules.fixup(result);
   const required = complete ? rules.required : [rules.appFile];
   for (const filePath of required) {
     if (typeof result[filePath] !== "string") throw new GeneratedOutputError(`The project must contain ${filePath}`);
   }
-  return rules.fixup(result);
+  return result;
 }
 
 /** Parses a fresh generation: the output must be a whole project. */

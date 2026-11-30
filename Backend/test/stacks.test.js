@@ -158,7 +158,7 @@ test("Vue stack: .vue/.js/.css under src/; App.vue and index.css required; main.
   assert.throws(() => validateSourceFiles({ "src/main.js": "x", "src/App.vue": VUE_APP }, { rules: VUE_FILE_RULES }), /cannot be changed/);
   assert.throws(() => validateSourceFiles({ "src/index.css": "" }, { complete: true, rules: VUE_FILE_RULES }), /src\/App.vue/);
   const { source } = splitSourceFiles(STACKS.vue.scaffold, VUE_FILE_RULES);
-  assert.deepEqual(Object.keys(source), ["src/index.css"]);
+  assert.deepEqual(Object.keys(source).sort(), ["src/index.css", "src/router.js"]);
 });
 
 test("Vue compile: templates become render functions; scoped styles are tagged", () => {
@@ -191,6 +191,6 @@ test("a whole Vue generation with the demo AI, preview and SEO page", async () =
   const preview = await STACKS.vue.previewPage(result.files);
   assert.match(preview, /<div id="app"><\/div>/);
   const seo = STACKS.vue.seoFiles(result.files, defaultSeoSettings({ name: "x" }), { prerendered: "<h1>x</h1>" });
-  assert.match(seo["index.html"], /<div id="app"><h1>x<\/h1><\/div>/);
+  assert.match(seo["index.html"], /<div id="app"><!--v2c-page--><h1>x<\/h1><!--\/v2c-page--><\/div>/);
   assert.match(seo["index.html"], /src="\/src\/main.js"/);
 });

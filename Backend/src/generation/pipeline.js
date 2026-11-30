@@ -59,7 +59,10 @@ export async function runGeneration({
   const parseModelOutput = (text) => parseOutput(text, rules);
   const validateOrThrow = (source) => validateSourceFiles(source, { complete: true, rules });
   const applyLeniently = (files, text, options) => applyLenientlyWith(files, text, { ...options, rules });
-  const start = base ?? splitSourceFiles(stack.scaffold, rules);
+  // New versions always get the stack's current fixed files (package.json,
+  // main.jsx…), so older projects pick up improvements such as routing.
+  const fresh = splitSourceFiles(stack.scaffold, rules);
+  const start = base ? { source: base.source, scaffold: fresh.scaffold } : fresh;
   const usage = { inputTokens: 0, outputTokens: 0 };
   const calls = [];
   const call = async (purpose, request) => {

@@ -19,6 +19,7 @@ export const REACT_SCAFFOLD = Object.freeze({
         "lucide-react": "^1.84.0",
         react: "^19.3.1",
         "react-dom": "^19.3.1",
+        "react-router": "^8.5.3",
       },
       devDependencies: {
         "@tailwindcss/vite": "^4.3.5",
@@ -56,12 +57,15 @@ export default defineConfig({
 
   "src/main.jsx": `import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router";
 import "./index.css";
 import App from "./App.jsx";
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>
-    <App />
+    <BrowserRouter>
+      <App />
+    </BrowserRouter>
   </StrictMode>,
 );
 `,

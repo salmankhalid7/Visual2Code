@@ -31,6 +31,9 @@ export function defaultSeoSettings(project) {
     themeColor: "#111827",
     phone: "",
     address: "",
+    // Titles and descriptions of a multi-page site's other pages:
+    // [{ path: "/about", title, description }].
+    pages: [],
     source: "default",
   };
 }
@@ -66,13 +69,33 @@ function httpsUrl(value, field) {
   return parsed.href.replace(/\/$/, "");
 }
 
+const PAGE_PATH = /^\/[a-z0-9\-/._~]*$/i;
+const MAX_PAGES = 50;
+
+/** A multi-page site's per-page titles; strict for the form. */
+function validatePages(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) fail("pages must be a list of { path, title, description }");
+  if (value.length > MAX_PAGES) fail(`At most ${MAX_PAGES} pages`);
+  return value.map((page, index) => {
+    if (!page || typeof page !== "object" || typeof page.path !== "string" || !PAGE_PATH.test(page.path) || page.path === "/") {
+      fail(`Page ${index + 1} needs a path like /about`);
+    }
+    return {
+      path: page.path.replace(/\/+$/, "") || "/",
+      title: text(page.title, `The title of ${page.path}`, LIMITS.title),
+      description: text(page.description, `The description of ${page.path}`, LIMITS.description),
+    };
+  });
+}
+
 /**
  * Validates settings from the form (or the AI). Unknown fields are refused;
  * missing ones keep their current value.
  */
 export function validateSeoSettings(body, current) {
   if (body === null || typeof body !== "object" || Array.isArray(body)) fail("Send the SEO settings as a JSON object");
-  const allowed = ["siteName", "title", "description", "url", "language", "businessType", "socialImageUrl", "themeColor", "phone", "address"];
+  const allowed = ["siteName", "title", "description", "url", "language", "businessType", "socialImageUrl", "themeColor", "phone", "address", "pages"];
   const unknown = Object.keys(body).find((key) => !allowed.includes(key));
   if (unknown) fail(`Unknown SEO setting: ${unknown}`);
   const merged = { ...current, ...body };
@@ -88,6 +111,7 @@ export function validateSeoSettings(body, current) {
     themeColor: text(merged.themeColor || "#111827", "Theme colour", 7),
     phone: text(merged.phone, "Phone", LIMITS.phone),
     address: text(merged.address, "Address", LIMITS.address),
+    pages: validatePages(merged.pages),
   };
   if (!/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(settings.language)) fail("Language must be a code like en, de or pt-BR");
   if (!Object.hasOwn(BUSINESS_TYPES, settings.businessType)) fail("Pick a site type from the list");
@@ -111,6 +135,17 @@ export function cleanAiSuggestion(suggestion, current) {
   if (picked.businessType && !Object.hasOwn(BUSINESS_TYPES, picked.businessType)) delete picked.businessType;
   if (picked.themeColor && !/^#[0-9a-fA-F]{6}$/.test(picked.themeColor)) delete picked.themeColor;
   if (picked.language && !/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(picked.language)) delete picked.language;
+  // Per-page titles: keep the well-formed entries, shortened to fit.
+  if (Array.isArray(suggestion.pages)) {
+    picked.pages = suggestion.pages
+      .filter((page) => page && typeof page.path === "string" && PAGE_PATH.test(page.path) && page.path !== "/" && typeof page.title === "string" && page.title.trim())
+      .slice(0, MAX_PAGES)
+      .map((page) => ({
+        path: page.path.replace(/\/+$/, ""),
+        title: page.title.trim().replace(/\s+/g, " ").slice(0, LIMITS.title),
+        description: typeof page.description === "string" ? page.description.trim().replace(/\s+/g, " ").slice(0, LIMITS.description) : "",
+      }));
+  }
   try {
     return validateSeoSettings(picked, current);
   } catch {

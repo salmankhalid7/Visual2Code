@@ -1,5 +1,5 @@
 import { transform } from "sucrase";
-import type { PreviewBuild } from "./preview";
+import { STORAGE_SHIM, type PreviewBuild } from "./preview";
 
 /**
  * In-browser preview of a Vue project. Each .vue file is compiled here
@@ -12,6 +12,7 @@ import type { PreviewBuild } from "./preview";
 
 const VUE_VERSION = "3.5.46";
 const LUCIDE_VUE_VERSION = "1.0.0";
+const VUE_ROUTER_VERSION = "5.6.0";
 const TAILWIND_BROWSER = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5";
 const FONT_IMPORT = /@import\s+url\(\s*["']?(https:\/\/[^"')\s]+)["']?\s*\)\s*;?/g;
 
@@ -79,7 +80,10 @@ const message = (error: unknown) => {
   return `${e?.loc?.start?.line ? `line ${e.loc.start.line}: ` : ""}${e?.message ?? String(error)}`;
 };
 
-export async function buildVuePreview(files: Record<string, string>): Promise<PreviewBuild> {
+export async function buildVuePreview(files: Record<string, string>, route = "/"): Promise<PreviewBuild> {
+  // Sites with several pages list them in src/router.js; the preview runs
+  // them with an in-memory history that starts on `route`.
+  const usesRouter = /\bpath\s*:/.test(files["src/router.js"] ?? "") || Object.values(files).some((content) => /from\s+["']vue-router["']/.test(content));
   const compiler = await loadCompiler();
   const modules: Record<string, string> = {};
   const errors: string[] = [];
@@ -111,6 +115,7 @@ export async function buildVuePreview(files: Record<string, string>): Promise<Pr
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+${STORAGE_SHIM}
 <script src="${TAILWIND_BROWSER}"></script>
 ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}
 <style type="text/tailwindcss">${css.replace(/<\/style/gi, "<\\/style")}</style>
@@ -137,12 +142,13 @@ if (compileErrors.length) {
   report("Could not compile:\\n\\n" + compileErrors.join("\\n\\n"));
 } else {
   try {
-    const [Vue, LucideVue] = await Promise.all([
+    const [Vue, LucideVue, VueRouter] = await Promise.all([
       import("https://esm.sh/vue@${VUE_VERSION}"),
       import("https://esm.sh/lucide-vue-next@${LUCIDE_VUE_VERSION}?deps=vue@${VUE_VERSION}"),
+      ${usesRouter ? `import("https://esm.sh/vue-router@${VUE_ROUTER_VERSION}?deps=vue@${VUE_VERSION}")` : "null"},
     ]);
     const sources = ${embedJson(modules)};
-    const external = { vue: Vue, "lucide-vue-next": LucideVue };
+    const external = { vue: Vue, "lucide-vue-next": LucideVue, ...(VueRouter ? { "vue-router": VueRouter } : {}) };
     const cache = {};
     const dirname = (p) => p.slice(0, p.lastIndexOf("/"));
     const join = (base, rel) => {
@@ -173,6 +179,13 @@ if (compileErrors.length) {
     const App = load("src/App.vue").default;
     const app = Vue.createApp(App);
     app.config.errorHandler = (error) => report(error?.stack || String(error));
+    const routes = sources["src/router.js"] ? load("src/router.js").routes || [] : [];
+    if (VueRouter && routes.length) {
+      const router = VueRouter.createRouter({ history: VueRouter.createMemoryHistory(), routes });
+      app.use(router);
+      router.push(${embedJson(route)});
+      await router.isReady();
+    }
     app.mount("#app");
     parent.postMessage({ source: "v2c-preview", type: "ready" }, "*");
   } catch (error) {

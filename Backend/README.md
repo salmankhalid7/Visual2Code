@@ -451,6 +451,35 @@ Vue's browser compiler only for Vue projects). The choice is saved on the projec
 (`stackChosenBy: "ai"`). In an AI comparison each run picks for itself, and
 "Use this one" gives the project that run's stack.
 
+### Multi-page websites
+
+A site gets several pages when the user asks for them, or the screenshots are
+labelled as different pages (the AI instructions in each stack say how):
+
+| Stack | Pages | Links |
+| --- | --- | --- |
+| React | `src/pages/*.jsx`, routed in `src/App.jsx` with react-router's `<Routes>`/`<Route path>`; `src/main.jsx` wraps the app in `<BrowserRouter>` | `<Link to="/about">` |
+| Vue | `src/pages/*.vue`, listed in `src/router.js` (`export const routes = […]`); `src/main.js` turns vue-router on when it lists pages; `App.vue` holds `<RouterView />` | `<RouterLink to="/about">` |
+| HTML | one `*.html` file per page | `<a href="about.html">` |
+
+The pages are read from the code (`src/stacks/routes.js`): the workspace
+preview has a page picker (previews run React/Vue in an in-memory router, so
+any page can be shown), the sitemap lists every page, and the AI suggests a
+title and description per page (`seo.pages` in the SEO settings).
+
+**Exports.** React and Vue sites pre-render every page (up to 10), and
+`npm run build` runs `scripts/write-pages.mjs` after Vite: it writes
+`dist/<page>/index.html` for each page with its own title, description,
+canonical address and content. So every page is readable by search engines
+and works as a direct link on any static host, without rewrite rules.
+(Tested: the exported sites install and build with Vite, and `/about` served
+by a plain static server shows the page.)
+
+**Fixed files are refreshed.** New versions always get the stack's current
+scaffold (package.json, main.jsx…), so older projects pick up routing.
+Previews also give pages in-memory `localStorage`/`sessionStorage`, which
+sandboxed iframes don't allow.
+
 ## SEO, accessibility and speed
 
 Every page is built to be found and to load fast, without the user needing to

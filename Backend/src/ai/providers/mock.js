@@ -28,7 +28,10 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
         onText?.(text);
         return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
       }
-      const text = stackId === "html" ? htmlProject({ dark, imageCount, request })
+      // "…with an about page", "two pages": a small two-page site.
+      const multiPage = /\bpages?\b/i.test(request);
+      const text = multiPage ? multiPageProject(stackId, { dark, request })
+        : stackId === "html" ? htmlProject({ dark, imageCount, request })
         : stackId === "vue" ? vueProject({ dark, imageCount, request })
           : `Here is the project.
 
@@ -152,4 +155,118 @@ const request = ${safe};
 </file>
 
 <seo>{"siteName": "Mock Studio", "title": "Mock Studio – sample page from Visual2Code", "description": "A sample page generated without an AI key, so you can try Visual2Code's editor, preview, versions and SEO settings before connecting an AI.", "businessType": "website", "themeColor": "#0f172a", "language": "en"}</seo>`;
+}
+
+const SEO_PAGES = `<seo>{"siteName": "Mock Studio", "title": "Mock Studio – sample site from Visual2Code", "description": "A two-page sample site generated without an AI key, so you can try Visual2Code's pages, preview, versions and SEO settings before connecting an AI.", "businessType": "website", "themeColor": "#0f172a", "language": "en", "pages": [{"path": "/about", "title": "About Mock Studio", "description": "Who makes Mock Studio's sample pages, and why they exist: to try Visual2Code without an AI key."}]}</seo>`;
+
+/** A two-page demo site (Home, About) in the given stack. */
+function multiPageProject(stackId, { dark }) {
+  const body = dark ? "bg-slate-900 text-white" : "bg-slate-50 text-slate-900";
+  if (stackId === "html") {
+    const page = (title, heading, text) => `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${title}</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body class="min-h-screen ${body}">
+    <header class="flex gap-4 p-6"><nav aria-label="Main" class="flex gap-4"><a href="index.html">Home</a><a href="about.html">About</a></nav></header>
+    <main class="mx-auto max-w-3xl px-6 py-16"><h1 class="text-4xl font-bold">${heading}</h1><p class="mt-4">${text}</p></main>
+  </body>
+</html>`;
+    return `Here is the site.
+
+<file path="index.html">
+${page("Mock Studio", "Mock generation", "The home page of a two-page sample site.")}
+</file>
+
+<file path="about.html">
+${page("About Mock Studio", "About us", "The about page of the sample site.")}
+</file>
+
+${SEO_PAGES}`;
+  }
+  if (stackId === "vue") {
+    return `Here is the site.
+
+<file path="src/router.js">
+import Home from "./pages/Home.vue";
+import About from "./pages/About.vue";
+
+export const routes = [
+  { path: "/", component: Home },
+  { path: "/about", component: About },
+];
+</file>
+
+<file path="src/App.vue">
+<template>
+  <div class="min-h-screen ${body}">
+    <header class="p-6"><nav aria-label="Main" class="flex gap-4"><RouterLink to="/">Home</RouterLink><RouterLink to="/about">About</RouterLink></nav></header>
+    <main class="mx-auto max-w-3xl px-6 py-16"><RouterView /></main>
+  </div>
+</template>
+</file>
+
+<file path="src/pages/Home.vue">
+<template><h1 class="text-4xl font-bold">Mock generation</h1><p class="mt-4">The home page of a two-page sample site.</p></template>
+</file>
+
+<file path="src/pages/About.vue">
+<template><h1 class="text-4xl font-bold">About us</h1><p class="mt-4">The about page of the sample site.</p></template>
+</file>
+
+${SEO_PAGES}`;
+  }
+  return `Here is the site.
+
+<file path="src/App.jsx">
+import { Link, Route, Routes } from "react-router";
+import Home from "./pages/Home.jsx";
+import About from "./pages/About.jsx";
+
+export default function App() {
+  return (
+    <div className="min-h-screen ${body}">
+      <header className="p-6">
+        <nav aria-label="Main" className="flex gap-4"><Link to="/">Home</Link><Link to="/about">About</Link></nav>
+      </header>
+      <main className="mx-auto max-w-3xl px-6 py-16">
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/about" element={<About />} />
+        </Routes>
+      </main>
+    </div>
+  );
+}
+</file>
+
+<file path="src/pages/Home.jsx">
+export default function Home() {
+  return (
+    <>
+      <title>Mock Studio</title>
+      <h1 className="text-4xl font-bold">Mock generation</h1>
+      <p className="mt-4">The home page of a two-page sample site.</p>
+    </>
+  );
+}
+</file>
+
+<file path="src/pages/About.jsx">
+export default function About() {
+  return (
+    <>
+      <title>About Mock Studio</title>
+      <h1 className="text-4xl font-bold">About us</h1>
+      <p className="mt-4">The about page of the sample site.</p>
+    </>
+  );
+}
+</file>
+
+${SEO_PAGES}`;
 }

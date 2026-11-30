@@ -2,7 +2,7 @@ import { REACT_FILE_RULES, REACT_SCAFFOLD } from "../generation/scaffold.js";
 import { REACT_PROMPT_PARTS } from "../generation/prompt.js";
 import { checkProject } from "../generation/checkProject.js";
 import { buildPreviewPage } from "../generation/renderPreview.js";
-import { buildSeoFiles } from "../seo/seoFiles.js";
+import { buildSeoFiles, spaPageFiles } from "../seo/seoFiles.js";
 import {
   HTML_FILE_RULES,
   HTML_PROMPT_PARTS,
@@ -11,6 +11,7 @@ import {
   checkHtmlProject,
   htmlSeoFiles,
 } from "./html.js";
+import { htmlRoutes, reactRoutes, vueRoutes } from "./routes.js";
 import { VUE_FILE_RULES, VUE_PROMPT_PARTS, VUE_SCAFFOLD, buildVuePreviewPage, checkVueProject, vueSeoFiles } from "./vue.js";
 
 /**
@@ -19,7 +20,9 @@ import { VUE_FILE_RULES, VUE_PROMPT_PARTS, VUE_SCAFFOLD, buildVuePreviewPage, ch
  *   rules         which files the AI may write (parseFiles.js)
  *   prompt        its part of the AI instructions (prompt.js)
  *   check         the build check run before a version is saved
- *   previewPage   a self-contained page for the server's headless browser
+ *   previewPage   a self-contained page for the server's headless browser,
+ *                 at a route ("/", "/about")
+ *   routes        the site's pages, read from its code (routes.js)
  *   rootSelector  where the page's content is, for the SEO score
  *   prerender     whether exports need the page pre-rendered for SEO
  *   seoFiles      the SEO files of an export
@@ -37,10 +40,14 @@ export const STACKS = Object.freeze({
     rules: REACT_FILE_RULES,
     prompt: REACT_PROMPT_PARTS,
     check: (files) => checkProject(files),
-    previewPage: (files) => buildPreviewPage(files),
+    previewPage: (files, options) => buildPreviewPage(files, options),
+    routes: (files) => reactRoutes(files),
     rootSelector: "#root",
     prerender: true,
-    seoFiles: (files, settings, options) => buildSeoFiles(settings, options),
+    seoFiles: (files, settings, options) => ({
+      ...buildSeoFiles(settings, options),
+      ...spaPageFiles(settings, options.pages ?? [], { packageJson: files["package.json"] }),
+    }),
   }),
   html: Object.freeze({
     id: "html",
@@ -52,7 +59,8 @@ export const STACKS = Object.freeze({
     rules: HTML_FILE_RULES,
     prompt: HTML_PROMPT_PARTS,
     check: (files) => checkHtmlProject(files),
-    previewPage: (files) => buildHtmlPreviewPage(files),
+    previewPage: (files, { route = "/" } = {}) => buildHtmlPreviewPage(files, { page: route === "/" ? "index.html" : route.replace(/^\//, "") }),
+    routes: (files) => htmlRoutes(files),
     rootSelector: "body",
     prerender: false,
     seoFiles: (files, settings, options) => htmlSeoFiles(files, settings, options),
@@ -67,10 +75,14 @@ export const STACKS = Object.freeze({
     rules: VUE_FILE_RULES,
     prompt: VUE_PROMPT_PARTS,
     check: (files) => checkVueProject(files),
-    previewPage: (files) => buildVuePreviewPage(files),
+    previewPage: (files, options) => buildVuePreviewPage(files, options),
+    routes: (files) => vueRoutes(files),
     rootSelector: "#app",
     prerender: true,
-    seoFiles: (files, settings, options) => vueSeoFiles(files, settings, options),
+    seoFiles: (files, settings, options) => ({
+      ...vueSeoFiles(files, settings, options),
+      ...spaPageFiles(settings, options.pages ?? [], { packageJson: files["package.json"] }),
+    }),
   }),
   angular: Object.freeze({ id: "angular", label: "Angular", framework: "ANGULAR", description: "Coming soon.", available: false }),
 });

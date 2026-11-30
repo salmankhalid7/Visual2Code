@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import * as compiler from "vue/compiler-sfc";
 import { buildSeoFiles, escapeHtml } from "../seo/seoFiles.js";
+import { STORAGE_SHIM } from "../generation/renderPreview.js";
 
 /**
  * The Vue stack: Vue 3 single-file components (<script setup>, plain
@@ -23,7 +24,13 @@ const SERVER_ROOT = path.dirname(fileURLToPath(new URL("../../package.json", imp
 const NAMESPACE = "v2c-vue";
 const MAX_ERRORS = 20;
 // Packages a generated Vue project has (see the scaffold's package.json).
-const PACKAGES = new Set(["vue", "lucide-vue-next"]);
+const PACKAGES = new Set(["vue", "lucide-vue-next", "vue-router"]);
+const DEFAULT_ROUTER = `// The site's pages, for vue-router: one { path, component } per page, e.g.
+//   import About from "./pages/About.vue";
+//   export const routes = [{ path: "/", component: Home }, { path: "/about", component: About }];
+// A one-page site has none: App.vue is the page.
+export const routes = [];
+`;
 
 export const VUE_SCAFFOLD = Object.freeze({
   "package.json": `${JSON.stringify(
@@ -36,6 +43,7 @@ export const VUE_SCAFFOLD = Object.freeze({
       dependencies: {
         "lucide-vue-next": "^1.0.0",
         vue: "^3.5.46",
+        "vue-router": "^5.6.0",
       },
       devDependencies: {
         "@tailwindcss/vite": "^4.3.5",
@@ -72,11 +80,20 @@ export default defineConfig({
 `,
 
   "src/main.js": `import { createApp } from "vue";
+import { createRouter, createWebHistory } from "vue-router";
 import "./index.css";
 import App from "./App.vue";
+import { routes } from "./router.js";
 
-createApp(App).mount("#app");
+const app = createApp(App);
+// Sites with several pages list them in src/router.js.
+if (routes.length) {
+  app.use(createRouter({ history: createWebHistory(), routes, scrollBehavior: () => ({ top: 0 }) }));
+}
+app.mount("#app");
 `,
+
+  "src/router.js": DEFAULT_ROUTER,
 
   "src/index.css": `@import "tailwindcss";
 `,
@@ -97,10 +114,12 @@ export const VUE_FILE_RULES = Object.freeze({
     if (!EXTENSIONS.has(path.posix.extname(filePath))) return "type is not allowed";
     return null;
   },
-  required: Object.freeze(["src/App.vue", "src/index.css"]),
+  required: Object.freeze(["src/App.vue", "src/index.css", "src/router.js"]),
   appFile: "src/App.vue",
   isSource: (filePath) => filePath.startsWith("src/") && !PROTECTED.has(filePath),
   fixup(files) {
+    // Projects made before routing existed get the (empty) page list.
+    if (files["src/App.vue"] && typeof files["src/router.js"] !== "string") files["src/router.js"] = DEFAULT_ROUTER;
     if (files["src/index.css"] && !/@import\s+["']tailwindcss["']/.test(files["src/index.css"])) {
       files["src/index.css"] = `@import "tailwindcss";\n\n${files["src/index.css"]}`;
     }
@@ -113,15 +132,17 @@ export const VUE_PROMPT_PARTS = Object.freeze({
   stack: `- Vue 3 single-file components (.vue) with <script setup> in plain JavaScript (no TypeScript), built with Vite.
 - Tailwind CSS v4 utility classes for all styling. src/index.css already contains @import "tailwindcss". Prefer Tailwind classes over <style> blocks.
 - Icons: lucide-vue-next is installed. Import icons by name in <script setup>, e.g. import { Menu, ArrowRight, Star } from "lucide-vue-next", and use them as components (<Menu class="size-5" />). Use only icons that exist in lucide-vue-next.
+- Routing: vue-router is installed. src/main.js turns it on when src/router.js lists pages.
 - No other npm packages are installed, and you cannot add any.`,
   stylesheet: "src/index.css",
-  structure: "- Split the page into a few components in src/components/ where it helps readability, one component per .vue file, imported in <script setup>. Use class (not className), v-for with :key, and ref()/computed() only where the page needs state. Do not add routing, stores or features the reference does not need.",
+  structure: `- Split the page into a few components in src/components/ where it helps readability, one component per .vue file, imported in <script setup>. Use class (not className), v-for with :key, and ref()/computed() only where the page needs state. Do not add stores or features the reference does not need.
+- Several pages: only when the user asks for more than one page, or the reference images are labelled as different pages. Then write one component per page in src/pages/ (src/pages/Home.vue, src/pages/About.vue…), list them in src/router.js as export const routes = [{ path: "/", component: Home }, { path: "/about", component: About }] (paths in lowercase with hyphens), and make src/App.vue the shared header and footer around <RouterView />. Link pages with <RouterLink to="/about">, never <a href> for the site's own pages. A one-page site keeps export const routes = [] in src/router.js and has the page in App.vue.`,
   appFile: "src/App.vue",
-  output: `- src/App.vue is required: the page's root component.
+  output: `- src/App.vue is required: the page's root component. src/router.js must keep exporting routes.
 - Paths must be under src/. Allowed extensions: .vue, .js, .css.
 - Do not write package.json, vite.config.js, index.html or src/main.js.`,
-  keep: ["src/App.vue", "src/index.css"],
-  repairHint: "Use only Vue and lucide-vue-next (icons): no other packages are installed. A missing export from lucide-vue-next means that icon doesn't exist: pick a similar one that does.",
+  keep: ["src/App.vue", "src/index.css", "src/router.js"],
+  repairHint: "Use only Vue, vue-router (routing) and lucide-vue-next (icons): no other packages are installed. A missing export from lucide-vue-next means that icon doesn't exist: pick a similar one that does.",
 });
 
 const shortId = (filePath) => createHash("sha256").update(filePath).digest("hex").slice(0, 8);
@@ -197,9 +218,35 @@ function resolveLocal(files, importer, specifier) {
  * lucide-vue-next is bundled, so a made-up icon is reported as a missing
  * export.
  */
-function bundle(files, compiled, { forBrowser = false } = {}) {
+const PREVIEW_ENTRY = "v2c-entry.js";
+
+/**
+ * The browser preview's entry: like src/main.js, but with an in-memory
+ * router history that starts on `route` (the preview's own address means
+ * nothing to the site).
+ */
+function previewEntry(files, route) {
+  return `import { createApp } from "vue";
+import { createRouter, createMemoryHistory } from "vue-router";
+import App from "./src/App.vue";
+${typeof files["src/router.js"] === "string" ? 'import { routes } from "./src/router.js";' : "const routes = [];"}
+
+const app = createApp(App);
+if (routes.length) {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  app.use(router);
+  router.push(${JSON.stringify(route)});
+  router.isReady().then(() => app.mount("#app"));
+} else {
+  app.mount("#app");
+}
+`;
+}
+
+function bundle(files, compiled, { forBrowser = false, route = "/" } = {}) {
+  const entry = forBrowser ? PREVIEW_ENTRY : "src/main.js";
   return build({
-    entryPoints: ["src/main.js"],
+    entryPoints: [entry],
     bundle: true,
     write: false,
     format: forBrowser ? "iife" : "esm",
@@ -216,14 +263,14 @@ function bundle(files, compiled, { forBrowser = false } = {}) {
       setup(pluginBuild) {
         pluginBuild.onResolve({ filter: /.*/ }, async (args) => {
           if (args.pluginData?.ownLookup || args.namespace === "file") return undefined;
-          if (args.kind === "entry-point") return { path: "src/main.js", namespace: NAMESPACE };
+          if (args.kind === "entry-point") return { path: entry, namespace: NAMESPACE };
           if (args.path.startsWith(".")) {
             const resolved = resolveLocal(files, args.importer, args.path);
             return resolved ? { path: resolved, namespace: NAMESPACE } : { errors: [{ text: `Cannot find "${args.path}" imported by ${args.importer}` }] };
           }
           const name = args.path.split("/")[0];
           if (!PACKAGES.has(name)) {
-            return { errors: [{ text: `The package "${args.path}" isn't installed. Only Vue and lucide-vue-next (icons) are available: write it without that package.` }] };
+            return { errors: [{ text: `The package "${args.path}" isn't installed. Only Vue, vue-router (routing) and lucide-vue-next (icons) are available: write it without that package.` }] };
           }
           if (name === "vue" && !forBrowser) return { path: args.path, external: true };
           const target = name === "vue" ? "vue/dist/vue.runtime.esm-bundler.js" : args.path;
@@ -231,6 +278,7 @@ function bundle(files, compiled, { forBrowser = false } = {}) {
           return found.errors.length ? { errors: found.errors } : { path: found.path };
         });
         pluginBuild.onLoad({ filter: /.*/, namespace: NAMESPACE }, (args) => {
+          if (args.path === PREVIEW_ENTRY) return { contents: previewEntry(files, route), loader: "js", resolveDir: "/" };
           if (args.path.endsWith(".css")) return { contents: "", loader: "empty" };
           if (args.path.endsWith(".vue")) {
             const result = compiled[args.path];
@@ -274,10 +322,10 @@ export async function checkVueProject(files) {
 }
 
 /** A self-contained page for the server's headless browser (Vue bundled). */
-export async function buildVuePreviewPage(files) {
+export async function buildVuePreviewPage(files, { route = "/" } = {}) {
   const { compiled, errors } = compileAll(files);
   if (errors.length) throw new Error(errors.map((e) => `${e.file}: ${e.message}`).join("\n"));
-  const result = await bundle(files, compiled, { forBrowser: true });
+  const result = await bundle(files, compiled, { forBrowser: true, route });
   const fontLinks = new Set();
   let css = "";
   for (const [filePath, content] of Object.entries(files)) {
@@ -289,6 +337,7 @@ export async function buildVuePreviewPage(files) {
   const script = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+${STORAGE_SHIM}
 ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeHtml(href)}" />`).join("\n")}
 <script src="${TAILWIND_BROWSER}"></script>
 <style type="text/tailwindcss">${css.replace(/<\/style/gi, "<\\/style")}</style>

@@ -458,7 +458,8 @@ export async function saveManualVersion(access, projectId, body) {
     Object.entries(source).every(([filePath, content]) => base.source[filePath] === content);
   if (unchanged) throw conflict("No changes to save");
 
-  const saved = { ...base.scaffold, ...source };
+  // The stack's current fixed files, as for AI versions (pipeline.js).
+  const saved = { ...splitSourceFiles(stackOfProject(project).scaffold, rules).scaffold, ...source };
   const version = await createProjectVersion({
     projectId,
     parentId: baseVersionId,
@@ -509,6 +510,8 @@ export async function restoreVersion(access, projectId, versionId) {
  * Files sit in one top-level folder so unzipping doesn't spill into the
  * current directory. `versionId` may be "latest".
  */
+const MAX_PRERENDERED_PAGES = 10;
+
 export async function exportVersion(access, projectId, versionId) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EXPORT);
   if (versionId !== "latest") requireId(versionId, "version");
@@ -527,7 +530,11 @@ export async function exportVersion(access, projectId, versionId) {
   // project's SEO settings (src/seo/seoFiles.js).
   const settings = seoSettingsOf(project);
   const stack = stackOfProject(project);
+  // A multi-page React or Vue site: every page is pre-rendered (up to
+  // MAX_PRERENDERED_PAGES), and a build step writes one HTML file per page.
+  const routes = stack.routes(files);
   let prerendered = { html: "", socialImage: null };
+  const pages = [];
   const browser = findBrowser(env.chromiumPath);
   if (browser) {
     try {
@@ -536,13 +543,26 @@ export async function exportVersion(access, projectId, versionId) {
       log.warn("Export without pre-rendering: the page couldn't be rendered", { projectId, error: error?.message });
     }
   }
+  if (stack.prerender) {
+    for (const route of routes.filter((r) => r !== "/").slice(0, MAX_PRERENDERED_PAGES)) {
+      let html = "";
+      if (browser) {
+        try {
+          html = (await prerenderProject(files, { executablePath: browser, stack, route })).html;
+        } catch (error) {
+          log.warn("A page couldn't be pre-rendered", { projectId, route, error: error?.message });
+        }
+      }
+      pages.push({ path: route, html });
+    }
+  }
   const socialImagePath = prerendered.socialImage && !settings.socialImageUrl ? "/og-image.jpg" : "";
-  Object.assign(files, stack.seoFiles(files, settings, { prerendered: prerendered.html, socialImagePath }));
+  Object.assign(files, stack.seoFiles(files, settings, { prerendered: prerendered.html, socialImagePath, routes, pages }));
 
   const entries = Object.entries(files).map(([filePath, content]) => ({ path: `${folder}/${filePath}`, content }));
   if (socialImagePath) entries.push({ path: `${folder}/public/og-image.jpg`, content: prerendered.socialImage });
   if (!files["README.md"]) {
-    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings, stack }) });
+    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings, stack, routes }) });
   }
   const buffer = createZip(entries, { modifiedAt: version.createdAt });
   await recordAudit(access, AuditAction.PROJECT_EXPORTED, {
@@ -563,8 +583,11 @@ function slugify(name) {
   return slug || "project";
 }
 
-function exportReadme(project, version, { prerendered = false, settings, stack } = {}) {
+function exportReadme(project, version, { prerendered = false, settings, stack, routes = ["/"] } = {}) {
   const seoNotes = [
+    routes.length > 1 && stack?.id !== "html"
+      ? `- The site has ${routes.length} pages (${routes.join(", ")}). \`npm run build\` also writes \`dist/<page>/index.html\` for each one (scripts/write-pages.mjs), with its own title, description and pre-rendered content, so every page works as a direct link on any static host.`
+      : null,
     stack?.id === "html"
       ? "- Every page has the title, description, social preview (Open Graph / Twitter) tags, structured data (JSON-LD) and favicon, from the project's SEO settings in Visual2Code."
       : "- `index.html` has the page title, description, social preview (Open Graph / Twitter) tags, structured data (JSON-LD) and favicon, from the project's SEO settings in Visual2Code.",
@@ -574,9 +597,9 @@ function exportReadme(project, version, { prerendered = false, settings, stack }
         ? "- The page's content is pre-rendered into `index.html`, so search engines see it without running JavaScript."
         : "- The page wasn't pre-rendered in this export; search engines that run JavaScript still see it.",
     settings?.url
-      ? `- \`public/robots.txt\` and \`public/sitemap.xml\` point at ${settings.url}.`
+      ? `- \`public/robots.txt\` and \`public/sitemap.xml\` (all ${routes.length} page${routes.length === 1 ? "" : "s"}) point at ${settings.url}.`
       : "- Set the website address in Visual2Code's SEO settings to get a sitemap, canonical URL and absolute social image links.",
-  ].join("\n");
+  ].filter(Boolean).join("\n");
   return `# ${project.name}
 
 Exported from Visual2Code (version ${version.number}, ${version.createdAt.toISOString().slice(0, 10)}).

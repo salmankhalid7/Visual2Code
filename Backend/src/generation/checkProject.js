@@ -15,7 +15,7 @@ import { build } from "esbuild";
 // React stays external; lucide-react is bundled from this server's copy so a
 // made-up icon name is reported as a missing export.
 const INSTALLED_PACKAGES = ["react", "react-dom"];
-const CHECKED_PACKAGES = ["lucide-react"];
+const CHECKED_PACKAGES = ["lucide-react", "react-router"];
 const SERVER_ROOT = path.dirname(fileURLToPath(new URL("../../package.json", import.meta.url)));
 const MAX_ERRORS = 20;
 const NAMESPACE = "v2c";
@@ -44,7 +44,10 @@ export async function checkProject(files) {
         if (args.pluginData?.ownLookup || args.namespace === "file") return undefined;
         if (args.kind === "entry-point") return { path: entry, namespace: NAMESPACE };
         if (isInstalled(args.path)) return { path: args.path, external: true };
-        if (CHECKED_PACKAGES.includes(args.path)) {
+        if (args.path === "react-router-dom" || args.path.startsWith("react-router-dom/")) {
+          return { errors: [{ text: 'Import routing from "react-router" (react-router-dom is not installed; react-router has the same components).' }] };
+        }
+        if (CHECKED_PACKAGES.some((name) => args.path === name || args.path.startsWith(`${name}/`))) {
           // pluginData marks this lookup so the callback above steps aside
           // (otherwise it would resolve itself forever).
           const result = await pluginBuild.resolve(args.path, { kind: args.kind, resolveDir: SERVER_ROOT, pluginData: { ownLookup: true } });
@@ -57,7 +60,7 @@ export async function checkProject(files) {
         }
         return {
           errors: [{
-            text: `The package "${args.path}" isn't installed. Only React and lucide-react (icons) are available: write it without that package.`,
+            text: `The package "${args.path}" isn't installed. Only React, react-router (routing) and lucide-react (icons) are available: write it without that package.`,
           }],
         };
       });
