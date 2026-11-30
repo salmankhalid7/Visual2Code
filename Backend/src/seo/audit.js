@@ -1,4 +1,5 @@
 import { withRenderedProject } from "../generation/renderPreview.js";
+import { DEFAULT_STACK } from "../stacks/index.js";
 
 /**
  * SEO, accessibility and performance checks for a generated page, in two
@@ -16,7 +17,7 @@ import { withRenderedProject } from "../generation/renderPreview.js";
 export const AUDIT_FACTS_VERSION = 1;
 
 /** Runs in the page. Plain DOM inspection, no network. */
-function inspectPage() {
+function inspectPage(root) {
   const viewportHeight = window.innerHeight;
   const describe = (element) => (element.outerHTML.match(/^<[^>]{0,120}/)?.[0] ?? element.tagName.toLowerCase()) + (element.outerHTML.length > 120 ? "…" : "");
   const accessibleName = (element) => (
@@ -27,7 +28,7 @@ function inspectPage() {
     || ""
   ).trim();
 
-  const images = [...document.querySelectorAll("#root img")].map((img) => {
+  const images = [...document.querySelectorAll(`${root} img`)].map((img) => {
     const rect = img.getBoundingClientRect();
     return {
       html: describe(img),
@@ -38,9 +39,9 @@ function inspectPage() {
       inlineData: (img.getAttribute("src") ?? "").startsWith("data:") && (img.getAttribute("src") ?? "").length > 2000,
     };
   });
-  const headings = [...document.querySelectorAll("#root h1, #root h2, #root h3, #root h4, #root h5, #root h6")].map((h) => Number(h.tagName[1]));
+  const headings = [...document.querySelectorAll(["h1", "h2", "h3", "h4", "h5", "h6"].map((h) => `${root} ${h}`).join(", "))].map((h) => Number(h.tagName[1]));
   const unnamed = (selector) => [...document.querySelectorAll(selector)].filter((el) => !accessibleName(el)).map(describe);
-  const inputs = [...document.querySelectorAll("#root input:not([type=hidden]):not([type=submit]):not([type=button]), #root select, #root textarea")];
+  const inputs = [...document.querySelectorAll(`${root} input:not([type=hidden]):not([type=submit]):not([type=button]), ${root} select, ${root} textarea`)];
   const unlabelledInputs = inputs.filter((input) => {
     if (input.getAttribute("aria-label") || input.getAttribute("aria-labelledby") || input.closest("label")) return false;
     return !(input.id && document.querySelector(`label[for="${CSS.escape(input.id)}"]`));
@@ -49,28 +50,28 @@ function inspectPage() {
     .flatMap((link) => [...new URL(link.href).searchParams.getAll("family")].map((family) => family.split(":")[0])));
 
   return {
-    h1Count: document.querySelectorAll("#root h1").length,
+    h1Count: document.querySelectorAll(`${root} h1`).length,
     headingLevels: headings,
     images,
-    unnamedLinks: unnamed("#root a"),
-    unnamedButtons: unnamed("#root button"),
+    unnamedLinks: unnamed(`${root} a`),
+    unnamedButtons: unnamed(`${root} button`),
     unlabelledInputs,
     landmarks: {
-      main: Boolean(document.querySelector("#root main, #root [role=main]")),
-      header: Boolean(document.querySelector("#root header")),
-      footer: Boolean(document.querySelector("#root footer")),
+      main: Boolean(document.querySelector(`${root} main, ${root} [role=main]`)),
+      header: Boolean(document.querySelector(`${root} header`)),
+      footer: Boolean(document.querySelector(`${root} footer`)),
     },
     fontFamilies: fontFamilies.size,
-    elementCount: document.querySelectorAll("#root *").length,
-    textLength: (document.getElementById("root")?.innerText ?? "").trim().length,
+    elementCount: document.querySelectorAll(`${root} *`).length,
+    textLength: (document.querySelector(root)?.innerText ?? "").trim().length,
   };
 }
 
-export async function collectPageFacts(files, { executablePath }) {
+export async function collectPageFacts(files, { executablePath, stack = DEFAULT_STACK }) {
   const { results, runtimeErrors } = await withRenderedProject(
     files,
-    { executablePath, widths: [{ label: "desktop", width: 1280, height: 800 }] },
-    (page) => page.evaluate(inspectPage),
+    { executablePath, widths: [{ label: "desktop", width: 1280, height: 800 }], html: await stack.previewPage(files) },
+    (page) => page.evaluate(inspectPage, stack.rootSelector),
   );
   return { version: AUDIT_FACTS_VERSION, collectedAt: new Date().toISOString(), ...results[0], runtimeErrors };
 }

@@ -57,30 +57,11 @@ function favicon(settings) {
  * @param options.socialImagePath  e.g. "/og-image.jpg" when one was generated
  */
 export function buildSeoFiles(settings, { prerendered = "", socialImagePath = "" } = {}) {
-  const socialImage = settings.socialImageUrl || socialImagePath;
-  const imageUrl = absolute(settings, socialImage);
-  const canonical = settings.url ? `${settings.url}/` : "";
   const head = [
     `<meta charset="UTF-8" />`,
     `<meta name="viewport" content="width=device-width, initial-scale=1.0" />`,
-    `<title>${escapeHtml(settings.title)}</title>`,
-    settings.description && `<meta name="description" content="${escapeHtml(settings.description)}" />`,
-    canonical && `<link rel="canonical" href="${escapeHtml(canonical)}" />`,
-    `<meta name="robots" content="index, follow" />`,
-    `<meta name="theme-color" content="${escapeHtml(settings.themeColor)}" />`,
-    `<link rel="icon" type="image/svg+xml" href="/favicon.svg" />`,
-    `<meta property="og:type" content="website" />`,
-    `<meta property="og:site_name" content="${escapeHtml(settings.siteName)}" />`,
-    `<meta property="og:title" content="${escapeHtml(settings.title)}" />`,
-    settings.description && `<meta property="og:description" content="${escapeHtml(settings.description)}" />`,
-    canonical && `<meta property="og:url" content="${escapeHtml(canonical)}" />`,
-    imageUrl && `<meta property="og:image" content="${escapeHtml(imageUrl)}" />`,
-    `<meta name="twitter:card" content="${imageUrl ? "summary_large_image" : "summary"}" />`,
-    `<meta name="twitter:title" content="${escapeHtml(settings.title)}" />`,
-    settings.description && `<meta name="twitter:description" content="${escapeHtml(settings.description)}" />`,
-    imageUrl && `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />`,
-    `<script type="application/ld+json">\n${safeJson(structuredData(settings, { socialImage }))}\n    </script>`,
-  ].filter(Boolean).map((line) => `    ${line}`).join("\n");
+    ...seoHeadTags(settings, { socialImagePath }),
+  ].map((line) => `    ${line}`).join("\n");
 
   const indexHtml = `<!doctype html>
 <html lang="${escapeHtml(settings.language)}">
@@ -94,20 +75,60 @@ ${head}
 </html>
 `;
 
+  return { "index.html": indexHtml, ...seoSiteFiles(settings, ["/"]) };
+}
+
+/**
+ * The search and sharing tags for one page's <head> (title, description,
+ * canonical, Open Graph, Twitter card, theme colour, favicon, JSON-LD).
+ * `pagePath` is the page's address on the site, e.g. "/" or "/about.html";
+ * `title` overrides the page title (other pages of a multi-page site).
+ */
+export function seoHeadTags(settings, { socialImagePath = "", pagePath = "/", title } = {}) {
+  const socialImage = settings.socialImageUrl || socialImagePath;
+  const imageUrl = absolute(settings, socialImage);
+  const canonical = settings.url ? `${settings.url}${pagePath}` : "";
+  const pageTitle = title ?? settings.title;
+  return [
+    `<title>${escapeHtml(pageTitle)}</title>`,
+    settings.description && `<meta name="description" content="${escapeHtml(settings.description)}" />`,
+    canonical && `<link rel="canonical" href="${escapeHtml(canonical)}" />`,
+    `<meta name="robots" content="index, follow" />`,
+    `<meta name="theme-color" content="${escapeHtml(settings.themeColor)}" />`,
+    `<link rel="icon" type="image/svg+xml" href="/favicon.svg" />`,
+    `<meta property="og:type" content="website" />`,
+    `<meta property="og:site_name" content="${escapeHtml(settings.siteName)}" />`,
+    `<meta property="og:title" content="${escapeHtml(pageTitle)}" />`,
+    settings.description && `<meta property="og:description" content="${escapeHtml(settings.description)}" />`,
+    canonical && `<meta property="og:url" content="${escapeHtml(canonical)}" />`,
+    imageUrl && `<meta property="og:image" content="${escapeHtml(imageUrl)}" />`,
+    `<meta name="twitter:card" content="${imageUrl ? "summary_large_image" : "summary"}" />`,
+    `<meta name="twitter:title" content="${escapeHtml(pageTitle)}" />`,
+    settings.description && `<meta name="twitter:description" content="${escapeHtml(settings.description)}" />`,
+    imageUrl && `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />`,
+    `<script type="application/ld+json">\n${safeJson(structuredData(settings, { socialImage }))}\n    </script>`,
+  ].filter(Boolean);
+}
+
+/** robots.txt, favicon and (with a site address) a sitemap of `pagePaths`. */
+export function seoSiteFiles(settings, pagePaths = ["/"]) {
   const files = {
-    "index.html": indexHtml,
     "public/favicon.svg": favicon(settings),
     "public/robots.txt": `User-agent: *\nAllow: /\n${settings.url ? `\nSitemap: ${settings.url}/sitemap.xml\n` : ""}`,
   };
   if (settings.url) {
+    const lastmod = new Date().toISOString().slice(0, 10);
+    const urls = pagePaths.map((pagePath) => `  <url>
+    <loc>${escapeHtml(`${settings.url}${pagePath}`)}</loc>
+    <lastmod>${lastmod}</lastmod>
+  </url>`).join("\n");
     files["public/sitemap.xml"] = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>${escapeHtml(canonical)}</loc>
-    <lastmod>${new Date().toISOString().slice(0, 10)}</lastmod>
-  </url>
+${urls}
 </urlset>
 `;
   }
   return files;
 }
+
+export { escapeHtml };

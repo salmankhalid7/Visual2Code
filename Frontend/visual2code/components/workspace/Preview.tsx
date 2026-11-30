@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { buildPreviewHtml } from "@/lib/preview";
+import { buildStackPreview, htmlPages } from "@/lib/preview";
 
 const VIEWPORTS = {
   desktop: { label: "Desktop", width: "100%" },
@@ -14,11 +14,13 @@ type Viewport = keyof typeof VIEWPORTS;
  * Live preview of the current (possibly unsaved) files. Rebuilds after a
  * short pause in typing so the iframe does not reload on every keystroke.
  */
-export function Preview({ files }: { files: Record<string, string> | null }) {
+export function Preview({ files, stack = "react" }: { files: Record<string, string> | null; stack?: string }) {
   const [debounced, setDebounced] = useState(files);
   const [viewport, setViewport] = useState<Viewport>("desktop");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // HTML sites: which page is shown (links between pages switch it).
+  const [page, setPage] = useState("index.html");
   const frameRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -26,7 +28,9 @@ export function Preview({ files }: { files: Record<string, string> | null }) {
     return () => clearTimeout(timer);
   }, [files]);
 
-  const build = useMemo(() => (debounced ? buildPreviewHtml(debounced) : null), [debounced]);
+  const pages = useMemo(() => (stack === "html" && debounced ? htmlPages(debounced) : []), [stack, debounced]);
+  const shownPage = pages.includes(page) ? page : "index.html";
+  const build = useMemo(() => (debounced ? buildStackPreview(debounced, stack, shownPage) : null), [debounced, stack, shownPage]);
 
   // A loaded build posts "ready" (clearing the error) or "error"; no reset needed here.
   useEffect(() => {
@@ -37,6 +41,7 @@ export function Preview({ files }: { files: Record<string, string> | null }) {
       if (data?.source !== "v2c-preview") return;
       if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
       if (data.type === "ready") setRuntimeError(null);
+      if (data.type === "navigate" && typeof (data as { page?: unknown }).page === "string") setPage((data as { page: string }).page);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -45,7 +50,17 @@ export function Preview({ files }: { files: Record<string, string> | null }) {
   return (
     <section aria-label="Preview" className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-1 border-b border-zinc-200 px-2 py-1.5 dark:border-zinc-800">
-        <span className="mr-auto px-1 text-xs font-medium text-zinc-500">Preview</span>
+        <span className="px-1 text-xs font-medium text-zinc-500">Preview</span>
+        {pages.length > 1 ? (
+          <select
+            aria-label="Page"
+            value={shownPage}
+            onChange={(e) => setPage(e.target.value)}
+            className="mr-auto rounded border border-zinc-300 bg-white px-1 py-0.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+          >
+            {pages.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+        ) : <span className="mr-auto" />}
         {(Object.keys(VIEWPORTS) as Viewport[]).map((key) => (
           <button
             key={key}

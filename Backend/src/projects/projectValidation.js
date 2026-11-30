@@ -1,8 +1,26 @@
 import { badRequest } from "../lib/httpError.js";
-import { ProjectFramework, ProjectSourceType } from "../generated/prisma/client.ts";
+import { ProjectSourceType } from "../generated/prisma/client.ts";
+import { DEFAULT_STACK, STACKS, stackById } from "../stacks/index.js";
 
-// Generation currently produces React + Tailwind only; other frameworks are planned.
-const SUPPORTED_FRAMEWORKS = new Set([ProjectFramework.REACT]);
+/**
+ * The stack a project is created with: "auto" (the AI picks at the first
+ * generation; for beginners) or a stack id ("react", "html"…). The old
+ * `framework` field ("REACT", "VANILLA") is still accepted.
+ * Returns { framework, stackSettings } for Project.framework and
+ * Project.settings.stack.
+ */
+export function validateStackChoice(value, { field = "stack" } = {}) {
+  if (value === "auto") {
+    return { framework: DEFAULT_STACK.framework, stackSettings: { mode: "auto", chosenBy: null } };
+  }
+  const stack = typeof value === "string"
+    ? stackById(value) ?? Object.values(STACKS).find((s) => s.framework === value)
+    : null;
+  const choices = ["auto", ...Object.values(STACKS).filter((s) => s.available).map((s) => s.id)];
+  if (!stack) throw badRequest(`${field} must be one of: ${choices.join(", ")}`);
+  if (!stack.available) throw badRequest(`${stack.label} isn't available yet. Pick one of: ${choices.join(", ")}`);
+  return { framework: stack.framework, stackSettings: { mode: "user", chosenBy: "user" } };
+}
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -11,7 +29,7 @@ function isPlainObject(value) {
 export function validateCreateProject(body) {
   if (!isPlainObject(body)) throw badRequest("Request body must be a JSON object");
 
-  const allowed = new Set(["name", "description", "framework", "sourceType"]);
+  const allowed = new Set(["name", "description", "stack", "framework", "sourceType"]);
   const unknown = Object.keys(body).find((key) => !allowed.has(key));
   if (unknown) throw badRequest(`Unsupported request field: ${unknown}`);
 
@@ -23,10 +41,7 @@ export function validateCreateProject(body) {
     throw badRequest("description must be a string of at most 2000 characters");
   }
 
-  const framework = body.framework ?? ProjectFramework.REACT;
-  if (!SUPPORTED_FRAMEWORKS.has(framework)) {
-    throw badRequest(`framework must be one of: ${[...SUPPORTED_FRAMEWORKS].join(", ")}`);
-  }
+  const { framework, stackSettings } = validateStackChoice(body.stack ?? body.framework ?? DEFAULT_STACK.id, { field: body.stack === undefined && body.framework !== undefined ? "framework" : "stack" });
 
   const sourceType = body.sourceType ?? ProjectSourceType.SCREENSHOT;
   if (!Object.values(ProjectSourceType).includes(sourceType)) {
@@ -38,6 +53,7 @@ export function validateCreateProject(body) {
     description: body.description?.trim() || null,
     framework,
     sourceType,
+    settings: { stack: stackSettings },
   };
 }
 

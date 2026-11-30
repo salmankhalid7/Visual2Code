@@ -1,4 +1,5 @@
 import { withRenderedProject } from "../generation/renderPreview.js";
+import { DEFAULT_STACK } from "../stacks/index.js";
 
 const SAMPLE_WIDTH = 48;
 const MAX_HEIGHT = 4_000;
@@ -13,12 +14,12 @@ const MAX_HEIGHT = 4_000;
  * The page renders at 1280px (390px for a reference labelled "mobile").
  * Returns { score, width } or null when it can't be measured.
  */
-export async function designMatch(files, reference, { executablePath }) {
+export async function designMatch(files, reference, { executablePath, stack = DEFAULT_STACK }) {
   if (!reference?.base64) return null;
   const width = reference.label === "mobile" ? 390 : 1280;
   const { results } = await withRenderedProject(
     files,
-    { executablePath, widths: [{ label: "match", width }] },
+    { executablePath, widths: [{ label: "match", width }], html: await stack.previewPage(files) },
     async (page) => {
       const referenceUrl = `data:${reference.mimeType};base64,${reference.base64}`;
       const aspect = await page.evaluate(async (src) => {

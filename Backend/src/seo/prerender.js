@@ -1,4 +1,5 @@
 import { withRenderedProject } from "../generation/renderPreview.js";
+import { DEFAULT_STACK } from "../stacks/index.js";
 
 const MAX_PRERENDER_BYTES = 600 * 1024;
 
@@ -10,12 +11,14 @@ const MAX_PRERENDER_BYTES = 600 * 1024;
  *   socialImage   a 1200x630 JPEG of the first screen, for link previews.
  * Returns null parts when the page can't be rendered.
  */
-export async function prerenderProject(files, { executablePath }) {
+export async function prerenderProject(files, { executablePath, stack = DEFAULT_STACK }) {
   const { results } = await withRenderedProject(
     files,
-    { executablePath, widths: [{ label: "social", width: 1200, height: 630 }] },
+    { executablePath, widths: [{ label: "social", width: 1200, height: 630 }], html: await stack.previewPage(files) },
     async (page) => {
-      const html = await page.evaluate(() => {
+      // Stacks whose pages are already HTML (stack.prerender false) only
+      // need the social image.
+      const html = !stack.prerender ? "" : await page.evaluate(() => {
         const root = document.getElementById("root")?.cloneNode(true);
         if (!root) return "";
         root.querySelectorAll("script, iframe, object, embed").forEach((node) => node.remove());

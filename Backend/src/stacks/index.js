@@ -1,0 +1,97 @@
+import { REACT_FILE_RULES, REACT_SCAFFOLD } from "../generation/scaffold.js";
+import { REACT_PROMPT_PARTS } from "../generation/prompt.js";
+import { checkProject } from "../generation/checkProject.js";
+import { buildPreviewPage } from "../generation/renderPreview.js";
+import { buildSeoFiles } from "../seo/seoFiles.js";
+import {
+  HTML_FILE_RULES,
+  HTML_PROMPT_PARTS,
+  HTML_SCAFFOLD,
+  buildHtmlPreviewPage,
+  checkHtmlProject,
+  htmlSeoFiles,
+} from "./html.js";
+
+/**
+ * The technologies a project can be generated in. Each stack supplies:
+ *   scaffold      fixed files every project of this stack has
+ *   rules         which files the AI may write (parseFiles.js)
+ *   prompt        its part of the AI instructions (prompt.js)
+ *   check         the build check run before a version is saved
+ *   previewPage   a self-contained page for the server's headless browser
+ *   rootSelector  where the page's content is, for the SEO score
+ *   prerender     whether exports need the page pre-rendered for SEO
+ *   seoFiles      the SEO files of an export
+ *
+ * `framework` is the value stored on Project.framework.
+ */
+export const STACKS = Object.freeze({
+  react: Object.freeze({
+    id: "react",
+    label: "React",
+    framework: "REACT",
+    description: "Interactive pages and web apps, built from components. The most popular choice.",
+    available: true,
+    scaffold: REACT_SCAFFOLD,
+    rules: REACT_FILE_RULES,
+    prompt: REACT_PROMPT_PARTS,
+    check: (files) => checkProject(files),
+    previewPage: (files) => buildPreviewPage(files),
+    rootSelector: "#root",
+    prerender: true,
+    seoFiles: (files, settings, options) => buildSeoFiles(settings, options),
+  }),
+  html: Object.freeze({
+    id: "html",
+    label: "HTML",
+    framework: "VANILLA",
+    description: "Plain HTML, CSS and a little JavaScript. Simplest to host and edit: best for landing pages and brochure sites.",
+    available: true,
+    scaffold: HTML_SCAFFOLD,
+    rules: HTML_FILE_RULES,
+    prompt: HTML_PROMPT_PARTS,
+    check: (files) => checkHtmlProject(files),
+    previewPage: (files) => buildHtmlPreviewPage(files),
+    rootSelector: "body",
+    prerender: false,
+    seoFiles: (files, settings, options) => htmlSeoFiles(files, settings, options),
+  }),
+  vue: Object.freeze({ id: "vue", label: "Vue", framework: "VUE", description: "Coming soon.", available: false }),
+  angular: Object.freeze({ id: "angular", label: "Angular", framework: "ANGULAR", description: "Coming soon.", available: false }),
+});
+
+export const DEFAULT_STACK = STACKS.react;
+
+/** A stack by id ("react", "html"…), or null. */
+export function stackById(id) {
+  return Object.hasOwn(STACKS, id) ? STACKS[id] : null;
+}
+
+/** The stack a project is generated in (from Project.framework). */
+export function stackOfProject(project) {
+  return Object.values(STACKS).find((stack) => stack.framework === project?.framework && stack.available) ?? DEFAULT_STACK;
+}
+
+/** The choices for the UI, plus "auto" (the AI picks; for beginners). */
+export function stackChoices() {
+  return [
+    { id: "auto", label: "Let AI choose", description: "Recommended if you're not sure: the AI picks the best fit for your design.", available: true },
+    ...Object.values(STACKS).map(({ id, label, description, available }) => ({ id, label, description, available })),
+  ];
+}
+
+/**
+ * What the UI shows about a project's stack: "auto" until the AI has picked
+ * one for a beginner, else the stack's id; and who picked it.
+ */
+export function projectStackInfo(project) {
+  const settings = project?.settings?.stack ?? {};
+  if (settings.mode === "auto" && !settings.chosenBy) return { stack: "auto", stackChosenBy: null };
+  return { stack: stackOfProject(project).id, stackChosenBy: settings.chosenBy ?? "user" };
+}
+
+/** Whether the AI still has to pick this project's stack. */
+export function stackPending(project) {
+  const settings = project?.settings?.stack ?? {};
+  return settings.mode === "auto" && !settings.chosenBy;
+}

@@ -1,0 +1,29 @@
+/**
+ * The technologies a project can be generated in, as the UI needs them.
+ * Mirrors Backend/src/stacks (file rules are re-checked by the API).
+ */
+
+export type StackId = "react" | "html" | "vue" | "angular";
+/** A project's stack, or "auto" while the AI still has to pick one. */
+export type ProjectStack = StackId | "auto";
+
+export const STACK_LABEL: Record<ProjectStack, string> = {
+  auto: "AI's choice",
+  react: "React",
+  html: "HTML",
+  vue: "Vue",
+  angular: "Angular",
+};
+
+const HTML_PAGE = /^[a-z0-9][a-z0-9-]*\.html$/i;
+
+/** Whether a file is the project's own code (editable) or fixed scaffold. */
+export function isEditableFile(path: string, stack: ProjectStack): boolean {
+  if (stack === "html") return HTML_PAGE.test(path) || path.startsWith("src/");
+  return path.startsWith("src/") && path !== "src/main.jsx";
+}
+
+/** The file to open first. */
+export function mainFile(stack: ProjectStack): string {
+  return stack === "html" ? "index.html" : "src/App.jsx";
+}

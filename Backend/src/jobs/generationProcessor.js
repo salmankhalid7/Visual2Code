@@ -12,6 +12,8 @@ import { findBrowser, renderProject } from "../generation/renderPreview.js";
 import { cleanAiSuggestion, seoSettingsOf } from "../seo/seoSettings.js";
 import { collectPageFacts, scoreAudit } from "../seo/audit.js";
 import { designMatch } from "../compare/designMatch.js";
+import { stackOfProject, stackPending } from "../stacks/index.js";
+import { chooseStack } from "../stacks/choose.js";
 import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
 import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
@@ -161,7 +163,7 @@ async function markCancelled(record) {
 }
 
 // Job progress per pipeline stage; the UI turns these into words (ChatPanel stageFor).
-const STAGE_PROGRESS = { generating: 25, continuing: 55, checking: 80, repairing: 83, comparing: 86 };
+const STAGE_PROGRESS = { choosing: 15, generating: 25, continuing: 55, checking: 80, repairing: 83, comparing: 86 };
 
 let browserPath;
 /**
@@ -174,17 +176,20 @@ function browser() {
   return browserPath;
 }
 
-function visualCheckFor(images) {
+function visualCheckFor(images, stack) {
   if (!env.aiVisualCheck || !browser()) return undefined;
   const widths = [{ label: "desktop", width: 1280 }];
   if (images.some((image) => image.label === "mobile")) widths.push({ label: "mobile", width: 390 });
-  return { rounds: env.aiVisualCheckRounds, render: (files) => renderProject(files, { executablePath: browserPath, widths }) };
+  return {
+    rounds: env.aiVisualCheckRounds,
+    render: async (files) => renderProject(files, { executablePath: browserPath, widths, html: await stack.previewPage(files) }),
+  };
 }
 
-async function pageFactsFor(files, jobId) {
+async function pageFactsFor(files, jobId, stack) {
   if (!browser()) return null;
   try {
-    return await collectPageFacts(files, { executablePath: browser() });
+    return await collectPageFacts(files, { executablePath: browser(), stack });
   } catch (error) {
     log.warn("Could not check the page for the score", { jobId, error: error?.message });
     return null;
@@ -196,12 +201,12 @@ async function pageFactsFor(files, jobId) {
  * did (design match, scores, time, cost) stay on the job until the user
  * picks one (src/compare/compareService.js).
  */
-async function completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs }) {
+async function completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs, stack }) {
   const project = await prisma.project.findUnique({ where: { id: record.projectId } });
   let match = null;
   if (browser() && images[0]) {
     try {
-      match = await designMatch(files, images[0], { executablePath: browser() });
+      match = await designMatch(files, images[0], { executablePath: browser(), stack });
     } catch (error) {
       log.warn("Could not measure the design match", { jobId: record.id, error: error?.message });
     }
@@ -227,18 +232,24 @@ async function processProjectJob(job, record, provider) {
 
   await setProgress(job, record.id, 10);
   const images = await loadImages(record);
+  const project = await prisma.project.findUnique({
+    where: { id: record.projectId },
+    select: { userId: true, organizationId: true, framework: true, settings: true },
+  });
+  // The technology to generate in (src/stacks/). A beginner's project may
+  // leave it to the AI ("auto"): it's picked below, before the first answer.
+  let stack = stackOfProject(project);
 
   // An edit starts from an existing version; a fresh generation from the template.
   let base = null;
   if (baseVersionId) {
     const allFiles = await loadVersionFiles(record.projectId, baseVersionId);
     if (!allFiles) throw permanentProviderError("The version to edit no longer exists");
-    base = splitSourceFiles(allFiles);
+    base = splitSourceFiles(allFiles, stack.rules);
   }
 
   // Every AI call is recorded with its cost as it happens (src/usage/), so
   // calls of a run that fails or is cancelled later are counted too.
-  const project = await prisma.project.findUnique({ where: { id: record.projectId }, select: { userId: true, organizationId: true } });
   const billing = {
     workspace: workspaceOfProject(project, record.userId),
     userId: record.userId,
@@ -255,9 +266,27 @@ async function processProjectJob(job, record, provider) {
     else costMicros += cost;
   };
 
+  // Beginner mode: the AI picks the stack first. A normal generation saves
+  // the choice on the project; a comparison run keeps it to itself until
+  // the user picks that run (compareService.useRun).
+  const startedAt = Date.now();
+  let stackChoice = null;
+  if (!base && stackPending(project)) {
+    await setProgress(job, record.id, STAGE_PROGRESS.choosing);
+    stackChoice = await chooseStack({ provider, images, prompt, onCall });
+    stack = stackChoice.stack;
+    if (record.type !== "comparison") {
+      const settings = project.settings ?? {};
+      await prisma.project.update({
+        where: { id: record.projectId },
+        data: { framework: stack.framework, settings: { ...settings, stack: { ...(settings.stack ?? {}), mode: "auto", chosenBy: "ai", reason: stackChoice.reason } } },
+      });
+    }
+    log.info("Stack chosen", { jobId: record.id, stack: stack.id, reason: stackChoice.reason });
+  }
+
   // Generate, continue cut-off answers, check the code builds and repair it
   // if needed (src/generation/pipeline.js). Progress: see STAGE_PROGRESS.
-  const startedAt = Date.now();
   const live = createLiveTracker();
   const controller = new AbortController();
   const monitor = startJobMonitor(record.id, live, controller);
@@ -265,12 +294,13 @@ async function processProjectJob(job, record, provider) {
   try {
     result = await runGeneration({
       provider,
+      stack,
       base,
       images,
       prompt,
       live,
       signal: controller.signal,
-      visual: visualCheckFor(images),
+      visual: visualCheckFor(images, stack),
       onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
     });
@@ -307,11 +337,13 @@ async function processProjectJob(job, record, provider) {
     // Estimated cost of all its AI calls, in micro-dollars (null: price unknown).
     costMicros: unpricedCalls > 0 && costMicros === 0 ? null : costMicros,
     keySource: billing.keySource,
+    stack: stack.id,
+    ...(stackChoice ? { stackChosenBy: "ai" } : {}),
   };
   if (record.type === "comparison") {
     // A comparison shows its scores right away, so it checks the page first.
-    const pageFacts = await pageFactsFor(files, record.id);
-    return completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs: Date.now() - startedAt });
+    const pageFacts = await pageFactsFor(files, record.id, stack);
+    return completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs: Date.now() - startedAt, stack });
   }
   await applySeoSuggestion(record.projectId, result.seo);
   const version = await createProjectVersion({
@@ -336,12 +368,12 @@ async function processProjectJob(job, record, provider) {
   // (src/seo/audit.js), checked after the version is shown so it doesn't
   // slow the generation down. If this is lost, the score endpoint checks
   // the page itself when first asked.
-  await attachPageFacts(version.id, files, record.id);
+  await attachPageFacts(version.id, files, record.id, stack);
   return completed;
 }
 
-async function attachPageFacts(versionId, files, jobId) {
-  const pageFacts = await pageFactsFor(files, jobId);
+async function attachPageFacts(versionId, files, jobId, stack) {
+  const pageFacts = await pageFactsFor(files, jobId, stack);
   if (!pageFacts) return;
   try {
     const version = await prisma.projectVersion.findUnique({ where: { id: versionId }, select: { meta: true } });

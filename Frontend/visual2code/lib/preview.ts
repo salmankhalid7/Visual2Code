@@ -167,3 +167,141 @@ if (compileErrors.length) {
 
   return { html, errors };
 }
+
+// ---------------------------------------------------------------------------
+// HTML stack: plain pages, Tailwind and a little vanilla JavaScript.
+
+const SCRIPT_TAG = /<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*<\/script>/gi;
+const LOCAL_STYLESHEET = /<link\b[^>]*href=["'](?:\.?\/)?src\/[^"']+\.css["'][^>]*>/gi;
+
+/** "src/main.js" for "/src/main.js" or "./src/main.js"; null for other sites. */
+function localPath(reference: string): string | null {
+  if (/^(?:[a-z]+:|\/\/|#)/i.test(reference)) return null;
+  const clean = reference.split(/[?#]/)[0].replace(/^\.?\//, "");
+  return clean || null;
+}
+
+/** The project's pages, home page first. */
+export function htmlPages(files: Record<string, string>): string[] {
+  return Object.keys(files)
+    .filter((path) => /^[a-z0-9][a-z0-9-]*\.html$/i.test(path))
+    .sort((a, b) => (a === "index.html" ? -1 : b === "index.html" ? 1 : a.localeCompare(b)));
+}
+
+/**
+ * One page of an HTML project as a self-contained document: the CSS goes
+ * through Tailwind's browser build, the page's scripts run from a tiny
+ * module loader, and clicks on links to the project's other pages are sent
+ * to the workspace (which opens that page) instead of leaving the preview.
+ */
+export function buildHtmlPreview(files: Record<string, string>, page = "index.html"): PreviewBuild {
+  const modules: Record<string, string> = {};
+  const errors: string[] = [];
+  let css = "";
+  const fontLinks = new Set<string>();
+
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.startsWith("src/")) continue;
+    if (path.endsWith(".css")) {
+      for (const match of content.matchAll(FONT_IMPORT)) fontLinks.add(match[1]);
+      css += `${content.replace(/@import\s+["']tailwindcss["'];?/g, "").replace(FONT_IMPORT, "")}\n`;
+    } else if (path.endsWith(".js")) {
+      try {
+        modules[path] = transform(content, { transforms: ["imports"], production: true, filePath: path }).code;
+      } catch (error) {
+        errors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  const entries: string[] = [];
+  let html = files[page] ?? `<!doctype html><html><body><p>${escapeAttribute(page)} doesn't exist.</p></body></html>`;
+  html = html.replace(SCRIPT_TAG, (tag: string, reference: string) => {
+    const path = localPath(reference);
+    if (path && path in modules) {
+      entries.push(path);
+      return "";
+    }
+    if (path && !(path in files)) errors.push(`${page} loads ${reference}, which doesn't exist`);
+    return tag;
+  });
+  html = html.replace(LOCAL_STYLESHEET, "");
+
+  const head = `<script src="${TAILWIND_BROWSER}"></script>
+${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}
+<style type="text/tailwindcss">${escapeStyle(css)}</style>
+<style>
+  #v2c-error { position: fixed; inset: auto 0 0 0; max-height: 50%; overflow: auto; margin: 0;
+    padding: 12px 16px; background: #fef2f2; color: #991b1b; border-top: 1px solid #fecaca;
+    font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; z-index: 2147483647; }
+</style>`;
+
+  const runner = `<script>
+(() => {
+  const report = (message) => {
+    let box = document.getElementById("v2c-error");
+    if (!box) { box = document.createElement("pre"); box.id = "v2c-error"; document.body.appendChild(box); }
+    box.textContent = message;
+    parent.postMessage({ source: "v2c-preview", type: "error", message: String(message) }, "*");
+  };
+  window.addEventListener("error", (e) => report(e.error?.stack || e.message));
+  window.addEventListener("unhandledrejection", (e) => report(e.reason?.stack || String(e.reason)));
+
+  // Links to the project's other pages open them in the workspace preview.
+  const pages = ${embedJson(htmlPages(files))};
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest && event.target.closest("a[href]");
+    if (!link) return;
+    const href = link.getAttribute("href") || "";
+    if (/^(?:[a-z]+:|\\/\\/)/i.test(href) || href.startsWith("#")) return;
+    const target = href.split(/[?#]/)[0].replace(/^\\.?\\//, "") || "index.html";
+    if (pages.includes(target)) {
+      event.preventDefault();
+      parent.postMessage({ source: "v2c-preview", type: "navigate", page: target }, "*");
+    }
+  });
+
+  const compileErrors = ${embedJson(errors)};
+  if (compileErrors.length) { report("Could not load:\\n\\n" + compileErrors.join("\\n\\n")); return; }
+  const sources = ${embedJson(modules)};
+  const cache = {};
+  const dirname = (p) => p.slice(0, p.lastIndexOf("/"));
+  const join = (base, rel) => {
+    const parts = rel.startsWith("/") ? [] : base.split("/");
+    for (const seg of rel.split("/")) {
+      if (seg === "..") parts.pop(); else if (seg !== "." && seg !== "") parts.push(seg);
+    }
+    return parts.join("/");
+  };
+  const load = (path) => {
+    if (cache[path]) return cache[path].exports;
+    const module = { exports: {} };
+    cache[path] = module;
+    const require = (spec) => {
+      if (!spec.startsWith(".") && !spec.startsWith("/")) throw new Error('Package "' + spec + '" is not available (imported by ' + path + ")");
+      const base = join(dirname(path), spec);
+      if (base.endsWith(".css")) return {};
+      for (const candidate of [base, base + ".js", base + "/index.js"]) if (candidate in sources) return load(candidate);
+      throw new Error('Cannot find "' + spec + '" imported by ' + path);
+    };
+    new Function("require", "module", "exports", sources[path] + "\\n//# sourceURL=" + path)(require, module, module.exports);
+    return module.exports;
+  };
+  try {
+    for (const entry of ${embedJson(entries)}) load(entry);
+    parent.postMessage({ source: "v2c-preview", type: "ready" }, "*");
+  } catch (error) {
+    report(error?.stack || String(error));
+  }
+})();
+</script>`;
+
+  html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, () => `${head}\n</head>`) : `${head}\n${html}`;
+  html = /<\/body>/i.test(html) ? html.replace(/<\/body>(?![\s\S]*<\/body>)/i, () => `${runner}\n</body>`) : `${html}\n${runner}`;
+  return { html, errors };
+}
+
+/** The preview document for a project of `stack` (and, for HTML, which page). */
+export function buildStackPreview(files: Record<string, string>, stack: string, page?: string): PreviewBuild {
+  return stack === "html" ? buildHtmlPreview(files, page) : buildPreviewHtml(files);
+}

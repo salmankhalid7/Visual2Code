@@ -1,4 +1,5 @@
 import { apiDownload, apiFetch } from "./client";
+import type { ProjectStack, StackId } from "../stacks";
 
 export type ProjectStatus = "DRAFT" | "GENERATING" | "READY" | "FAILED";
 
@@ -26,6 +27,10 @@ export type Project = {
   userId: number | null;
   /** The team it belongs to; null for a personal project. */
   organizationId: string | null;
+  /** The technology it's generated in; "auto" until the AI has picked one. */
+  stack: ProjectStack;
+  /** Who picked it: the user, or the AI (beginner mode). */
+  stackChosenBy: "user" | "ai" | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -137,7 +142,19 @@ export async function listProjects(): Promise<ProjectListItem[]> {
   return (await apiFetch<Data<ProjectListItem[]>>("/projects")).data;
 }
 
-export async function createProject(input: { name: string; description?: string }): Promise<Project> {
+export type StackChoice = { id: StackId | "auto"; label: string; description: string; available: boolean };
+
+/** The stacks a project can use ("auto" lets the AI pick). */
+export async function listStacks(): Promise<StackChoice[]> {
+  return (await apiFetch<Data<StackChoice[]>>("/stacks")).data;
+}
+
+/** Changes the stack of a project that has no version yet. */
+export async function setProjectStack(projectId: string, stack: StackId | "auto"): Promise<Project> {
+  return (await apiFetch<Data<Project>>(`/projects/${projectId}/stack`, { method: "PUT", body: JSON.stringify({ stack }) })).data;
+}
+
+export async function createProject(input: { name: string; description?: string; stack?: StackId | "auto" }): Promise<Project> {
   return (await apiFetch<Data<Project>>("/projects", { method: "POST", body: JSON.stringify(input) })).data;
 }
 
@@ -269,6 +286,8 @@ export type ComparisonRun = {
   durationMs: number | null;
   repairs: number | null;
   fileCount: number | null;
+  /** The run's technology, once finished. */
+  stack: StackId | null;
 };
 
 export type Comparison = {

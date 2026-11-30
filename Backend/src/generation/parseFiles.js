@@ -1,5 +1,5 @@
 import path from "node:path";
-import { PROTECTED_PATHS } from "./scaffold.js";
+import { REACT_FILE_RULES } from "./scaffold.js";
 
 export const LIMITS = Object.freeze({
   maxFiles: 40,
@@ -8,7 +8,10 @@ export const LIMITS = Object.freeze({
 });
 
 const FILE_BLOCK = /<file\s+path\s*=\s*"([^"]+)"\s*>([\s\S]*?)<\/file>/g;
-const ALLOWED_EXTENSIONS = new Set([".jsx", ".js", ".css"]);
+
+// Every function takes the stack's file rules (which files the AI may
+// write, which are fixed or required); React's are the default.
+// See REACT_FILE_RULES in scaffold.js and src/stacks/.
 
 export class GeneratedOutputError extends Error {
   constructor(message) {
@@ -26,9 +29,10 @@ function stripCodeFence(text) {
 
 /**
  * Returns a safe, normalised path or throws. Generated paths end up as file
- * names on disk and in ZIP exports, so anything outside src/ is refused.
+ * names on disk and in ZIP exports, so only the places the stack allows
+ * (e.g. src/ for React) are accepted.
  */
-export function normaliseGeneratedPath(rawPath) {
+export function normaliseGeneratedPath(rawPath, rules = REACT_FILE_RULES) {
   const cleaned = rawPath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
   const normalised = path.posix.normalize(cleaned);
 
@@ -36,24 +40,22 @@ export function normaliseGeneratedPath(rawPath) {
     normalised.startsWith("/") ||
     normalised.startsWith("..") ||
     normalised.split("/").includes("..") ||
-    !normalised.startsWith("src/") ||
     /[\0<>:"|?*]/.test(normalised)
   ) {
     throw new GeneratedOutputError(`Generated file path is not allowed: ${rawPath.slice(0, 120)}`);
   }
-  if (!ALLOWED_EXTENSIONS.has(path.posix.extname(normalised))) {
-    throw new GeneratedOutputError(`Generated file type is not allowed: ${normalised}`);
-  }
+  const problem = rules.pathProblem(normalised);
+  if (problem) throw new GeneratedOutputError(`Generated file ${problem}: ${normalised.slice(0, 120)}`);
   return normalised;
 }
 
 const DELETE_TAG = /<delete\s+path\s*=\s*"([^"]+)"\s*\/?>/g;
 
-/** src/main.jsx imports both, so a project can never lose them. */
-export const REQUIRED_SOURCE_FILES = Object.freeze(["src/App.jsx", "src/index.css"]);
+/** React's required files (kept for existing callers). */
+export const REQUIRED_SOURCE_FILES = REACT_FILE_RULES.required;
 
-function isProtected(rawPath) {
-  return PROTECTED_PATHS.has(path.posix.normalize(rawPath.trim().replace(/^\.\//, "")));
+function isProtected(rawPath, rules) {
+  return rules.protectedPaths.has(path.posix.normalize(rawPath.trim().replace(/^\.\//, "")));
 }
 
 /**
@@ -62,20 +64,20 @@ function isProtected(rawPath) {
  * Paths are validated; scaffold files the model was told not to touch are
  * ignored rather than failing the whole generation.
  */
-export function parseModelOutput(text) {
+export function parseModelOutput(text, rules = REACT_FILE_RULES) {
   const files = {};
   for (const [, rawPath, rawContent] of text.matchAll(FILE_BLOCK)) {
-    if (isProtected(rawPath)) continue;
-    files[normaliseGeneratedPath(rawPath)] = stripCodeFence(rawContent);
+    if (isProtected(rawPath, rules)) continue;
+    files[normaliseGeneratedPath(rawPath, rules)] = stripCodeFence(rawContent);
   }
 
   // Only tags outside <file> blocks count: generated code may contain the
   // text "<delete path=...>" without meaning it as an instruction.
   const deletes = [];
   for (const [, rawPath] of text.replace(FILE_BLOCK, "").matchAll(DELETE_TAG)) {
-    if (isProtected(rawPath)) continue;
-    const filePath = normaliseGeneratedPath(rawPath);
-    if (!REQUIRED_SOURCE_FILES.includes(filePath) && !(filePath in files) && !deletes.includes(filePath)) {
+    if (isProtected(rawPath, rules)) continue;
+    const filePath = normaliseGeneratedPath(rawPath, rules);
+    if (!rules.required.includes(filePath) && !(filePath in files) && !deletes.includes(filePath)) {
       deletes.push(filePath);
     }
   }
@@ -84,18 +86,18 @@ export function parseModelOutput(text) {
 }
 
 /**
- * Checks a project's complete set of src/ files (sizes, count, entry point)
- * and keeps the Tailwind import in src/index.css. Returns the files, fixed.
- * Scaffold files such as src/main.jsx are refused: they are never edited.
- * With `complete`, every REQUIRED_SOURCE_FILES entry must be present; a
- * fresh generation leaves that off because the scaffold supplies index.css.
+ * Checks a project's complete set of editable files (sizes, count, entry
+ * point) and applies the stack's fixups (e.g. keeps the Tailwind import).
+ * Returns the files, fixed. Scaffold files such as src/main.jsx are
+ * refused: they are never edited. With `complete`, every required file must
+ * be present; otherwise only the app file.
  */
-export function validateSourceFiles(files, { complete = false } = {}) {
+export function validateSourceFiles(files, { complete = false, rules = REACT_FILE_RULES } = {}) {
   const result = { ...files };
   let totalBytes = 0;
 
   for (const [filePath, content] of Object.entries(result)) {
-    if (PROTECTED_PATHS.has(filePath)) throw new GeneratedOutputError(`${filePath} cannot be changed`);
+    if (rules.protectedPaths.has(filePath)) throw new GeneratedOutputError(`${filePath} cannot be changed`);
     if (typeof content !== "string") throw new GeneratedOutputError(`File contents must be text: ${filePath}`);
     const bytes = Buffer.byteLength(content, "utf8");
     if (bytes > LIMITS.maxFileBytes) throw new GeneratedOutputError(`File is too large: ${filePath}`);
@@ -105,31 +107,27 @@ export function validateSourceFiles(files, { complete = false } = {}) {
   const count = Object.keys(result).length;
   if (count > LIMITS.maxFiles) throw new GeneratedOutputError(`The project has too many files (${count})`);
   if (totalBytes > LIMITS.maxTotalBytes) throw new GeneratedOutputError("The project is too large");
-  const required = complete ? REQUIRED_SOURCE_FILES : ["src/App.jsx"];
+  const required = complete ? rules.required : [rules.appFile];
   for (const filePath of required) {
     if (typeof result[filePath] !== "string") throw new GeneratedOutputError(`The project must contain ${filePath}`);
   }
-
-  if (result["src/index.css"] && !/@import\s+["']tailwindcss["']/.test(result["src/index.css"])) {
-    result["src/index.css"] = `@import "tailwindcss";\n\n${result["src/index.css"]}`;
-  }
-  return result;
+  return rules.fixup(result);
 }
 
 /** Parses a fresh generation: the output must be a whole project. */
-export function parseGeneratedFiles(text) {
-  const { files } = parseModelOutput(text);
+export function parseGeneratedFiles(text, rules = REACT_FILE_RULES) {
+  const { files } = parseModelOutput(text, rules);
   if (Object.keys(files).length === 0) throw new GeneratedOutputError("The model returned no files");
-  if (!files["src/App.jsx"]) throw new GeneratedOutputError("The model did not return src/App.jsx");
-  return validateSourceFiles(files);
+  if (!files[rules.appFile]) throw new GeneratedOutputError(`The model did not return ${rules.appFile}`);
+  return validateSourceFiles(files, { rules });
 }
 
 /**
  * Applies an edit's output to the current files: changed and new files
  * replace, deleted files are removed. Returns the new src/ file set.
  */
-export function applyModelEdit(currentFiles, text) {
-  const { files, deletes } = parseModelOutput(text);
+export function applyModelEdit(currentFiles, text, rules = REACT_FILE_RULES) {
+  const { files, deletes } = parseModelOutput(text, rules);
   // Report only real changes: rewrites of identical content and deletes of
   // files the project never had are dropped.
   const changed = Object.keys(files).filter((filePath) => currentFiles[filePath] !== files[filePath]).sort();
@@ -139,15 +137,15 @@ export function applyModelEdit(currentFiles, text) {
   }
   const next = { ...currentFiles, ...files };
   for (const filePath of deleted) delete next[filePath];
-  return { files: validateSourceFiles(next), changed, deleted };
+  return { files: validateSourceFiles(next, { rules }), changed, deleted };
 }
 
-/** Splits a version's files into editable src/ files and fixed scaffold files. */
-export function splitSourceFiles(allFiles) {
+/** Splits a version's files into editable files and fixed scaffold files. */
+export function splitSourceFiles(allFiles, rules = REACT_FILE_RULES) {
   const source = {};
   const scaffold = {};
   for (const [filePath, content] of Object.entries(allFiles)) {
-    if (filePath.startsWith("src/") && !PROTECTED_PATHS.has(filePath)) source[filePath] = content;
+    if (rules.isSource(filePath)) source[filePath] = content;
     else scaffold[filePath] = content;
   }
   return { source, scaffold };

@@ -6,6 +6,7 @@ import { createAiRouter } from './ai/aiRoutes.js';
 import generationRoutes from './jobs/generationRoutes.js';
 import { createProjectRouter } from './projects/projectRoutes.js';
 import { createUsageRouter } from './usage/usageRoutes.js';
+import { stackChoices } from './stacks/index.js';
 import { env } from './env.js';
 import { logger } from './lib/logger.js';
 import { redactSecrets } from './lib/redact.js';
@@ -95,6 +96,8 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
         ]),
     }));
     app.use('/usage', ...signedIn, jsonBody(), createUsageRouter());
+    // The technologies a project can be generated in, for the stack picker.
+    app.get('/stacks', ...signedIn, (req, res) => res.json({ data: stackChoices() }));
     app.use(['/me', '/audit-events'], ...signedIn);
     app.use(meRoutes);
 

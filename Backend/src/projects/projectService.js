@@ -9,10 +9,11 @@ import { validateAssetLabel, validateCreateProject, validateOriginalName } from 
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
 import { createZip } from "./zip.js";
 import { BUSINESS_TYPES, seoSettingsOf, validateSeoSettings } from "../seo/seoSettings.js";
-import { buildSeoFiles } from "../seo/seoFiles.js";
 import { prerenderProject } from "../seo/prerender.js";
 import { AUDIT_FACTS_VERSION, collectPageFacts, fixInstructions, scoreAudit } from "../seo/audit.js";
 import { findBrowser } from "../generation/renderPreview.js";
+import { projectStackInfo, stackOfProject } from "../stacks/index.js";
+import { validateStackChoice } from "./projectValidation.js";
 import { env } from "../env.js";
 import { logger } from "../lib/logger.js";
 
@@ -106,8 +107,27 @@ export async function createProject(access, body) {
   const project = await prisma.project.create({
     data: { ...data, userId: access.user.id, organizationId: access.organizationId ?? null },
   });
-  await recordAudit(access, AuditAction.PROJECT_CREATED, { projectId: project.id, metadata: { name: project.name } });
-  return project;
+  await recordAudit(access, AuditAction.PROJECT_CREATED, { projectId: project.id, metadata: { name: project.name, stack: body?.stack ?? null } });
+  return { ...project, ...projectStackInfo(project) };
+}
+
+/**
+ * Changes the stack ("auto", "react", "html"…) of a project that has no
+ * version yet. After the first version the code is in that stack, so it
+ * stays: start a new project to use another.
+ */
+export async function setProjectStack(access, projectId, body) {
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  rejectWhileGenerating(project, "changing the stack");
+  const { framework, stackSettings } = validateStackChoice(body?.stack);
+  if (await prisma.projectVersion.count({ where: { projectId } })) {
+    throw conflict("The stack can't be changed once the project has code. Start a new project to use another stack.");
+  }
+  const updated = await prisma.project.update({
+    where: { id: project.id },
+    data: { framework, settings: { ...(project.settings ?? {}), stack: stackSettings } },
+  });
+  return { ...updated, ...projectStackInfo(updated) };
 }
 
 export async function listProjects(access) {
@@ -119,6 +139,7 @@ export async function listProjects(access) {
   // Lets the dashboard show only the actions that would work.
   return projects.map((project) => ({
     ...project,
+    ...projectStackInfo(project),
     canDelete: can(access, Permission.PROJECT_DELETE, project),
     permissions: projectPermissions(access, project),
   }));
@@ -164,6 +185,7 @@ export async function getProject(access, projectId) {
   ]);
   return {
     ...project,
+    ...projectStackInfo(project),
     assets: assets.map(toPublicAsset),
     latestVersion: latestVersion ? toPublicVersion(latestVersion) : null,
     // Lets every team member, not only whoever started it, follow progress.
@@ -362,7 +384,7 @@ export async function getVersionAudit(access, projectId, versionId) {
     if (!browser) throw httpError(503, "Scoring isn't available on this server (no browser installed)");
     const files = await loadVersionFiles(projectId, version.id);
     try {
-      facts = await collectPageFacts(files, { executablePath: browser });
+      facts = await collectPageFacts(files, { executablePath: browser, stack: stackOfProject(project) });
     } catch (error) {
       log.warn("Could not check the page for the score", { projectId, versionId: version.id, error: error?.message });
       throw httpError(422, "This version couldn't be opened in a browser to check it");
@@ -415,17 +437,18 @@ export async function saveManualVersion(access, projectId, body) {
 
   const baseFiles = await loadVersionFiles(projectId, baseVersionId);
   if (!baseFiles) throw badRequest("baseVersionId does not belong to this project");
-  const base = splitSourceFiles(baseFiles);
+  const { rules } = stackOfProject(project);
+  const base = splitSourceFiles(baseFiles, rules);
 
   let source;
   try {
     const normalised = {};
     for (const [rawPath, content] of Object.entries(files)) {
-      const filePath = normaliseGeneratedPath(rawPath);
+      const filePath = normaliseGeneratedPath(rawPath, rules);
       if (filePath in normalised) throw new GeneratedOutputError(`Duplicate file path: ${filePath}`);
       normalised[filePath] = content;
     }
-    source = validateSourceFiles(normalised, { complete: true });
+    source = validateSourceFiles(normalised, { complete: true, rules });
   } catch (error) {
     if (error instanceof GeneratedOutputError) throw badRequest(error.message);
     throw error;
@@ -503,22 +526,23 @@ export async function exportVersion(access, projectId, versionId) {
   // available), then the head tags, robots.txt, sitemap and favicon from the
   // project's SEO settings (src/seo/seoFiles.js).
   const settings = seoSettingsOf(project);
+  const stack = stackOfProject(project);
   let prerendered = { html: "", socialImage: null };
   const browser = findBrowser(env.chromiumPath);
   if (browser) {
     try {
-      prerendered = await prerenderProject(files, { executablePath: browser });
+      prerendered = await prerenderProject(files, { executablePath: browser, stack });
     } catch (error) {
       log.warn("Export without pre-rendering: the page couldn't be rendered", { projectId, error: error?.message });
     }
   }
   const socialImagePath = prerendered.socialImage && !settings.socialImageUrl ? "/og-image.jpg" : "";
-  Object.assign(files, buildSeoFiles(settings, { prerendered: prerendered.html, socialImagePath }));
+  Object.assign(files, stack.seoFiles(files, settings, { prerendered: prerendered.html, socialImagePath }));
 
   const entries = Object.entries(files).map(([filePath, content]) => ({ path: `${folder}/${filePath}`, content }));
   if (socialImagePath) entries.push({ path: `${folder}/public/og-image.jpg`, content: prerendered.socialImage });
   if (!files["README.md"]) {
-    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings }) });
+    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings, stack }) });
   }
   const buffer = createZip(entries, { modifiedAt: version.createdAt });
   await recordAudit(access, AuditAction.PROJECT_EXPORTED, {
@@ -539,12 +563,16 @@ function slugify(name) {
   return slug || "project";
 }
 
-function exportReadme(project, version, { prerendered = false, settings } = {}) {
+function exportReadme(project, version, { prerendered = false, settings, stack } = {}) {
   const seoNotes = [
-    "- `index.html` has the page title, description, social preview (Open Graph / Twitter) tags, structured data (JSON-LD) and favicon, from the project's SEO settings in Visual2Code.",
-    prerendered
-      ? "- The page's content is pre-rendered into `index.html`, so search engines see it without running JavaScript."
-      : "- The page wasn't pre-rendered in this export; search engines that run JavaScript still see it.",
+    stack?.id === "html"
+      ? "- Every page has the title, description, social preview (Open Graph / Twitter) tags, structured data (JSON-LD) and favicon, from the project's SEO settings in Visual2Code."
+      : "- `index.html` has the page title, description, social preview (Open Graph / Twitter) tags, structured data (JSON-LD) and favicon, from the project's SEO settings in Visual2Code.",
+    stack?.id === "html"
+      ? "- The content is plain HTML, so search engines read it directly."
+      : prerendered
+        ? "- The page's content is pre-rendered into `index.html`, so search engines see it without running JavaScript."
+        : "- The page wasn't pre-rendered in this export; search engines that run JavaScript still see it.",
     settings?.url
       ? `- \`public/robots.txt\` and \`public/sitemap.xml\` point at ${settings.url}.`
       : "- Set the website address in Visual2Code's SEO settings to get a sitemap, canonical URL and absolute social image links.",
@@ -552,7 +580,7 @@ function exportReadme(project, version, { prerendered = false, settings } = {}) 
   return `# ${project.name}
 
 Exported from Visual2Code (version ${version.number}, ${version.createdAt.toISOString().slice(0, 10)}).
-A React + Vite + Tailwind CSS project.
+${stack?.id === "html" ? "A plain HTML + Tailwind CSS site, built with Vite." : "A React + Vite + Tailwind CSS project."}
 
 ## Run it
 

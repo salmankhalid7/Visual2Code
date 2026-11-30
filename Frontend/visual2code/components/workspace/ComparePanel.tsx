@@ -15,7 +15,8 @@ import {
   type Comparison,
   type ComparisonRun,
 } from "@/lib/api";
-import { buildPreviewHtml } from "@/lib/preview";
+import { buildStackPreview } from "@/lib/preview";
+import { STACK_LABEL } from "@/lib/stacks";
 
 const POLL_MS = 1500;
 const MAX_MODELS = 4;
@@ -361,7 +362,7 @@ function RunCard({ projectId, comparisonId, run, chosen, highlights, canEdit, us
     getComparisonRunFiles(projectId, comparisonId, run.jobId).then((f) => active && setFiles(f), () => {});
     return () => { active = false; };
   }, [projectId, comparisonId, run.jobId, status]);
-  const html = useMemo(() => (files ? buildPreviewHtml(files).html : null), [files]);
+  const html = useMemo(() => (files ? buildStackPreview(files, run.stack ?? "react").html : null), [files, run.stack]);
 
   async function use() {
     setUsing(true);
@@ -382,7 +383,9 @@ function RunCard({ projectId, comparisonId, run, chosen, highlights, canEdit, us
     <li className={`flex flex-col overflow-hidden rounded-lg border ${chosen ? "border-emerald-600" : "border-zinc-200 dark:border-zinc-800"}`}>
       <div className="flex items-baseline gap-2 px-3 py-2">
         <h3 className="font-medium">{run.modelLabel ?? run.model ?? run.providerLabel}</h3>
-        <span className="text-xs text-zinc-500">{run.providerLabel}{run.keySource === "workspace" ? " · your key" : ""}</span>
+        <span className="text-xs text-zinc-500">
+          {run.providerLabel}{run.keySource === "workspace" ? " · your key" : ""}{run.stack ? ` · ${STACK_LABEL[run.stack]}` : ""}
+        </span>
         {chosen && <span className="ml-auto text-xs font-medium text-emerald-700 dark:text-emerald-400">✓ In use</span>}
       </div>
 

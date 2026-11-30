@@ -4,7 +4,8 @@ import { useAuth, useOrganization } from "@clerk/nextjs";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { createProject, deleteProject, getMe, listProjects, type Permission, type ProjectListItem } from "@/lib/api";
+import { createProject, deleteProject, getMe, listProjects, listStacks, type Permission, type ProjectListItem, type StackChoice } from "@/lib/api";
+import { STACK_LABEL, type ProjectStack } from "@/lib/stacks";
 import { AppHeader } from "./AppHeader";
 import { StatusBadge } from "./StatusBadge";
 
@@ -26,6 +27,9 @@ function ProjectList() {
   const [projects, setProjects] = useState<ProjectListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
+  // "auto" lets the AI pick the technology: the easiest start for beginners.
+  const [stack, setStack] = useState<string>("auto");
+  const [stacks, setStacks] = useState<StackChoice[] | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
   // What the caller may do in this workspace (null until loaded).
@@ -40,6 +44,7 @@ function ProjectList() {
       (list) => active && setProjects(list),
       (err) => active && setError(err instanceof Error ? err.message : "Could not load projects"),
     );
+    listStacks().then((list) => active && setStacks(list), () => {});
     getMe().then(
       (me) => active && setPermissions(me.workspace.permissions),
       () => active && setPermissions([]),
@@ -53,7 +58,7 @@ function ProjectList() {
     event.preventDefault();
     setCreating(true);
     try {
-      const project = await createProject({ name: name.trim() });
+      const project = await createProject({ name: name.trim(), stack: stack as ProjectStack });
       router.push(`/projects/${project.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the project");
@@ -114,6 +119,20 @@ function ProjectList() {
             onChange={(e) => setName(e.target.value)}
             className="flex-1 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-zinc-300"
           />
+          <label htmlFor="project-stack-new" className="sr-only">Technology</label>
+          <select
+            id="project-stack-new"
+            value={stack}
+            onChange={(e) => setStack(e.target.value)}
+            title={stacks?.find((s) => s.id === stack)?.description}
+            className="rounded-md border border-zinc-300 bg-white px-2 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+          >
+            {(stacks ?? [{ id: "auto", label: "Let AI choose", description: "", available: true }]).map((choice) => (
+              <option key={choice.id} value={choice.id} disabled={!choice.available}>
+                {choice.label}{choice.id === "auto" ? " (beginner)" : ""}{choice.available ? "" : " (soon)"}
+              </option>
+            ))}
+          </select>
           <button
             type="submit"
             disabled={creating}
@@ -124,6 +143,9 @@ function ProjectList() {
         </form>
       )}
 
+      {canCreate && stacks && (
+        <p className="mt-2 text-xs text-zinc-500">{stacks.find((s) => s.id === stack)?.description}</p>
+      )}
       {error && <p className="mt-4 text-sm text-red-600" role="alert">{error}</p>}
 
       <ul className="mt-8 divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
@@ -138,7 +160,9 @@ function ProjectList() {
             <Link href={`/projects/${project.id}`} className="flex min-w-0 flex-1 items-center justify-between gap-4 p-4">
               <div className="min-w-0">
                 <p className="truncate font-medium">{project.name}</p>
-                <p className="text-xs text-zinc-500">Updated {new Date(project.updatedAt).toLocaleString()}</p>
+                <p className="text-xs text-zinc-500">
+                  {STACK_LABEL[project.stack as ProjectStack] ?? project.stack} · Updated {new Date(project.updatedAt).toLocaleString()}
+                </p>
               </div>
               <StatusBadge status={project.status} />
             </Link>

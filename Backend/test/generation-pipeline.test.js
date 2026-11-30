@@ -68,14 +68,19 @@ test("generation requests accept images without a prompt", () => {
   assert.throws(() => validateGenerationRequest({ assetIds: ["nope"] }), /assetIds/);
 });
 
-test("project validation defaults to React screenshots and refuses other frameworks for now", () => {
+test("project validation: React by default, a chosen stack, or AI's choice", () => {
   assert.deepEqual(validateCreateProject({ name: " Landing " }), {
     name: "Landing",
     description: null,
     framework: "REACT",
     sourceType: "SCREENSHOT",
+    settings: { stack: { mode: "user", chosenBy: "user" } },
   });
-  assert.throws(() => validateCreateProject({ name: "x", framework: "VUE" }), /framework/);
+  assert.equal(validateCreateProject({ name: "x", stack: "html" }).framework, "VANILLA");
+  assert.equal(validateCreateProject({ name: "x", framework: "VANILLA" }).framework, "VANILLA", "the old field still works");
+  assert.deepEqual(validateCreateProject({ name: "x", stack: "auto" }).settings, { stack: { mode: "auto", chosenBy: null } });
+  assert.throws(() => validateCreateProject({ name: "x", stack: "vue" }), /isn't available yet/);
+  assert.throws(() => validateCreateProject({ name: "x", stack: "cobol" }), /stack must be one of: auto, react, html/);
   assert.throws(() => validateCreateProject({ name: "" }), /name/);
 });
 

@@ -27,6 +27,8 @@ import { StatusBadge } from "../StatusBadge";
 import { ChatPanel, type Attachment } from "./ChatPanel";
 import { FileTree } from "./FileTree";
 import { Preview } from "./Preview";
+import { StackPicker } from "./StackPicker";
+import { isEditableFile, type ProjectStack } from "@/lib/stacks";
 import { SeoPanel } from "./SeoPanel";
 import { ComparePanel } from "./ComparePanel";
 import { savedAiChoice } from "./AiPicker";
@@ -39,8 +41,10 @@ const CodeEditor = dynamic(() => import("./CodeEditor").then((m) => m.CodeEditor
 
 const POLL_MS = 1000;
 
-/** Scaffold files hold the project together; only src/ app code is edited. */
-const isReadOnly = (path: string) => !path.startsWith("src/") || path === "src/main.jsx";
+/** The file to open first: the page component (React) or the home page (HTML). */
+function firstFile(paths: string[]): string {
+  return paths.includes("src/App.jsx") ? "src/App.jsx" : paths.includes("index.html") ? "index.html" : paths[0] ?? "";
+}
 
 function toMap(version: VersionWithFiles | null): Record<string, string> {
   return Object.fromEntries((version?.files ?? []).map((file) => [file.path, file.content]));
@@ -87,6 +91,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [seoOpen, setSeoOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
 
+  // Scaffold files hold the project together; only the app's own code is edited.
+  const stack: ProjectStack = project?.stack ?? "react";
+  const isReadOnly = useCallback((path: string) => !isEditableFile(path, stack), [stack]);
   const original = useMemo(() => toMap(current), [current]);
   const files = useMemo(() => (current ? { ...original, ...drafts } : null), [current, original, drafts]);
   const modified = useMemo(
@@ -101,7 +108,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     const version = await getVersion(projectId, versionId);
     setCurrent(version);
     setDrafts({});
-    setActivePath((path) => (path && version.files.some((f) => f.path === path) ? path : "src/App.jsx"));
+    setActivePath((path) => (path && version.files.some((f) => f.path === path) ? path : firstFile(version.files.map((f) => f.path))));
   }, [projectId]);
 
   const refresh = useCallback(async (openLatest: boolean) => {
@@ -295,6 +302,13 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         <Link href="/" className="text-sm text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">← Projects</Link>
         <h1 className="truncate font-semibold">{project?.name ?? "Loading…"}</h1>
         {project && <StatusBadge status={job ? "GENERATING" : project.status} />}
+        {project && (
+          <StackPicker
+            project={project}
+            editable={canEdit && versions.length === 0 && !job}
+            onChanged={(updated) => setProject((p) => (p ? { ...p, ...updated } : p))}
+          />
+        )}
         {project && !canEdit && (
           <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">view only</span>
         )}
@@ -434,7 +448,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         </div>
 
         <div className="h-[70vh] lg:h-auto lg:min-h-0">
-          <Preview files={files} />
+          <Preview files={files} stack={stack} />
         </div>
       </main>
 

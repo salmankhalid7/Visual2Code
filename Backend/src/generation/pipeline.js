@@ -1,16 +1,16 @@
 import { GenerationCancelledError, permanentProviderError } from "../ai/errors.js";
-import { GeneratedOutputError, applyModelEdit, parseModelOutput, splitSourceFiles, validateSourceFiles } from "./parseFiles.js";
-import { checkProject, formatProblems } from "./checkProject.js";
+import { GeneratedOutputError, applyModelEdit as applyEdit, parseModelOutput as parseOutput, splitSourceFiles, validateSourceFiles } from "./parseFiles.js";
+import { formatProblems } from "./checkProject.js";
 import {
-  REACT_EDIT_SYSTEM_PROMPT,
-  REACT_SYSTEM_PROMPT,
   buildEditContent,
   buildGenerationContent,
   buildVisualCheckContent,
   continuationInstructions,
+  editSystemPromptFor,
   repairInstructions,
+  systemPromptFor,
 } from "./prompt.js";
-import { REACT_SCAFFOLD } from "./scaffold.js";
+import { DEFAULT_STACK } from "../stacks/index.js";
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -30,6 +30,8 @@ import { REACT_SCAFFOLD } from "./scaffold.js";
  */
 export async function runGeneration({
   provider,
+  // The technology to generate in (src/stacks/); React by default.
+  stack = DEFAULT_STACK,
   base,
   images,
   prompt,
@@ -49,14 +51,22 @@ export async function runGeneration({
     live?.setStage(stage);
     return reportStage(stage);
   };
-  const start = base ?? splitSourceFiles(REACT_SCAFFOLD);
+  const { rules } = stack;
+  const SYSTEM = systemPromptFor(stack.prompt);
+  const EDIT_SYSTEM = editSystemPromptFor(stack.prompt);
+  const checkProject = (files) => stack.check(files);
+  const applyModelEdit = (files, text) => applyEdit(files, text, rules);
+  const parseModelOutput = (text) => parseOutput(text, rules);
+  const validateOrThrow = (source) => validateSourceFiles(source, { complete: true, rules });
+  const applyLeniently = (files, text, options) => applyLenientlyWith(files, text, { ...options, rules });
+  const start = base ?? splitSourceFiles(stack.scaffold, rules);
   const usage = { inputTokens: 0, outputTokens: 0 };
   const calls = [];
   const call = async (purpose, request) => {
     if (signal?.aborted) throw new GenerationCancelledError();
     const startedAt = Date.now();
     live?.beginCall();
-    const output = await provider.generate({ ...request, signal, onText: live ? (delta) => live.addText(delta) : undefined });
+    const output = await provider.generate({ ...request, stackId: stack.id, signal, onText: live ? (delta) => live.addText(delta) : undefined });
     const callUsage = { inputTokens: output.usage?.inputTokens ?? 0, outputTokens: output.usage?.outputTokens ?? 0 };
     usage.inputTokens += callUsage.inputTokens;
     usage.outputTokens += callUsage.outputTokens;
@@ -69,8 +79,8 @@ export async function runGeneration({
   // 1. The first answer.
   await onStage("generating");
   let output = await call("generate", base
-    ? { system: REACT_EDIT_SYSTEM_PROMPT, content: buildEditContent({ files: base.source, images, instructions: prompt }) }
-    : { system: REACT_SYSTEM_PROMPT, content: buildGenerationContent({ images, instructions: prompt }) });
+    ? { system: EDIT_SYSTEM, content: buildEditContent({ files: base.source, images, instructions: prompt }) }
+    : { system: SYSTEM, content: buildGenerationContent({ images, instructions: prompt }) });
   let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated });
   // The AI's SEO suggestions for a new page (prompt.js asks for a <seo> block).
   const seo = base ? null : readSeoBlock(output.text);
@@ -87,7 +97,7 @@ export async function runGeneration({
     await onStage("continuing");
     const received = Object.keys(source).filter((filePath) => source[filePath] !== start.source[filePath]).sort();
     output = await call("continue", {
-      system: REACT_EDIT_SYSTEM_PROMPT,
+      system: EDIT_SYSTEM,
       content: buildEditContent({
         files: source,
         images,
@@ -110,10 +120,10 @@ export async function runGeneration({
     await onStage("repairing");
     fixedProblems.push(...check.errors.map((e) => e.message));
     const repair = await call("repair", {
-      system: REACT_EDIT_SYSTEM_PROMPT,
+      system: EDIT_SYSTEM,
       content: buildEditContent({
         files: source,
-        instructions: repairInstructions(formatProblems(check.errors)),
+        instructions: repairInstructions(formatProblems(check.errors), stack.prompt),
         heading: "Instructions:",
       }),
     });
@@ -150,7 +160,7 @@ export async function runGeneration({
         break;
       }
       const answer = await call("visual_check", {
-        system: REACT_EDIT_SYSTEM_PROMPT,
+        system: EDIT_SYSTEM,
         content: buildVisualCheckContent({ files: source, references: images, renders: rendered.shots, runtimeErrors: rendered.runtimeErrors }),
       });
       let candidate;
@@ -183,20 +193,16 @@ export async function runGeneration({
  * unfinished block is simply not matched). `requireChanges`: a finished
  * answer with no files at all is an error; a cut-off one may have none yet.
  */
-function applyLeniently(files, text, { requireChanges }) {
+function applyLenientlyWith(files, text, { requireChanges, rules }) {
   try {
-    return applyModelEdit(files, text).files;
+    return applyEdit(files, text, rules).files;
   } catch (error) {
     if (!(error instanceof GeneratedOutputError)) throw error;
     // Only "no changes" is tolerated; bad paths or oversized files still fail.
-    const { files: written, deletes } = parseModelOutput(text);
+    const { files: written, deletes } = parseOutput(text, rules);
     if (Object.keys(written).length === 0 && deletes.length === 0 && !requireChanges) return files;
     throw error;
   }
-}
-
-function validateOrThrow(source) {
-  return validateSourceFiles(source, { complete: true });
 }
 
 function describeChanges(before, after) {

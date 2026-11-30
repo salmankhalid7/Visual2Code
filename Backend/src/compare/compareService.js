@@ -12,6 +12,7 @@ import { createProjectVersion } from "../projects/versionStore.js";
 import { findAccessibleProject, rejectWhileGenerating } from "../projects/projectService.js";
 import { validateGenerationRequest } from "../jobs/generationValidation.js";
 import { assertWithinBudget } from "../usage/usageService.js";
+import { stackById, stackOfProject, stackPending } from "../stacks/index.js";
 
 /**
  * AI comparisons: the same screenshots and instructions sent to 2-4 AIs at
@@ -45,6 +46,8 @@ function publicRun(job) {
     durationMs: result.durationMs ?? null,
     repairs: result.pipeline?.repairs ?? null,
     fileCount: result.fileCount ?? null,
+    // The run's technology (a beginner's project may differ per run).
+    stack: result.stack ?? null,
   };
 }
 
@@ -173,7 +176,20 @@ export async function getRunFiles(access, projectId, comparisonId, jobId) {
 export async function useRun(access, projectId, comparisonId, jobId) {
   const run = await findRun(access, projectId, comparisonId, jobId, Permission.PROJECT_EDIT);
   if (run.status !== GenerationJobStatus.COMPLETED || !run.result?.files) throw conflict("This run hasn't finished");
-  rejectWhileGenerating(await prisma.project.findUnique({ where: { id: projectId } }), "using a comparison result");
+  const project = await prisma.project.findUnique({ where: { id: projectId } });
+  rejectWhileGenerating(project, "using a comparison result");
+  // A beginner's project gets the stack the AI picked for this run; a
+  // project whose stack is set must match it (it can't change once chosen).
+  const runStack = stackById(run.result.stack) ?? stackOfProject(project);
+  if (stackPending(project)) {
+    const settings = project.settings ?? {};
+    await prisma.project.update({
+      where: { id: projectId },
+      data: { framework: runStack.framework, settings: { ...settings, stack: { ...(settings.stack ?? {}), mode: "auto", chosenBy: "ai", reason: "comparison" } } },
+    });
+  } else if (runStack.id !== stackOfProject(project).id) {
+    throw conflict(`This result is ${runStack.label} code, but the project is ${stackOfProject(project).label}.`);
+  }
   const { files, match, ...rest } = run.result;
   // Not version meta: the comparison flag and the run's own figures.
   const meta = Object.fromEntries(Object.entries(rest).filter(([key]) => !["comparison", "scores", "durationMs", "fileCount"].includes(key)));

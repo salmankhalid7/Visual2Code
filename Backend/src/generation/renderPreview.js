@@ -174,8 +174,10 @@ export async function renderProject(files, {
   executablePath,
   widths = [{ label: "desktop", width: 1280 }],
   timeoutMs = 25_000,
+  // The page to render, for stacks other than React (stack.previewPage).
+  html,
 } = {}) {
-  const { results, runtimeErrors } = await withRenderedProject(files, { executablePath, widths, timeoutMs }, async (page, { label, width }) => {
+  const { results, runtimeErrors } = await withRenderedProject(files, { executablePath, widths, timeoutMs, html }, async (page, { label, width }) => {
     const height = Math.min(await page.evaluate(() => document.documentElement.scrollHeight), MAX_PAGE_HEIGHT);
     const buffer = await page.screenshot({ type: "jpeg", quality: 70, clip: { x: 0, y: 0, width, height: Math.max(height, 200) } });
     return { label, width, mimeType: "image/jpeg", base64: buffer.toString("base64") };

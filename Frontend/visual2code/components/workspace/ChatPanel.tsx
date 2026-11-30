@@ -19,6 +19,7 @@ const SOURCE_LABEL: Record<Version["source"], string> = {
 function stageFor(job: Job): string {
   if (job.status === "queued") return "Waiting in queue";
   if (job.status === "retrying") return "The AI had a hiccup, trying again";
+  if (job.progress >= 15 && job.progress < 25) return "Picking the best technology for your site";
   if (job.progress < 25) return "Reading your screenshots";
   if (job.progress < 55) return "Writing the code";
   if (job.progress < 80) return "Writing the rest of the page";

@@ -17,6 +17,7 @@ import {
   restoreVersion,
   saveManualVersion,
   saveSeoSettings,
+  setProjectStack,
   startGeneration,
   uploadAsset,
 } from "./projectService.js";
@@ -95,6 +96,11 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
       req.get("Idempotency-Key"),
     );
     res.status(created ? 202 : 200).json({ data: job });
+  });
+
+  // Change the stack of a project with no version yet: { "stack": "html" } ("auto", "react"…).
+  router.put("/:projectId/stack", async (req, res) => {
+    res.json({ data: await setProjectStack(accessFrom(req), req.params.projectId, req.body) });
   });
 
   // SEO settings: { siteName, title, description, url, language,
