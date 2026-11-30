@@ -6,6 +6,8 @@ import { AiPicker } from "./AiPicker";
 
 export type Attachment = { file: File; label: string; url: string };
 
+const isPdfFile = (file: File) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+
 const MAX_ATTACHMENTS = 6;
 
 const SOURCE_LABEL: Record<Version["source"], string> = {
@@ -98,13 +100,14 @@ export function ChatPanel({
 
   function addFiles(list: FileList | null) {
     if (!list) return;
-    const images = [...list].filter((file) => file.type.startsWith("image/"));
+    // Images, and PDFs (their pages are sent to the AI as pictures, their text as text).
+    const accepted = [...list].filter((file) => file.type.startsWith("image/") || isPdfFile(file));
     setAttachments((current) => [
       ...current,
       // Guess "desktop" only for the very first image; the user labels the rest.
-      ...images.map((file, i) => ({
+      ...accepted.map((file, i) => ({
         file,
-        label: current.length === 0 && i === 0 ? "desktop" : "",
+        label: current.length === 0 && i === 0 && !isPdfFile(file) ? "desktop" : "",
         url: URL.createObjectURL(file),
       })),
     ].slice(0, MAX_ATTACHMENTS));
@@ -133,8 +136,8 @@ export function ChatPanel({
       <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3 text-sm">
         {history.length === 0 && !job && (
           <p className="text-zinc-500">
-            Attach one or more screenshots of a website (desktop and mobile both help), add any notes, and press
-            Generate.
+            Attach one or more screenshots of a website (desktop and mobile both help) or a PDF (a design export,
+            brochure or menu), add any notes, and press Generate.
           </p>
         )}
         {history.map((version) => (
@@ -204,8 +207,15 @@ export function ChatPanel({
             {attachments.map((attachment, index) => (
               <li key={attachment.url} className="w-24 space-y-1">
                 <div className="relative">
-                  {/* eslint-disable-next-line @next/next/no-img-element -- local object URL */}
-                  <img src={attachment.url} alt={attachment.file.name} className="h-16 w-24 rounded border border-zinc-200 object-cover dark:border-zinc-700" />
+                  {isPdfFile(attachment.file) ? (
+                    <div className="flex h-16 w-24 flex-col items-center justify-center rounded border border-zinc-200 bg-zinc-50 px-1 text-center dark:border-zinc-700 dark:bg-zinc-900">
+                      <span className="rounded bg-red-700 px-1 text-[10px] font-bold text-white">PDF</span>
+                      <span className="mt-1 w-full truncate text-[10px] text-zinc-600 dark:text-zinc-400" title={attachment.file.name}>{attachment.file.name}</span>
+                    </div>
+                  ) : (
+                    // eslint-disable-next-line @next/next/no-img-element -- local object URL
+                    <img src={attachment.url} alt={attachment.file.name} className="h-16 w-24 rounded border border-zinc-200 object-cover dark:border-zinc-700" />
+                  )}
                   <button
                     type="button"
                     onClick={() => setAttachments((all) => all.filter((_, i) => i !== index))}
@@ -215,7 +225,7 @@ export function ChatPanel({
                     ×
                   </button>
                 </div>
-                <select
+                {!isPdfFile(attachment.file) && <select
                   aria-label={`What ${attachment.file.name} shows`}
                   value={attachment.label}
                   onChange={(e) => setAttachments((all) => all.map((a, i) => (i === index ? { ...a, label: e.target.value } : a)))}
@@ -225,7 +235,7 @@ export function ChatPanel({
                   <option value="desktop">Desktop</option>
                   <option value="mobile">Mobile</option>
                   <option value="tablet">Tablet</option>
-                </select>
+                </select>}
               </li>
             ))}
           </ul>
@@ -248,7 +258,7 @@ export function ChatPanel({
           <input
             ref={fileInput}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf"
             multiple
             hidden
             onChange={(e) => {
@@ -261,7 +271,7 @@ export function ChatPanel({
             onClick={() => fileInput.current?.click()}
             className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
           >
-            Attach images
+            Attach images or PDF
           </button>
           <button
             type="submit"

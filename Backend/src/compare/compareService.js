@@ -1,3 +1,5 @@
+import { env } from "../env.js";
+import { referenceProblem } from "../assets/assetStore.js";
 import { randomUUID } from "node:crypto";
 import { GenerationJobStatus, ProjectVersionSource } from "../generated/prisma/client.ts";
 import { prisma } from "../prisma.js";
@@ -92,8 +94,8 @@ export async function startComparison(access, projectId, body) {
   if (running > 0) throw conflict("A comparison is already running for this project. Wait for it to finish, then try again.");
   for (const choice of choices) await assertWithinBudget(access, choice);
   if (hasImages) {
-    const found = await prisma.asset.count({ where: { projectId, id: { in: assetIds }, kind: "REFERENCE_IMAGE" } });
-    if (found !== new Set(assetIds).size) throw badRequest("One or more reference images do not belong to this project");
+    const problem = await referenceProblem(projectId, assetIds, env.maxReferenceImages);
+    if (problem) throw badRequest(problem);
   }
 
   const comparison = await prisma.aiComparison.create({

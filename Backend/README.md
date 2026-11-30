@@ -480,6 +480,26 @@ scaffold (package.json, main.jsx…), so older projects pick up routing.
 Previews also give pages in-memory `localStorage`/`sessionStorage`, which
 sandboxed iframes don't allow.
 
+## PDFs as input
+
+A PDF (a design exported from Figma, a brochure, a menu) can be attached in
+the chat like a screenshot (`POST /projects/:id/assets` with the PDF as the
+body). On upload (`src/assets/pdfPages.js`):
+
+- **Its first pages become pictures** (`MAX_PDF_PAGES`, 8 by default), about
+  1280px wide, which every AI that reads images can see. They're sent as
+  reference images labelled "PDF page 1", "PDF page 2"…
+- **Its text is read out** (the first 50 pages, up to 30,000 characters) and
+  given to the AI to use word for word, so prices and copy come out right.
+- **It is parsed safely:** pdf.js runs inside the same locked-down headless
+  Chromium as the previews, with no network and pdf.js's `eval` font code
+  off. Password-protected or broken PDFs are refused with a clear message.
+  PDF uploads need Chromium on the server.
+- **Limits:** `MAX_SITE_FILE_BYTES` per PDF, and `MAX_REFERENCE_IMAGES` (12)
+  pictures per generation or comparison, counting each PDF page as one.
+
+`GET /projects/:id/assets/:assetId/pages/:n` returns a page's picture.
+
 ## Files: images, fonts and other files for the site
 
 Besides reference screenshots (which the AI copies), a project can hold

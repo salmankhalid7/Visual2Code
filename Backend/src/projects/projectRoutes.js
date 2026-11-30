@@ -8,6 +8,7 @@ import {
   createProject,
   exportVersion,
   getAssetContent,
+  getPdfPage,
   getProject,
   getSeoSettings,
   getVersionAudit,
@@ -91,6 +92,13 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   router.delete("/:projectId/assets/:assetId", async (req, res) => {
     await deleteAsset(accessFrom(req), req.params.projectId, req.params.assetId);
     res.status(204).end();
+  });
+
+  // A picture of one page of a reference PDF.
+  router.get("/:projectId/assets/:assetId/pages/:number", async (req, res) => {
+    const buffer = await getPdfPage(accessFrom(req), req.params.projectId, req.params.assetId, req.params.number);
+    res.set({ "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff" });
+    res.send(buffer);
   });
 
   router.get("/:projectId/assets/:assetId/content", async (req, res) => {

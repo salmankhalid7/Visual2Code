@@ -16,6 +16,8 @@ import {
   saveVersion,
   startGeneration,
   uploadAsset,
+  isReference,
+  isSiteAsset,
   type AiChoice,
   type Job,
   type ProjectDetail,
@@ -368,7 +370,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               title="Your logo, photos, fonts and files for the site"
               className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
-              Files{project.assets.some((a) => a.kind !== "REFERENCE_IMAGE") ? ` (${project.assets.filter((a) => a.kind !== "REFERENCE_IMAGE").length})` : ""}
+              Files{project.assets.some(isSiteAsset) ? ` (${project.assets.filter(isSiteAsset).length})` : ""}
             </button>
           )}
           {current && (
@@ -477,7 +479,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
       {compareOpen && project && (
         <ComparePanel
           projectId={projectId}
-          assets={project.assets.filter((asset) => asset.kind === "REFERENCE_IMAGE")}
+          assets={project.assets.filter(isReference)}
           canEdit={canEdit}
           useBlockedReason={dirty ? "Save or discard your code edits first." : null}
           onUsed={async () => {

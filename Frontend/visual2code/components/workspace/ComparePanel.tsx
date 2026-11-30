@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   assetUrl,
+  pdfPageUrl,
   cancelGeneration,
   chooseComparisonRun,
   getAiProviders,
@@ -212,7 +213,7 @@ function NewComparison({ projectId, assets, canEdit, onStarted }: {
       <fieldset className="space-y-2">
         <legend className="font-medium">Screenshots</legend>
         {assets.length === 0 ? (
-          <p className="text-zinc-500">No screenshots in this project yet: add one in the chat first, or compare on instructions alone.</p>
+          <p className="text-zinc-500">No screenshots or PDFs in this project yet: add one in the chat first, or compare on instructions alone.</p>
         ) : (
           <ul className="flex flex-wrap gap-2">
             {assets.map((asset) => (
@@ -225,7 +226,14 @@ function NewComparison({ projectId, assets, canEdit, onStarted }: {
                     onChange={() => setAssetIds((ids) => (ids.includes(asset.id) ? ids.filter((id) => id !== asset.id) : [...ids, asset.id]))}
                   />
                   {/* eslint-disable-next-line @next/next/no-img-element -- authenticated API image */}
-                  <img src={assetUrl(projectId, asset.id)} alt={asset.label ?? asset.originalName ?? "Screenshot"} width={96} height={64} className="h-16 w-24 object-cover object-top" />
+                  <img
+                    src={asset.kind === "REFERENCE_PDF" ? pdfPageUrl(projectId, asset.id) : assetUrl(projectId, asset.id)}
+                    alt={asset.kind === "REFERENCE_PDF" ? `${asset.originalName ?? "PDF"} (${asset.details.pageCount ?? "?"} pages)` : asset.label ?? asset.originalName ?? "Screenshot"}
+                    title={asset.kind === "REFERENCE_PDF" ? `${asset.originalName ?? "PDF"}: ${asset.details.renderedPages} page picture(s) sent to each AI` : undefined}
+                    width={96}
+                    height={64}
+                    className="h-16 w-24 object-cover object-top"
+                  />
                 </label>
               </li>
             ))}

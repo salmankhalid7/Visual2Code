@@ -145,7 +145,7 @@ export function isAllowedRequest(url) {
  * containers), rendering is refused unless RENDERER_ALLOW_NO_SANDBOX=true
  * says the environment is isolated some other way.
  */
-async function launchBrowser(executablePath) {
+export async function launchBrowser(executablePath) {
   const { chromium } = await import("playwright-core");
   try {
     return await chromium.launch({ executablePath, headless: true, chromiumSandbox: true });

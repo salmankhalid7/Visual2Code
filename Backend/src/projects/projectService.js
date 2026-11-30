@@ -17,7 +17,8 @@ import {
   SUPPORTED_SITE_FILES,
   svgProblem,
 } from "../assets/siteAssets.js";
-import { loadSiteAssets, SITE_KINDS } from "../assets/assetStore.js";
+import { loadSiteAssets, referenceProblem, SITE_KINDS } from "../assets/assetStore.js";
+import { PdfError, renderPdf } from "../assets/pdfPages.js";
 import { validateAssetLabel, validateCreateProject, validateOriginalName } from "./projectValidation.js";
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
 import { createZip } from "./zip.js";
@@ -57,9 +58,58 @@ function toPublicAsset(asset) {
     // Site files: the address the site uses, and image size or font details.
     fileName: asset.fileName ?? null,
     url: asset.fileName ? assetUrl(asset.fileName) : null,
-    details: asset.details ?? {},
+    details: asset.kind === "REFERENCE_PDF" ? publicPdfDetails(asset.details) : asset.details ?? {},
     createdAt: asset.createdAt,
   };
+}
+
+// A PDF's storage keys and text stay on the server.
+function publicPdfDetails(details) {
+  return {
+    pageCount: details?.pageCount ?? 0,
+    renderedPages: details?.pages?.length ?? 0,
+    hasText: Boolean(details?.text),
+  };
+}
+
+const isPdf = (buffer) => buffer.length > 5 && buffer.toString("ascii", 0, 5) === "%PDF-";
+
+/**
+ * A PDF as reference material: renders its first pages to pictures and
+ * reads its text (src/assets/pdfPages.js), and stores the file and pictures.
+ */
+async function storeReferencePdf(projectId, buffer) {
+  if (buffer.length > env.maxSiteFileBytes) throw httpError(413, `PDFs can be at most ${formatMb(env.maxSiteFileBytes)}`);
+  const browser = findBrowser(env.chromiumPath);
+  if (!browser) throw httpError(503, "PDF uploads need Chromium on the server (see the README). Upload screenshots of the pages instead.");
+  let rendered;
+  try {
+    rendered = await renderPdf(buffer, { executablePath: browser, maxPages: env.maxPdfPages });
+  } catch (error) {
+    if (error instanceof PdfError) throw httpError(422, error.message);
+    log.warn("A PDF couldn't be rendered", { projectId, error: error?.message });
+    throw httpError(422, "This PDF couldn't be read. Try exporting it again, or upload screenshots of its pages instead.");
+  }
+  const saved = [];
+  try {
+    const file = await saveFile({ projectId, buffer, ext: "pdf" });
+    saved.push(file.storageKey);
+    const pages = [];
+    for (const page of rendered.pages) {
+      const picture = await saveFile({ projectId, buffer: page.jpeg, ext: "jpg" });
+      saved.push(picture.storageKey);
+      pages.push({ number: page.number, storageKey: picture.storageKey, width: page.width, height: page.height });
+    }
+    return {
+      stored: { ...file, mimeType: "application/pdf" },
+      kind: "REFERENCE_PDF",
+      details: { pageCount: rendered.pageCount, pages, text: rendered.text },
+      extraKeys: saved.slice(1),
+    };
+  } catch (error) {
+    await Promise.all(saved.map((key) => deleteStoredFile(key).catch(() => {})));
+    throw error;
+  }
 }
 
 // Page facts are only for the score (see getVersionAudit).
@@ -229,10 +279,16 @@ export async function uploadAsset(access, projectId, { buffer, originalName, lab
 
   let stored;
   let site = null;
-  if (purpose === "reference") {
+  let extraKeys = [];
+  if (purpose === "reference" && isPdf(buffer)) {
+    const pdf = await storeReferencePdf(projectId, buffer);
+    stored = pdf.stored;
+    extraKeys = pdf.extraKeys;
+    site = { kind: pdf.kind, details: pdf.details };
+  } else if (purpose === "reference") {
     if (buffer.length > env.maxUploadBytes) throw httpError(413, `Reference images can be at most ${formatMb(env.maxUploadBytes)}`);
     stored = await saveImage({ projectId, buffer });
-    if (!stored) throw httpError(415, "Only PNG, JPEG, WebP and GIF images are supported");
+    if (!stored) throw httpError(415, "Only PNG, JPEG, WebP and GIF images, or PDFs, are supported");
   } else {
     const type = sniffSiteFile(buffer);
     if (!type) throw httpError(415, `This kind of file isn't supported. You can upload ${SUPPORTED_SITE_FILES}.`);
@@ -278,7 +334,7 @@ export async function uploadAsset(access, projectId, { buffer, originalName, lab
     });
     return toPublicAsset(asset);
   } catch (error) {
-    await deleteStoredFile(stored.storageKey).catch(() => {});
+    await Promise.all([stored.storageKey, ...extraKeys].map((key) => deleteStoredFile(key).catch(() => {})));
     // Two uploads with the same name at once: the other one got the name.
     if (error?.code === "P2002") throw conflict("Another file with this name was just uploaded. Try again.");
     throw error;
@@ -346,6 +402,9 @@ export async function updateAsset(access, projectId, assetId, body) {
 export async function deleteAsset(access, projectId, assetId) {
   const asset = await findAsset(access, projectId, assetId, Permission.PROJECT_EDIT);
   await prisma.asset.delete({ where: { id: asset.id } });
+  for (const page of asset.kind === "REFERENCE_PDF" ? asset.details?.pages ?? [] : []) {
+    await deleteStoredFile(page.storageKey).catch(() => {});
+  }
   await deleteStoredFile(asset.storageKey).catch((error) => log.warn({ err: error, assetId }, "couldn't remove a deleted file from storage"));
   await recordAudit(access, AuditAction.ASSET_DELETED, {
     projectId,
@@ -358,6 +417,14 @@ export async function deleteAsset(access, projectId, assetId) {
 export async function getAssetContent(access, projectId, assetId) {
   const asset = await findAsset(access, projectId, assetId);
   return { asset, buffer: await readStoredFile(asset.storageKey) };
+}
+
+/** A picture of one page of a reference PDF (JPEG). */
+export async function getPdfPage(access, projectId, assetId, number) {
+  const asset = await findAsset(access, projectId, assetId);
+  const page = asset.kind === "REFERENCE_PDF" ? asset.details?.pages?.find((p) => String(p.number) === String(number)) : null;
+  if (!page) throw notFound("Page not found");
+  return readStoredFile(page.storageKey);
 }
 
 export async function startGeneration(access, projectId, body, idempotencyKey) {
@@ -391,8 +458,8 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
         throw conflict("A generation is already running for this project. Wait for it to finish, then try again.");
       }
       if (input.assetIds) {
-        const found = await prisma.asset.count({ where: { projectId, id: { in: input.assetIds }, kind: "REFERENCE_IMAGE" } });
-        if (found !== input.assetIds.length) throw badRequest("One or more reference images do not belong to this project");
+        const problem = await referenceProblem(projectId, input.assetIds, env.maxReferenceImages);
+        if (problem) throw badRequest(problem);
       }
       if (input.baseVersionId) {
         const base = await prisma.projectVersion.count({ where: { projectId, id: input.baseVersionId } });

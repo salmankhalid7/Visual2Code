@@ -231,6 +231,9 @@ model ProjectFile {
 enum AssetKind {
   // A screenshot or design the AI copies (sent to it as an image).
   REFERENCE_IMAGE
+  // A PDF the AI copies: its pages are rendered to pictures on upload
+  // (details.pages) and its text is read out (details.text).
+  REFERENCE_PDF
   // Files the generated site uses, served at /assets/<fileName>.
   IMAGE
   FONT
@@ -257,7 +260,8 @@ model Asset {
   label        String?
   // Site files only: the name under /assets/ the generated code uses.
   fileName     String?
-  // Site files only: { width, height } of images; { weight, style } of fonts.
+  // Site files: { width, height } of images; { weight, style } of fonts.
+  // PDFs: { pageCount, pages: [{ number, storageKey, width, height }], text }.
   details      Json      @default("{}") @db.JsonB
 
   createdAt DateTime @default(now())

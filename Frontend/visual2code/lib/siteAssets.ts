@@ -1,4 +1,4 @@
-import { downloadAsset, type Asset } from "./api";
+import { downloadAsset, isSiteAsset, type Asset } from "./api";
 
 /**
  * Site files (logo, photos, fonts, PDFs) in the workspace preview. The
@@ -28,7 +28,7 @@ function toDataUrl(blob: Blob, mimeType: string): Promise<string> {
 
 /** The site files with their contents, for the preview. */
 export async function loadSiteAssets(projectId: string, assets: Asset[]): Promise<LoadedAsset[]> {
-  const site = assets.filter((asset) => asset.kind !== "REFERENCE_IMAGE" && asset.fileName);
+  const site = assets.filter((asset) => isSiteAsset(asset) && asset.fileName);
   return Promise.all(site.map(async (asset) => {
     if (asset.sizeBytes > MAX_INLINE_BYTES) return { ...asset, dataUrl: null };
     let pending = cache.get(asset.id);

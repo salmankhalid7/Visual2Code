@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type DragEvent } from "react";
-import { deleteAsset, updateAsset, uploadAsset, type Asset } from "@/lib/api";
+import { deleteAsset, isSiteAsset, updateAsset, uploadAsset, type Asset } from "@/lib/api";
 import { isAssetUsed, MAX_INLINE_BYTES, type LoadedAsset } from "@/lib/siteAssets";
 
 const ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/x-icon,.ico,.svg,.woff2,.woff,.ttf,.otf,.pdf,.mp4,.webm,.mp3";
@@ -35,7 +35,7 @@ function formatSize(bytes: number) {
  * generation and edit, and exports put them in public/assets/.
  */
 export function AssetsPanel({ projectId, assets, loaded, files, canEdit, askBlockedReason, onChange, onAskAi, onClose }: Props) {
-  const site = assets.filter((asset) => asset.kind !== "REFERENCE_IMAGE");
+  const site = assets.filter(isSiteAsset);
   const [uploading, setUploading] = useState<string[]>([]);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [dragging, setDragging] = useState(false);

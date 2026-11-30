@@ -36,10 +36,11 @@ export type Project = {
 };
 
 /**
- * REFERENCE_IMAGE: a screenshot the AI copies. IMAGE / FONT / FILE: a file
- * the generated site uses, served at `url` (/assets/<fileName>).
+ * REFERENCE_IMAGE / REFERENCE_PDF: a screenshot or PDF the AI copies (a
+ * PDF's pages are sent as pictures, its text as text). IMAGE / FONT / FILE:
+ * a file the generated site uses, served at `url` (/assets/<fileName>).
  */
-export type AssetKind = "REFERENCE_IMAGE" | "IMAGE" | "FONT" | "FILE";
+export type AssetKind = "REFERENCE_IMAGE" | "REFERENCE_PDF" | "IMAGE" | "FONT" | "FILE";
 
 export type Asset = {
   id: string;
@@ -51,12 +52,21 @@ export type Asset = {
   label: string | null;
   fileName: string | null;
   url: string | null;
-  /** Images: { width, height }. Fonts: { weight, style }. */
-  details: { width?: number; height?: number; weight?: number; style?: "normal" | "italic" };
+  /** Images: { width, height }. Fonts: { weight, style }. PDFs: pages and whether it has text. */
+  details: {
+    width?: number;
+    height?: number;
+    weight?: number;
+    style?: "normal" | "italic";
+    pageCount?: number;
+    renderedPages?: number;
+    hasText?: boolean;
+  };
   createdAt: string;
 };
 
-export const isSiteAsset = (asset: Asset) => asset.kind !== "REFERENCE_IMAGE";
+export const isSiteAsset = (asset: Asset) => asset.kind === "IMAGE" || asset.kind === "FONT" || asset.kind === "FILE";
+export const isReference = (asset: Asset) => asset.kind === "REFERENCE_IMAGE" || asset.kind === "REFERENCE_PDF";
 
 export type VersionMeta = {
   provider?: string;
@@ -245,6 +255,11 @@ export async function uploadAsset(projectId: string, file: File, label?: string,
 
 export function assetUrl(projectId: string, assetId: string): string {
   return `/api/projects/${projectId}/assets/${assetId}/content`;
+}
+
+/** A picture of one page of a reference PDF. */
+export function pdfPageUrl(projectId: string, assetId: string, page = 1): string {
+  return `/api/projects/${projectId}/assets/${assetId}/pages/${page}`;
 }
 
 export async function updateAsset(

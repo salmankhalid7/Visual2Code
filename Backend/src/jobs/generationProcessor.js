@@ -19,7 +19,7 @@ import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
 import { readStoredFile } from "../storage/assetStorage.js";
-import { loadSiteAssets } from "../assets/assetStore.js";
+import { loadSiteAssets, REFERENCE_KINDS } from "../assets/assetStore.js";
 
 const log = logger.child({ component: "generation-processor" });
 const LEGACY_PROGRESS_STEPS = [10, 35, 65, 90];
@@ -60,22 +60,38 @@ async function processLegacyJob(job, record) {
   });
 }
 
-/** Loads reference images in the order the request listed them. */
-async function loadImages(record) {
+/**
+ * Loads the reference pictures in the order the request listed them: an
+ * image is one picture, a PDF its rendered pages. A PDF's text comes back
+ * in `documents` for the AI to use word for word.
+ */
+async function loadReferences(record) {
   const assetIds = record.input.assetIds ?? [];
-  if (assetIds.length === 0) return [];
+  if (assetIds.length === 0) return { images: [], documents: [] };
 
   const assets = await prisma.asset.findMany({
-    where: { id: { in: assetIds }, projectId: record.projectId, kind: "REFERENCE_IMAGE" },
+    where: { id: { in: assetIds }, projectId: record.projectId, kind: { in: REFERENCE_KINDS } },
   });
   const byId = new Map(assets.map((asset) => [asset.id, asset]));
-
-  return Promise.all(assetIds.map(async (id) => {
+  const images = [];
+  const documents = [];
+  for (const id of assetIds) {
     const asset = byId.get(id);
-    if (!asset) throw permanentProviderError(`Reference image ${id} no longer exists`);
-    const buffer = await readStoredFile(asset.storageKey);
-    return { mimeType: asset.mimeType, label: asset.label, base64: buffer.toString("base64") };
-  }));
+    if (!asset) throw permanentProviderError(`Reference ${id} no longer exists`);
+    if (asset.kind === "REFERENCE_PDF") {
+      const name = asset.originalName ?? asset.label ?? "document.pdf";
+      const pages = asset.details?.pages ?? [];
+      for (const page of pages) {
+        const buffer = await readStoredFile(page.storageKey);
+        images.push({ mimeType: "image/jpeg", label: `${asset.label ? `${asset.label}, ` : ""}PDF page ${page.number}`, base64: buffer.toString("base64") });
+      }
+      documents.push({ name, pageCount: asset.details?.pageCount ?? pages.length, shownPages: pages.length, text: asset.details?.text ?? "" });
+    } else {
+      const buffer = await readStoredFile(asset.storageKey);
+      images.push({ mimeType: asset.mimeType, label: asset.label, base64: buffer.toString("base64") });
+    }
+  }
+  return { images, documents };
 }
 
 /**
@@ -232,7 +248,7 @@ async function processProjectJob(job, record, provider) {
   const { baseVersionId, prompt } = record.input;
 
   await setProgress(job, record.id, 10);
-  const images = await loadImages(record);
+  const { images, documents } = await loadReferences(record);
   // The user's images, fonts and files for the site: the AI is told about
   // them, and renders (visual check, score) serve them at /assets/<name>.
   // Their bytes are only read when a browser will render the page.
@@ -306,6 +322,7 @@ async function processProjectJob(job, record, provider) {
       live,
       signal: controller.signal,
       assets: siteAssets,
+      documents,
       visual: visualCheckFor(images, stack, siteAssets),
       onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
@@ -337,6 +354,7 @@ async function processProjectJob(job, record, provider) {
     model: result.model,
     usage: result.usage,
     imageCount: images.length,
+    ...(documents.length ? { pdfCount: documents.length } : {}),
     ...changes,
     // How many AI calls it took, and whether answers were continued or repaired.
     pipeline: result.pipeline,
