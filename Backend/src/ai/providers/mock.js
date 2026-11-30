@@ -6,10 +6,13 @@ import { GenerationCancelledError } from "../errors.js";
  * <file> format real models are asked for. Used for local development
  * without an API key and for tests.
  */
-export function createMockProvider({ delayMs = 0 } = {}) {
+export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
+  // "mock-dark" is the same page in dark colours, so AI comparisons can be
+  // tried without keys.
+  const dark = model === "mock-dark";
   return {
     name: "mock",
-    model: "mock",
+    model: dark ? "mock-dark" : "mock",
     supportsVision: true,
 
     async generate({ content, onText, signal }) {
@@ -25,7 +28,7 @@ import Hero from "./components/Hero.jsx";
 
 export default function App() {
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-900">
+    <main className="min-h-screen ${dark ? "bg-slate-900 text-white" : "bg-slate-50 text-slate-900"}">
       <Hero />
     </main>
   );
@@ -59,7 +62,7 @@ export default function Hero() {
       }
       if (signal?.aborted) throw new GenerationCancelledError();
 
-      return { text, model: "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
+      return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
     },
   };
 }

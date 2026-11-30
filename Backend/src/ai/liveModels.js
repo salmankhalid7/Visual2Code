@@ -67,10 +67,15 @@ async function openRouterModels(fetchImpl) {
   const body = await response.json();
   return (body.data ?? []).map((model) => {
     const inputs = model.architecture?.input_modalities;
+    // OpenRouter prices are USD per token, as strings; ours are per million.
+    const perMillion = (value) => (value === undefined || value === null || Number.isNaN(Number(value)) ? null : Number(value) * 1_000_000);
+    const input = perMillion(model.pricing?.prompt);
+    const output = perMillion(model.pricing?.completion);
     return {
       id: model.id,
       label: model.name ?? model.id,
       vision: Array.isArray(inputs) ? inputs.includes("image") : null,
+      ...(input !== null && output !== null ? { price: { input, output } } : {}),
     };
   });
 }

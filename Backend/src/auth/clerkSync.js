@@ -178,6 +178,9 @@ export async function deleteUserByClerkId(clerkId) {
     }),
     // Their personal activity log; in teams the events stay, unattributed.
     prisma.auditEvent.deleteMany({ where: { actorUserId: user.id, organizationId: null } }),
+    // Spending records stay (they were billed), no longer linked to the person.
+    prisma.aiUsage.updateMany({ where: { userId: user.id }, data: { userId: null } }),
+    prisma.workspaceBudget.deleteMany({ where: { workspace: `u:${user.id}` } }),
     prisma.project.deleteMany({ where: { id: { in: projectIds } } }),
     prisma.user.delete({ where: { id: user.id } }),
   ]);
@@ -192,6 +195,7 @@ export async function deleteOrganizationByClerkId(clerkId) {
   const { projectIds, storageKeys } = await collectProjectData({ organizationId: organization.id });
   await prisma.$transaction([
     prisma.generationJob.deleteMany({ where: { projectId: { in: projectIds } } }),
+    prisma.workspaceBudget.deleteMany({ where: { workspace: `o:${organization.id}` } }),
     // Cascades to the team's projects, their versions, files and assets.
     prisma.organization.delete({ where: { id: organization.id } }),
   ]);

@@ -13,6 +13,7 @@ import {
 } from "./credentials.js";
 import { listLiveModels } from "./liveModels.js";
 import { describeProviders } from "./resolve.js";
+import { modelRanking, pickRecommended } from "../compare/recommend.js";
 
 const pass = (req, res, next) => next();
 
@@ -27,9 +28,14 @@ export function createAiRouter({ keyCheckLimit = pass } = {}) {
   // key), and the default choice. Keys are never returned.
   router.get("/providers", async (req, res) => {
     const access = accessFrom(req);
+    const described = describeProviders({ connected: await workspaceCredentialIds(access) });
+    // Best value among the AIs this workspace can use, from AI comparisons.
+    const available = new Set(described.providers.filter((p) => p.available).map((p) => p.id));
+    const recommended = pickRecommended(await modelRanking(), (provider) => available.has(provider));
     res.json({
       data: {
-        ...describeProviders({ connected: await workspaceCredentialIds(access) }),
+        ...described,
+        recommended,
         canManageKeys: can(access, Permission.AI_KEYS_MANAGE),
         keyStorageReady: getCredentialCrypto().enabled,
       },

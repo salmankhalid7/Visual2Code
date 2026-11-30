@@ -35,6 +35,8 @@ export type AiProviders = {
   canManageKeys: boolean;
   /** False until the server has its encryption key; keys can't be saved before. */
   keyStorageReady: boolean;
+  /** Best value among the usable AIs, learned from AI comparisons (null until enough runs). */
+  recommended: { provider: string; model: string; quality: number; avgCostMicros: number | null; runs: number } | null;
 };
 
 /** Every AI the app knows, which are connected, and the default choice. */
@@ -72,6 +74,43 @@ export async function testAiKey(provider: string): Promise<AiCredential> {
 
 export async function removeAiKey(provider: string): Promise<void> {
   await apiFetch<void>(`/ai/credentials/${encodeURIComponent(provider)}`, { method: "DELETE" });
+}
+
+/** Totals for one group of AI calls. Costs are micro-dollars (1 USD = 1,000,000). */
+export type UsageGroup = { calls: number; costMicros: number; inputTokens: number; outputTokens: number };
+
+export type UsageLimits = {
+  month: string;
+  resetsAt: string;
+  spentMicros: number;
+  /** The allowance on the platform's own keys (null limit = unlimited). */
+  included: { limitMicros: number | null; spentMicros: number };
+  /** The workspace's own limit on all of its AI spending (null = none set). */
+  workspaceLimit: { limitMicros: number | null; spentMicros: number };
+};
+
+export type UsageReport = {
+  month: string;
+  totals: UsageGroup & { unpricedCalls: number };
+  byDay: { date: string; costMicros: number; calls: number }[];
+  byModel: (UsageGroup & { provider: string; providerLabel: string; model: string; keySource: string })[];
+  byProject: (UsageGroup & { projectId: string | null; name: string })[];
+  byUser: (UsageGroup & { userId: number | null; name: string })[];
+  limits: UsageLimits;
+};
+
+/** The workspace's AI spending for a month ("2026-11"; default this month). Admins only. */
+export async function getUsage(month?: string): Promise<UsageReport> {
+  const query = month ? `?month=${encodeURIComponent(month)}` : "";
+  return (await apiFetch<Data<UsageReport>>(`/usage${query}`)).data;
+}
+
+/** Sets the workspace's monthly AI spending limit in USD, or null for none. */
+export async function setMonthlyLimit(monthlyLimitUsd: number | null): Promise<UsageLimits> {
+  return (await apiFetch<Data<UsageLimits>>("/usage/limit", {
+    method: "PUT",
+    body: JSON.stringify({ monthlyLimitUsd }),
+  })).data;
 }
 
 /** A provider's full model list, fetched live by the API. */

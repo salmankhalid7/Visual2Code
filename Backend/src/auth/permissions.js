@@ -23,6 +23,9 @@ export const Permission = Object.freeze({
   // Connect, replace, test and remove the workspace's own AI provider keys.
   // Everyone who can edit projects may *use* them.
   AI_KEYS_MANAGE: "ai_keys:manage",
+  // See what the workspace's AI use cost, and set its monthly spending limit.
+  USAGE_READ: "usage:read",
+  USAGE_MANAGE: "usage:manage",
 });
 
 const P = Permission;
@@ -68,6 +71,8 @@ const DENIED = {
   [P.PROJECT_DELETE]: "Only team admins and the project's creator can delete it",
   [P.AUDIT_READ]: "Only team admins can view this team's activity",
   [P.AI_KEYS_MANAGE]: "Only team admins can connect or change this team's AI keys",
+  [P.USAGE_READ]: "Only team admins can see this team's AI costs",
+  [P.USAGE_MANAGE]: "Only team admins can change this team's spending limit",
 };
 
 /** Throws 403 unless the caller has the permission. */

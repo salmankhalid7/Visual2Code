@@ -3,7 +3,7 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 // Pages that need a signed-in user. Visitors are sent to /sign-in and come
 // back here afterwards. "/" is public: it shows the landing page when signed
 // out and the dashboard when signed in.
-const isProtectedPage = createRouteMatcher(["/projects(.*)", "/activity(.*)", "/settings(.*)"]);
+const isProtectedPage = createRouteMatcher(["/projects(.*)", "/activity(.*)", "/settings(.*)", "/usage(.*)"]);
 
 export default clerkMiddleware(async (auth, request) => {
   if (isProtectedPage(request)) await auth.protect();

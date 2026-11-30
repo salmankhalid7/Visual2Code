@@ -39,6 +39,9 @@ export async function runGeneration({
   signal,
   // Optional visual check: { render(files) -> { shots, runtimeErrors }, rounds }.
   visual,
+  // Called after every AI call with { purpose, model, usage, durationMs }, so
+  // each call is billed even if the run fails later (src/usage/).
+  onCall = async () => {},
   maxContinuations = 2,
   maxRepairs = 1,
 }) {
@@ -49,20 +52,23 @@ export async function runGeneration({
   const start = base ?? splitSourceFiles(REACT_SCAFFOLD);
   const usage = { inputTokens: 0, outputTokens: 0 };
   const calls = [];
-  const call = async (request) => {
+  const call = async (purpose, request) => {
     if (signal?.aborted) throw new GenerationCancelledError();
     const startedAt = Date.now();
     live?.beginCall();
     const output = await provider.generate({ ...request, signal, onText: live ? (delta) => live.addText(delta) : undefined });
-    usage.inputTokens += output.usage?.inputTokens ?? 0;
-    usage.outputTokens += output.usage?.outputTokens ?? 0;
-    calls.push({ model: output.model, truncated: output.truncated, durationMs: Date.now() - startedAt });
+    const callUsage = { inputTokens: output.usage?.inputTokens ?? 0, outputTokens: output.usage?.outputTokens ?? 0 };
+    usage.inputTokens += callUsage.inputTokens;
+    usage.outputTokens += callUsage.outputTokens;
+    const durationMs = Date.now() - startedAt;
+    calls.push({ purpose, model: output.model, truncated: output.truncated, durationMs });
+    await onCall({ purpose, model: output.model, usage: callUsage, durationMs });
     return output;
   };
 
   // 1. The first answer.
   await onStage("generating");
-  let output = await call(base
+  let output = await call("generate", base
     ? { system: REACT_EDIT_SYSTEM_PROMPT, content: buildEditContent({ files: base.source, images, instructions: prompt }) }
     : { system: REACT_SYSTEM_PROMPT, content: buildGenerationContent({ images, instructions: prompt }) });
   let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated });
@@ -80,7 +86,7 @@ export async function runGeneration({
     continuations += 1;
     await onStage("continuing");
     const received = Object.keys(source).filter((filePath) => source[filePath] !== start.source[filePath]).sort();
-    output = await call({
+    output = await call("continue", {
       system: REACT_EDIT_SYSTEM_PROMPT,
       content: buildEditContent({
         files: source,
@@ -103,7 +109,7 @@ export async function runGeneration({
     repairs += 1;
     await onStage("repairing");
     fixedProblems.push(...check.errors.map((e) => e.message));
-    const repair = await call({
+    const repair = await call("repair", {
       system: REACT_EDIT_SYSTEM_PROMPT,
       content: buildEditContent({
         files: source,
@@ -143,7 +149,7 @@ export async function runGeneration({
         visualCheck = `skipped: ${String(error?.message ?? error).slice(0, 120)}`;
         break;
       }
-      const answer = await call({
+      const answer = await call("visual_check", {
         system: REACT_EDIT_SYSTEM_PROMPT,
         content: buildVisualCheckContent({ files: source, references: images, renders: rendered.shots, runtimeErrors: rendered.runtimeErrors }),
       });

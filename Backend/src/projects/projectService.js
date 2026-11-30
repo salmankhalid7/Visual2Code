@@ -21,6 +21,7 @@ import { assertCan, can, Permission, projectPermissions } from "../auth/permissi
 import { AuditAction, recordAudit } from "../audit/auditLog.js";
 import { resolveAiChoice } from "../ai/resolve.js";
 import { workspaceCredentialIds } from "../ai/credentials.js";
+import { assertWithinBudget } from "../usage/usageService.js";
 import {
   GeneratedOutputError,
   normaliseGeneratedPath,
@@ -89,7 +90,7 @@ export function workspaceFilter(access) {
  * `permission` on it (see auth/permissions.js). Outside the workspace: 404,
  * never 403, to avoid leaking IDs. Inside but not allowed: 403.
  */
-async function findAccessibleProject(access, projectId, permission = Permission.PROJECT_READ) {
+export async function findAccessibleProject(access, projectId, permission = Permission.PROJECT_READ) {
   requireId(projectId, "project");
   const project = await prisma.project.findFirst({
     where: { id: projectId, archivedAt: null, ...workspaceFilter(access) },
@@ -142,6 +143,8 @@ function findRunningJob(projectId, { exceptIdempotencyKey } = {}) {
   return prisma.generationJob.findFirst({
     where: {
       projectId,
+      // Comparison runs don't block or show as the project's generation.
+      type: "generation",
       status: { in: RUNNING_JOB_STATUSES },
       // `not` alone would skip rows whose key is NULL (SQL three-valued logic).
       ...(exceptIdempotencyKey
@@ -226,6 +229,8 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
     const hasImages = Array.isArray(body.assetIds) && body.assetIds.length > 0;
     const requested = body.ai !== null && typeof body.ai === "object" ? body.ai : undefined;
     ai = resolveAiChoice(requested, { hasImages, connected: await workspaceCredentialIds(access) });
+    // Monthly limits: the allowance on platform keys, and the workspace's own.
+    await assertWithinBudget(access, ai);
   }
 
   const { job, created } = await submitGenerationJob(body, idempotencyKey, {
@@ -292,8 +297,10 @@ export async function cancelProjectGeneration(access, projectId, jobId) {
       where: { id: record.id },
       data: { status: GenerationJobStatus.CANCELLED, completedAt: new Date() },
     });
-    const hasVersion = await prisma.projectVersion.count({ where: { projectId } });
-    await prisma.project.update({ where: { id: projectId }, data: { status: hasVersion ? ProjectStatus.READY : ProjectStatus.DRAFT } });
+    if (record.type !== "comparison") {
+      const hasVersion = await prisma.projectVersion.count({ where: { projectId } });
+      await prisma.project.update({ where: { id: projectId }, data: { status: hasVersion ? ProjectStatus.READY : ProjectStatus.DRAFT } });
+    }
   }
   return toPublicJob(await prisma.generationJob.findUniqueOrThrow({ where: { id: record.id } }));
 }

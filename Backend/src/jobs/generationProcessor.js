@@ -10,7 +10,9 @@ import { GenerationCancelledError, permanentProviderError } from "../ai/errors.j
 import { createLiveTracker } from "../generation/liveTracker.js";
 import { findBrowser, renderProject } from "../generation/renderPreview.js";
 import { cleanAiSuggestion, seoSettingsOf } from "../seo/seoSettings.js";
-import { collectPageFacts } from "../seo/audit.js";
+import { collectPageFacts, scoreAudit } from "../seo/audit.js";
+import { designMatch } from "../compare/designMatch.js";
+import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
 import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
@@ -147,7 +149,7 @@ async function markCancelled(record) {
     where: { id: record.id },
     data: { status: GenerationJobStatus.CANCELLED, completedAt: new Date() },
   });
-  if (record.projectId) {
+  if (record.projectId && record.type !== "comparison") {
     const hasVersion = await prisma.projectVersion.count({ where: { projectId: record.projectId } });
     await prisma.project.update({
       where: { id: record.projectId },
@@ -189,6 +191,37 @@ async function pageFactsFor(files, jobId) {
   }
 }
 
+/**
+ * A run of an AI comparison: no version is saved. The files and how the run
+ * did (design match, scores, time, cost) stay on the job until the user
+ * picks one (src/compare/compareService.js).
+ */
+async function completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs }) {
+  const project = await prisma.project.findUnique({ where: { id: record.projectId } });
+  let match = null;
+  if (browser() && images[0]) {
+    try {
+      match = await designMatch(files, images[0], { executablePath: browser() });
+    } catch (error) {
+      log.warn("Could not measure the design match", { jobId: record.id, error: error?.message });
+    }
+  }
+  const audit = pageFacts && project ? scoreAudit(pageFacts, seoSettingsOf(project)) : null;
+  await completeJob(job, record.id, {
+    comparison: true,
+    ...meta,
+    durationMs,
+    match,
+    scores: audit?.scores ?? null,
+    fileCount: Object.keys(files).length,
+    files,
+    // Kept for the version this run may become (its score needs no re-render).
+    ...(pageFacts ? { pageFacts } : {}),
+  });
+  // The queue keeps only a small summary; the files live in the database.
+  return { comparison: true, comparisonId: record.comparisonId };
+}
+
 async function processProjectJob(job, record, provider) {
   const { baseVersionId, prompt } = record.input;
 
@@ -202,6 +235,25 @@ async function processProjectJob(job, record, provider) {
     if (!allFiles) throw permanentProviderError("The version to edit no longer exists");
     base = splitSourceFiles(allFiles);
   }
+
+  // Every AI call is recorded with its cost as it happens (src/usage/), so
+  // calls of a run that fails or is cancelled later are counted too.
+  const project = await prisma.project.findUnique({ where: { id: record.projectId }, select: { userId: true, organizationId: true } });
+  const billing = {
+    workspace: workspaceOfProject(project, record.userId),
+    userId: record.userId,
+    projectId: record.projectId,
+    jobId: record.id,
+    provider: provider.name,
+    keySource: provider.name === "mock" ? "demo" : record.input.ai?.keySource ?? "platform",
+  };
+  let costMicros = 0;
+  let unpricedCalls = 0;
+  const onCall = async ({ purpose, model, usage, durationMs }) => {
+    const cost = await recordAiCall({ ...billing, purpose, model, usage, durationMs });
+    if (cost === null) unpricedCalls += 1;
+    else costMicros += cost;
+  };
 
   // Generate, continue cut-off answers, check the code builds and repair it
   // if needed (src/generation/pipeline.js). Progress: see STAGE_PROGRESS.
@@ -219,6 +271,7 @@ async function processProjectJob(job, record, provider) {
       live,
       signal: controller.signal,
       visual: visualCheckFor(images),
+      onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
     });
   } catch (error) {
@@ -251,10 +304,16 @@ async function processProjectJob(job, record, provider) {
     ...changes,
     // How many AI calls it took, and whether answers were continued or repaired.
     pipeline: result.pipeline,
+    // Estimated cost of all its AI calls, in micro-dollars (null: price unknown).
+    costMicros: unpricedCalls > 0 && costMicros === 0 ? null : costMicros,
+    keySource: billing.keySource,
   };
   // What's on the rendered page, for the SEO / accessibility / speed score
   // (src/seo/audit.js). Best effort: the version is saved either way.
   const pageFacts = await pageFactsFor(files, record.id);
+  if (record.type === "comparison") {
+    return completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs: Date.now() - startedAt });
+  }
   await applySeoSuggestion(record.projectId, result.seo);
   const version = await createProjectVersion({
     projectId: record.projectId,

@@ -19,6 +19,8 @@ export const AuditAction = Object.freeze({
   AI_KEY_CONNECTED: "ai_key.connected",
   AI_KEY_REPLACED: "ai_key.replaced",
   AI_KEY_REMOVED: "ai_key.removed",
+  USAGE_LIMIT_CHANGED: "usage.limit_changed",
+  COMPARISON_STARTED: "comparison.started",
 });
 
 /**

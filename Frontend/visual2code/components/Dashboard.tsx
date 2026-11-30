@@ -32,6 +32,7 @@ function ProjectList() {
   const [permissions, setPermissions] = useState<Permission[] | null>(null);
   const canCreate = permissions?.includes("project:create") ?? false;
   const canSeeActivity = permissions?.includes("audit:read") ?? false;
+  const canSeeUsage = permissions?.includes("usage:read") ?? false;
 
   useEffect(() => {
     let active = true;
@@ -82,6 +83,11 @@ function ProjectList() {
         <Link href="/settings/ai" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
           AI settings
         </Link>
+        {canSeeUsage && (
+          <Link href="/usage" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
+            Usage
+          </Link>
+        )}
         {canSeeActivity && (
           <Link href="/activity" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
             Activity

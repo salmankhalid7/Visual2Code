@@ -9,7 +9,10 @@ export type Permission =
   | "project:edit"
   | "project:export"
   | "project:delete"
-  | "audit:read";
+  | "audit:read"
+  | "ai_keys:manage"
+  | "usage:read"
+  | "usage:manage";
 export type VersionSource = "GENERATION" | "CHAT_EDIT" | "MANUAL_EDIT" | "ROLLBACK";
 
 export type Project = {
@@ -44,6 +47,10 @@ export type VersionMeta = {
   deletedFiles?: string[];
   /** How the AI got there: calls made, answers continued, code repairs. */
   pipeline?: { calls: number; continuations: number; repairs: number; fixedProblems: string[] };
+  /** Estimated AI cost in micro-dollars (1 USD = 1,000,000); null = unknown price. */
+  costMicros?: number | null;
+  /** Whose key paid: the platform's, the workspace's own, or the free demo. */
+  keySource?: "platform" | "workspace" | "demo";
   /** Set on ROLLBACK versions. */
   restoredFromId?: string;
   restoredFromNumber?: number;
@@ -245,6 +252,64 @@ export async function saveSeoSettings(projectId: string, settings: Omit<SeoSetti
     method: "PUT",
     body: JSON.stringify(settings),
   })).data;
+}
+
+export type ComparisonRun = {
+  jobId: string;
+  provider: string | null;
+  providerLabel: string;
+  model: string | null;
+  modelLabel: string | null;
+  keySource: "platform" | "workspace" | null;
+  job: Job;
+  /** 0-100, how closely the page looks like the first screenshot (rough). */
+  match: number | null;
+  scores: Record<AuditCategory, number> | null;
+  costMicros: number | null;
+  durationMs: number | null;
+  repairs: number | null;
+  fileCount: number | null;
+};
+
+export type Comparison = {
+  id: string;
+  createdAt: string;
+  prompt: string | null;
+  imageCount: number;
+  /** The run that was turned into a version, if any. */
+  chosenJobId: string | null;
+  runs: ComparisonRun[];
+};
+
+/** Sends the same screenshots and instructions to 2-4 AIs side by side. */
+export async function startComparison(
+  projectId: string,
+  input: { assetIds?: string[]; prompt?: string; models: { provider: string; model?: string }[] },
+): Promise<Comparison> {
+  return (await apiFetch<Data<Comparison>>(`/projects/${projectId}/comparisons`, { method: "POST", body: JSON.stringify(input) })).data;
+}
+
+export async function listComparisons(projectId: string): Promise<Comparison[]> {
+  return (await apiFetch<Data<Comparison[]>>(`/projects/${projectId}/comparisons`)).data;
+}
+
+export async function getComparison(projectId: string, comparisonId: string): Promise<Comparison> {
+  return (await apiFetch<Data<Comparison>>(`/projects/${projectId}/comparisons/${comparisonId}`)).data;
+}
+
+export async function getComparisonRunFiles(projectId: string, comparisonId: string, jobId: string): Promise<Record<string, string>> {
+  const { files } = (await apiFetch<Data<{ files: { path: string; content: string }[] }>>(
+    `/projects/${projectId}/comparisons/${comparisonId}/runs/${jobId}/files`,
+  )).data;
+  return Object.fromEntries(files.map((file) => [file.path, file.content]));
+}
+
+/** Makes a finished run the project's newest version. */
+export async function chooseComparisonRun(projectId: string, comparisonId: string, jobId: string): Promise<{ versionId: string; versionNumber: number }> {
+  return (await apiFetch<Data<{ versionId: string; versionNumber: number }>>(
+    `/projects/${projectId}/comparisons/${comparisonId}/runs/${jobId}/use`,
+    { method: "POST" },
+  )).data;
 }
 
 export type AuditCategory = "seo" | "accessibility" | "performance";

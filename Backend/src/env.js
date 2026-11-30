@@ -62,6 +62,33 @@ export function readEnv(source = process.env) {
     return value;
   };
 
+  // USD amount; empty means "no limit" (null).
+  const money = (name, fallback) => {
+    const raw = source[name];
+    if (raw === undefined) return fallback;
+    if (String(raw).trim() === "") return null;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) {
+      problems.push(`${name} must be an amount in USD, like 5 or 0.50 (or empty for no limit)`);
+      return fallback;
+    }
+    return value;
+  };
+
+  const priceOverrides = (raw) => {
+    if (!raw) return Object.freeze({});
+    try {
+      const parsed = JSON.parse(raw);
+      const valid = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        && Object.values(parsed).every((p) => p && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0);
+      if (valid) return Object.freeze(parsed);
+    } catch {
+      // reported below
+    }
+    problems.push('AI_PRICES must be JSON like {"gemini/gemini-4-carbon": {"input": 1.25, "output": 10}}');
+    return Object.freeze({});
+  };
+
   const redisUrl = readString(
     source,
     "REDIS_URL",
@@ -228,6 +255,15 @@ export function readEnv(source = process.env) {
     aiVisualCheck: readString(source, "AI_VISUAL_CHECK", "true") !== "false",
     aiVisualCheckRounds: int("AI_VISUAL_CHECK_ROUNDS", 1, { min: 1, max: 3 }),
     chromiumPath: readString(source, "CHROMIUM_PATH", undefined),
+
+    // Costs (src/ai/pricing.js, src/usage/). How much AI use on YOUR platform
+    // keys each workspace gets per calendar month (UTC), in USD; 0 = none
+    // (users must bring their own key), empty = no limit. Workspaces' own
+    // keys are never limited by this.
+    aiIncludedMonthlyUsd: money("AI_INCLUDED_MONTHLY_USD", 5),
+    // Prices for models the catalogue has none for, or to correct one:
+    // {"gemini/gemini-4-carbon": {"input": 1.25, "output": 10}} (USD per million tokens).
+    aiPriceOverrides: priceOverrides(readString(source, "AI_PRICES", undefined)),
 
     // Uploaded reference images are stored on local disk under this folder.
     storageDir: readString(source, "STORAGE_DIR", "storage"),

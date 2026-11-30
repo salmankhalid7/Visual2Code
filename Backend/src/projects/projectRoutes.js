@@ -20,6 +20,7 @@ import {
   startGeneration,
   uploadAsset,
 } from "./projectService.js";
+import { getComparison, getRunFiles, listComparisons, startComparison, useRun } from "../compare/compareService.js";
 
 const pass = (req, res, next) => next();
 
@@ -103,6 +104,25 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   });
   router.put("/:projectId/seo", async (req, res) => {
     res.json({ data: await saveSeoSettings(accessFrom(req), req.params.projectId, req.body) });
+  });
+
+  // AI comparisons: the same request to 2-4 AIs side by side.
+  //   { "assetIds": [...], "prompt": "...", "models": [{ "provider": "anthropic", "model": "claude-opus-5-5" }, ...] }
+  router.post("/:projectId/comparisons", generationLimit, async (req, res) => {
+    res.status(202).json({ data: await startComparison(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.get("/:projectId/comparisons", async (req, res) => {
+    res.json({ data: await listComparisons(accessFrom(req), req.params.projectId) });
+  });
+  router.get("/:projectId/comparisons/:comparisonId", async (req, res) => {
+    res.json({ data: await getComparison(accessFrom(req), req.params.projectId, req.params.comparisonId) });
+  });
+  router.get("/:projectId/comparisons/:comparisonId/runs/:jobId/files", async (req, res) => {
+    res.json({ data: await getRunFiles(accessFrom(req), req.params.projectId, req.params.comparisonId, req.params.jobId) });
+  });
+  // Make a finished run the project's newest version.
+  router.post("/:projectId/comparisons/:comparisonId/runs/:jobId/use", async (req, res) => {
+    res.status(201).json({ data: await useRun(accessFrom(req), req.params.projectId, req.params.comparisonId, req.params.jobId) });
   });
 
   // Stop a generation that is waiting or running.

@@ -28,6 +28,16 @@ function stageFor(job: Job): string {
   return "Saving the new version";
 }
 
+/** "≈ $0.04 AI cost" (estimate), noting when the workspace's own key paid. */
+function costLabel(version: Version): string | null {
+  const { costMicros, keySource } = version.meta ?? {};
+  if (keySource === "demo" || costMicros === undefined) return null;
+  if (costMicros === null) return "AI cost unknown";
+  const usd = costMicros / 1_000_000;
+  const amount = usd > 0 && usd < 0.01 ? "<$0.01" : `≈ $${usd.toFixed(2)}`;
+  return `${amount}${keySource === "workspace" ? " on your key" : " AI cost"}`;
+}
+
 function changeSummary(version: Version): string | null {
   const changed = version.meta?.changedFiles?.length ?? 0;
   const deleted = version.meta?.deletedFiles?.length ?? 0;
@@ -36,6 +46,7 @@ function changeSummary(version: Version): string | null {
     changed && `${changed} file${changed === 1 ? "" : "s"} written`,
     deleted && `${deleted} deleted`,
     fixed && `auto-fixed ${fixed} problem${fixed === 1 ? "" : "s"}`,
+    costLabel(version),
   ].filter(Boolean);
   return parts.length ? parts.join(", ") : null;
 }

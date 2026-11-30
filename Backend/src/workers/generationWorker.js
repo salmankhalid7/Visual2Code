@@ -11,12 +11,14 @@ const log = logger.child({ component: "generation-worker" });
 
 /** A project whose latest generation failed shows FAILED, unless another job is still running. */
 async function markProjectFailed(jobId) {
-  const record = await prisma.generationJob.findUnique({ where: { id: jobId }, select: { projectId: true } });
-  if (!record?.projectId) return;
+  const record = await prisma.generationJob.findUnique({ where: { id: jobId }, select: { projectId: true, type: true } });
+  // A failed comparison run only fails itself, not the project.
+  if (!record?.projectId || record.type === "comparison") return;
 
   const stillRunning = await prisma.generationJob.count({
     where: {
       projectId: record.projectId,
+      type: "generation",
       id: { not: jobId },
       status: { in: [GenerationJobStatus.QUEUED, GenerationJobStatus.ACTIVE, GenerationJobStatus.RETRYING] },
     },

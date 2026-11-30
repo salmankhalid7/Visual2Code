@@ -462,6 +462,55 @@ runs with its sandbox (see `RENDERER_ALLOW_NO_SANDBOX`) and AI-written code may
 only reach `cdn.jsdelivr.net`, Google Fonts and `placehold.co`. Requests to this
 API, localhost, private networks or cloud metadata addresses are blocked.
 
+## Costs, limits and AI comparisons
+
+**Every AI call is recorded with its estimated cost** (`AiUsage` table,
+`src/usage/usageService.js`): the first answer, continuations, repairs and
+visual checks, including calls of runs that later fail or are cancelled (they
+were billed too). Cost = tokens × the model's price per million tokens
+(`src/ai/pricing.js`): from `AI_PRICES`, then the catalogue
+(`src/ai/catalog.js`), then OpenRouter's live price list. A model without a
+known price is recorded without a cost and reported as such. Each version
+shows its cost in the chat ("≈ $0.04 AI cost" / "on your key").
+
+**Usage page** (`/usage`, `GET /usage?month=2026-11`): the month's spending by
+day, by AI, by project and by person. Personal workspaces and team admins only
+(`usage:read`).
+
+**Two monthly limits** (calendar months, UTC), checked when a generation starts:
+
+| Limit | Set by | Applies to |
+| --- | --- | --- |
+| Included AI: `AI_INCLUDED_MONTHLY_USD` (default 5) | you (env) | runs on your platform keys; a workspace's own keys are never limited by it |
+| Spending limit (`PUT /usage/limit { "monthlyLimitUsd": 20 }`) | the workspace's admins | all of the workspace's AI runs |
+
+Over a limit, starting a generation answers 402 with what to do next. The run
+that crosses a limit still finishes. The demo AI is always free.
+
+**AI comparisons** (`src/compare/`, "Compare AIs" in the workspace): the same
+screenshots and instructions go to 2-4 AIs at once. Each run is a generation
+job of type `comparison` that keeps its result on the job, not as a version,
+and doesn't block or change the project. For each run: a live preview, design
+match (the render vs the first screenshot, shrunk to 48 px wide and compared
+colour by colour: a rough measure of layout and colours), the SEO,
+accessibility and speed scores, time and cost. "Use this one" makes a run the
+newest version.
+
+| Endpoint | |
+| --- | --- |
+| `POST /projects/:id/comparisons` | `{ assetIds, prompt, models: [{ provider, model }] }` (2-4) |
+| `GET /projects/:id/comparisons[/:comparisonId]` | latest 10, or one with its runs |
+| `GET …/comparisons/:cid/runs/:jobId/files` | a finished run's files (preview) |
+| `POST …/comparisons/:cid/runs/:jobId/use` | make it a version (idempotent) |
+
+**Recommended AI** (`src/compare/recommend.js`): finished comparison runs of
+the last 90 days, across the platform (scores and costs only), rank each model
+by quality (60% design match, 40% average score; at least 3 runs). The AI
+picker marks the cheapest model within 3 points of the best as
+"★ recommended", among the AIs the workspace can use. In development the demo
+has two variants (`mock`, `mock-dark`) so comparisons can be tried without
+keys; the demo never counts towards the recommendation.
+
 ## Permissions, audit log and rate limits
 
 ### Permissions

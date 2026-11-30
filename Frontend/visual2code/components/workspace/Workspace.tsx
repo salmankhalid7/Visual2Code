@@ -28,6 +28,7 @@ import { ChatPanel, type Attachment } from "./ChatPanel";
 import { FileTree } from "./FileTree";
 import { Preview } from "./Preview";
 import { SeoPanel } from "./SeoPanel";
+import { ComparePanel } from "./ComparePanel";
 
 // Monaco touches `window` on import, so it only loads in the browser.
 const CodeEditor = dynamic(() => import("./CodeEditor").then((m) => m.CodeEditor), {
@@ -83,6 +84,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<"restoring" | "downloading" | null>(null);
   const [seoOpen, setSeoOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const original = useMemo(() => toMap(current), [current]);
   const files = useMemo(() => (current ? { ...original, ...drafts } : null), [current, original, drafts]);
@@ -323,6 +325,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               {busy === "restoring" ? "Restoring…" : `Restore v${current.number}`}
             </button>
           )}
+          {project && (
+            <button
+              onClick={() => setCompareOpen(true)}
+              title="Send the same design to several AIs and compare the results"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Compare AIs
+            </button>
+          )}
           {current && (
             <button
               onClick={() => setSeoOpen(true)}
@@ -425,6 +436,19 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           <Preview files={files} />
         </div>
       </main>
+
+      {compareOpen && project && (
+        <ComparePanel
+          projectId={projectId}
+          assets={project.assets}
+          canEdit={canEdit}
+          useBlockedReason={dirty ? "Save or discard your code edits first." : null}
+          onUsed={async () => {
+            await refresh(true);
+          }}
+          onClose={() => setCompareOpen(false)}
+        />
+      )}
 
       {seoOpen && current && (
         <SeoPanel

@@ -56,6 +56,9 @@ export async function submitGenerationJob(body, idempotencyKey, context = {}) {
         input,
         userId: context.userId,
         projectId: context.projectId,
+        // "comparison" runs belong to an AI comparison (src/compare/).
+        ...(context.type ? { type: context.type } : {}),
+        ...(context.comparisonId ? { comparisonId: context.comparisonId } : {}),
       },
     });
   } catch (error) {

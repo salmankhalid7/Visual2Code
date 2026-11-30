@@ -5,6 +5,7 @@ import meRoutes from './auth/meRoutes.js';
 import { createAiRouter } from './ai/aiRoutes.js';
 import generationRoutes from './jobs/generationRoutes.js';
 import { createProjectRouter } from './projects/projectRoutes.js';
+import { createUsageRouter } from './usage/usageRoutes.js';
 import { env } from './env.js';
 import { logger } from './lib/logger.js';
 import { redactSecrets } from './lib/redact.js';
@@ -81,6 +82,7 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
             { name: 'key-check', limit: 20, windowSeconds: HOUR, key: byUser, message: 'Too many key checks. Please try again in an hour.' },
         ]),
     }));
+    app.use('/usage', ...signedIn, jsonBody(), createUsageRouter());
     app.use(['/me', '/audit-events'], ...signedIn);
     app.use(meRoutes);
 

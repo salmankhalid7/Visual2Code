@@ -17,7 +17,8 @@ export const AI_PROVIDERS = Object.freeze({
     models: [
       { id: "claude-opus-5-5", label: "Claude Opus 5.5", tier: "best", vision: true, price: { input: 4, output: 20 } },
       { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", tier: "balanced", vision: true, price: { input: 2, output: 10 } },
-      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", tier: "fast", vision: true, price: { input: 0.1, output: 0.5 } },
+      // Haiku costs more for prompts over 100K tokens.
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", tier: "fast", vision: true, price: { input: 0.1, output: 0.5, above: { tokens: 100_000, input: 0.5, output: 2.5 } } },
     ],
   },
   openai: {
@@ -73,7 +74,10 @@ export const MOCK_PROVIDER = Object.freeze({
   description: "A fixed sample page, for trying the app without an AI key.",
   keyUrl: null,
   defaultModel: "mock",
-  models: [{ id: "mock", label: "Demo (no AI)", tier: "fast", vision: true }],
+  models: [
+    { id: "mock", label: "Demo (no AI)", tier: "fast", vision: true },
+    { id: "mock-dark", label: "Demo, dark (no AI)", tier: "fast", vision: true },
+  ],
 });
 
 // Model IDs as providers write them: letters, digits and . _ - / : only.

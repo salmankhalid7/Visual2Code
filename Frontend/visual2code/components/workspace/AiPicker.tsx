@@ -40,12 +40,13 @@ export function AiPicker({
 }) {
   const [providers, setProviders] = useState<AiProvider[] | null>(null);
   const [choice, setChoice] = useState<AiChoice | null>(null);
+  const [recommended, setRecommended] = useState<AiChoice | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     getAiProviders().then(
-      async ({ default: fallback, providers: all }) => {
+      async ({ default: fallback, providers: all, recommended: best }) => {
         // OpenRouter has no fixed list: load its live one (image-capable first).
         const withModels = await Promise.all(all.filter((p) => p.available).map(async (provider) => {
           if (provider.models.length > 0) return provider;
@@ -60,6 +61,7 @@ export function AiPicker({
         if (!active) return;
         const usable = withModels.filter((p) => p.models.length > 0);
         setProviders(usable);
+        setRecommended(best ? { provider: best.provider, model: best.model } : null);
         const saved = readSaved();
         const savedOk = saved && usable.some((p) => p.id === saved.provider && p.models.some((m) => m.id === saved.model));
         const initial = savedOk ? saved : fallback;
@@ -112,6 +114,7 @@ export function AiPicker({
               <option key={model.id} value={`${provider.id}::${model.id}`} disabled={blind(model)}>
                 {model.label}
                 {model.tier ? ` · ${TIER_LABEL[model.tier]}` : ""}
+                {recommended?.provider === provider.id && recommended.model === model.id ? " · ★ recommended" : ""}
                 {blind(model) ? " · can't read images" : ""}
               </option>
             ))}

@@ -48,7 +48,7 @@ export function createProviderClient({
   mockDelayMs = env.mockGenerationDelayMs,
   fetchImpl,
 }) {
-  if (provider === "mock") return createMockProvider({ delayMs: mockDelayMs });
+  if (provider === "mock") return createMockProvider({ delayMs: mockDelayMs, model });
   if (provider === "anthropic") {
     return createAnthropicProvider({ apiKey, model, maxOutputTokens: maxOutputTokens ?? ANTHROPIC_MAX_OUTPUT_TOKENS, timeoutMs });
   }
