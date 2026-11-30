@@ -11,6 +11,7 @@ import {
   checkHtmlProject,
   htmlSeoFiles,
 } from "./html.js";
+import { VUE_FILE_RULES, VUE_PROMPT_PARTS, VUE_SCAFFOLD, buildVuePreviewPage, checkVueProject, vueSeoFiles } from "./vue.js";
 
 /**
  * The technologies a project can be generated in. Each stack supplies:
@@ -56,7 +57,21 @@ export const STACKS = Object.freeze({
     prerender: false,
     seoFiles: (files, settings, options) => htmlSeoFiles(files, settings, options),
   }),
-  vue: Object.freeze({ id: "vue", label: "Vue", framework: "VUE", description: "Coming soon.", available: false }),
+  vue: Object.freeze({
+    id: "vue",
+    label: "Vue",
+    framework: "VUE",
+    description: "Interactive pages and apps with Vue single-file components. Approachable and fast.",
+    available: true,
+    scaffold: VUE_SCAFFOLD,
+    rules: VUE_FILE_RULES,
+    prompt: VUE_PROMPT_PARTS,
+    check: (files) => checkVueProject(files),
+    previewPage: (files) => buildVuePreviewPage(files),
+    rootSelector: "#app",
+    prerender: true,
+    seoFiles: (files, settings, options) => vueSeoFiles(files, settings, options),
+  }),
   angular: Object.freeze({ id: "angular", label: "Angular", framework: "ANGULAR", description: "Coming soon.", available: false }),
 });
 

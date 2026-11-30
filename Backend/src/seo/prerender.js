@@ -18,12 +18,12 @@ export async function prerenderProject(files, { executablePath, stack = DEFAULT_
     async (page) => {
       // Stacks whose pages are already HTML (stack.prerender false) only
       // need the social image.
-      const html = !stack.prerender ? "" : await page.evaluate(() => {
-        const root = document.getElementById("root")?.cloneNode(true);
+      const html = !stack.prerender ? "" : await page.evaluate((rootSelector) => {
+        const root = document.querySelector(rootSelector)?.cloneNode(true);
         if (!root) return "";
         root.querySelectorAll("script, iframe, object, embed").forEach((node) => node.remove());
         return root.innerHTML;
-      });
+      }, stack.rootSelector);
       const socialImage = await page.screenshot({ type: "jpeg", quality: 82, clip: { x: 0, y: 0, width: 1200, height: 630 } });
       return { html, socialImage };
     },

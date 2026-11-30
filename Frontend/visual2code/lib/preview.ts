@@ -305,3 +305,15 @@ ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(h
 export function buildStackPreview(files: Record<string, string>, stack: string, page?: string): PreviewBuild {
   return stack === "html" ? buildHtmlPreview(files, page) : buildPreviewHtml(files);
 }
+
+/**
+ * Like buildStackPreview, for every stack: Vue's compiler is large, so it
+ * loads (once) only when a Vue project is previewed.
+ */
+export async function buildStackPreviewAsync(files: Record<string, string>, stack: string, page?: string): Promise<PreviewBuild> {
+  if (stack === "vue") {
+    const { buildVuePreview } = await import("./vuePreview");
+    return buildVuePreview(files);
+  }
+  return buildStackPreview(files, stack, page);
+}

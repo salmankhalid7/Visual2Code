@@ -6,7 +6,8 @@ import { useRef, useSyncExternalStore } from "react";
 function languageFor(path: string): string {
   if (path.endsWith(".css")) return "css";
   if (path.endsWith(".json")) return "json";
-  if (path.endsWith(".html")) return "html";
+  // Monaco has no Vue mode; a .vue file is HTML with <script> and <style>.
+  if (path.endsWith(".html") || path.endsWith(".vue")) return "html";
   return "javascript"; // .js and .jsx
 }
 

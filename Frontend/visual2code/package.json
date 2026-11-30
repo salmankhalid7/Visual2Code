@@ -11,10 +11,12 @@
   "dependencies": {
     "@clerk/nextjs": "^7.10.10",
     "@monaco-editor/react": "^4.7.0",
+    "@vue/compiler-sfc": "^3.5.46",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "sucrase": "^3.35.1"
+    "sucrase": "^3.35.1",
+    "vue": "^3.5.46"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

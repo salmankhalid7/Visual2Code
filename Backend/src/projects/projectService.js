@@ -580,7 +580,7 @@ function exportReadme(project, version, { prerendered = false, settings, stack }
   return `# ${project.name}
 
 Exported from Visual2Code (version ${version.number}, ${version.createdAt.toISOString().slice(0, 10)}).
-${stack?.id === "html" ? "A plain HTML + Tailwind CSS site, built with Vite." : "A React + Vite + Tailwind CSS project."}
+${{ html: "A plain HTML + Tailwind CSS site, built with Vite.", vue: "A Vue + Vite + Tailwind CSS project." }[stack?.id] ?? "A React + Vite + Tailwind CSS project."}
 
 ## Run it
 

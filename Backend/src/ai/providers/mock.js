@@ -28,7 +28,9 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
         onText?.(text);
         return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
       }
-      const text = stackId === "html" ? htmlProject({ dark, imageCount, request }) : `Here is the project.
+      const text = stackId === "html" ? htmlProject({ dark, imageCount, request })
+        : stackId === "vue" ? vueProject({ dark, imageCount, request })
+          : `Here is the project.
 
 <file path="src/App.jsx">
 import Hero from "./components/Hero.jsx";
@@ -105,6 +107,48 @@ function htmlProject({ dark, imageCount, request }) {
 document.getElementById("greet")?.addEventListener("click", (event) => {
   event.currentTarget.textContent = "Hello!";
 });
+</file>
+
+<seo>{"siteName": "Mock Studio", "title": "Mock Studio – sample page from Visual2Code", "description": "A sample page generated without an AI key, so you can try Visual2Code's editor, preview, versions and SEO settings before connecting an AI.", "businessType": "website", "themeColor": "#0f172a", "language": "en"}</seo>`;
+}
+
+/** The demo page as a Vue project (Vue stack). */
+function vueProject({ dark, imageCount, request }) {
+  const safe = JSON.stringify(request || "none");
+  return `Here is the project.
+
+<file path="src/App.vue">
+<script setup>
+import Hero from "./components/Hero.vue";
+</script>
+
+<template>
+  <main class="min-h-screen ${dark ? "bg-slate-900 text-white" : "bg-slate-50 text-slate-900"}">
+    <Hero />
+  </main>
+</template>
+</file>
+
+<file path="src/components/Hero.vue">
+<script setup>
+import { ref } from "vue";
+import { Sparkles } from "lucide-vue-next";
+
+const greeted = ref(false);
+const request = ${safe};
+</script>
+
+<template>
+  <section class="mx-auto max-w-3xl px-6 py-24 text-center">
+    <Sparkles class="mx-auto size-8" aria-hidden="true" />
+    <h1 class="mt-4 text-4xl font-bold tracking-tight sm:text-5xl">Mock generation</h1>
+    <p class="mt-4 text-lg text-slate-600">Built from ${imageCount} reference image${imageCount === 1 ? "" : "s"} with Vue. Set AI_PROVIDER to use a real model.</p>
+    <p class="mt-6 text-sm text-slate-500">Last request: {{ request }}</p>
+    <button type="button" id="greet" class="mt-8 rounded-md bg-slate-900 px-4 py-2 text-white" @click="greeted = true">
+      {{ greeted ? "Hello!" : "Say hello" }}
+    </button>
+  </section>
+</template>
 </file>
 
 <seo>{"siteName": "Mock Studio", "title": "Mock Studio – sample page from Visual2Code", "description": "A sample page generated without an AI key, so you can try Visual2Code's editor, preview, versions and SEO settings before connecting an AI.", "businessType": "website", "themeColor": "#0f172a", "language": "en"}</seo>`;

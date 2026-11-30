@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { STACKS, projectStackInfo, stackChoices, stackOfProject, stackPending } from "../src/stacks/index.js";
 import { HTML_FILE_RULES, checkHtmlProject, htmlSeoFiles } from "../src/stacks/html.js";
+import { VUE_FILE_RULES, checkVueProject, compileVueFile } from "../src/stacks/vue.js";
 import { chooseStack, parseStackChoice } from "../src/stacks/choose.js";
 import { GeneratedOutputError, applyModelEdit, normaliseGeneratedPath, splitSourceFiles, validateSourceFiles } from "../src/generation/parseFiles.js";
 import { runGeneration } from "../src/generation/pipeline.js";
@@ -116,10 +117,80 @@ test("beginner mode: the AI's answer picks the stack; unclear answers fall back 
 
 test("projects: stack info and choices", () => {
   assert.equal(stackOfProject({ framework: "VANILLA" }).id, "html");
-  assert.equal(stackOfProject({ framework: "VUE" }).id, "react", "an unavailable stack falls back to React");
+  assert.equal(stackOfProject({ framework: "VUE" }).id, "vue");
+  assert.equal(stackOfProject({ framework: "ANGULAR" }).id, "react", "an unavailable stack falls back to React");
   assert.deepEqual(projectStackInfo({ framework: "REACT", settings: { stack: { mode: "auto", chosenBy: null } } }), { stack: "auto", stackChosenBy: null });
   assert.deepEqual(projectStackInfo({ framework: "VANILLA", settings: { stack: { mode: "auto", chosenBy: "ai" } } }), { stack: "html", stackChosenBy: "ai" });
   assert.deepEqual(projectStackInfo({ framework: "REACT", settings: {} }), { stack: "react", stackChosenBy: "user" }, "older projects");
   assert.equal(stackPending({ settings: { stack: { mode: "auto" } } }), true);
-  assert.deepEqual(stackChoices().map((c) => [c.id, c.available]), [["auto", true], ["react", true], ["html", true], ["vue", false], ["angular", false]]);
+  assert.deepEqual(stackChoices().map((c) => [c.id, c.available]), [["auto", true], ["react", true], ["html", true], ["vue", true], ["angular", false]]);
+});
+
+const VUE_APP = `<script setup>
+import { ref } from "vue";
+import { Menu } from "lucide-vue-next";
+import Card from "./components/Card.vue";
+const open = ref(false);
+</script>
+
+<template>
+  <main><h1>Hi</h1><button type="button" aria-label="Menu" @click="open = !open"><Menu class="size-5" /></button><Card title="A" /></main>
+</template>
+`;
+const VUE_CARD = `<script setup>
+defineProps({ title: String });
+</script>
+
+<template><article class="card"><h2>{{ title }}</h2></article></template>
+
+<style scoped>
+.card { padding: 1rem; }
+</style>
+`;
+
+test("Vue stack: .vue/.js/.css under src/; App.vue and index.css required; main.js fixed", () => {
+  for (const ok of ["src/App.vue", "src/components/Card.vue", "src/lib/format.js", "src/index.css"]) {
+    assert.equal(normaliseGeneratedPath(ok, VUE_FILE_RULES), ok);
+  }
+  for (const bad of ["App.vue", "src/App.jsx", "src/x.ts", "index.html"]) {
+    assert.throws(() => normaliseGeneratedPath(bad, VUE_FILE_RULES), GeneratedOutputError, bad);
+  }
+  assert.throws(() => validateSourceFiles({ "src/main.js": "x", "src/App.vue": VUE_APP }, { rules: VUE_FILE_RULES }), /cannot be changed/);
+  assert.throws(() => validateSourceFiles({ "src/index.css": "" }, { complete: true, rules: VUE_FILE_RULES }), /src\/App.vue/);
+  const { source } = splitSourceFiles(STACKS.vue.scaffold, VUE_FILE_RULES);
+  assert.deepEqual(Object.keys(source), ["src/index.css"]);
+});
+
+test("Vue compile: templates become render functions; scoped styles are tagged", () => {
+  const card = compileVueFile("src/components/Card.vue", VUE_CARD);
+  assert.deepEqual(card.errors, []);
+  assert.match(card.code, /export default __sfc__/);
+  assert.match(card.code, /__scopeId = "data-v-[0-9a-f]{8}"/);
+  assert.match(card.css, /\.card\[data-v-[0-9a-f]{8}\]/);
+  const broken = compileVueFile("src/App.vue", "<template><div v-if=\"\">x</div></template>");
+  assert.match(broken.errors[0].message, /v-if/);
+  assert.equal(broken.errors[0].line, 1);
+});
+
+test("Vue check: builds; reports missing components, made-up icons and packages", async () => {
+  const files = { ...STACKS.vue.scaffold, "src/App.vue": VUE_APP, "src/components/Card.vue": VUE_CARD };
+  assert.deepEqual(await checkVueProject(files), { ok: true });
+
+  const missing = await checkVueProject({ ...files, "src/components/Card.vue": undefined });
+  assert.equal(missing.ok, false);
+  const icon = await checkVueProject({ ...files, "src/App.vue": VUE_APP.replace("{ Menu }", "{ Menu, NotARealIcon }") });
+  assert.match(icon.errors[0].message, /NotARealIcon/);
+  const pkg = await checkVueProject({ ...files, "src/App.vue": VUE_APP.replace('import { ref } from "vue";', 'import { ref } from "vue";\nimport axios from "axios";') });
+  assert.match(pkg.errors[0].message, /isn't installed/);
+});
+
+test("a whole Vue generation with the demo AI, preview and SEO page", async () => {
+  const result = await runGeneration({ provider: createMockProvider(), stack: STACKS.vue, base: null, images: [], prompt: "a bakery" });
+  assert.ok(result.files["src/App.vue"] && result.files["src/components/Hero.vue"]);
+  assert.equal(result.pipeline.repairs, 0);
+  const preview = await STACKS.vue.previewPage(result.files);
+  assert.match(preview, /<div id="app"><\/div>/);
+  const seo = STACKS.vue.seoFiles(result.files, defaultSeoSettings({ name: "x" }), { prerendered: "<h1>x</h1>" });
+  assert.match(seo["index.html"], /<div id="app"><h1>x<\/h1><\/div>/);
+  assert.match(seo["index.html"], /src="\/src\/main.js"/);
 });

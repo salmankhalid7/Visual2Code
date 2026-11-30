@@ -430,10 +430,11 @@ server's headless browser, and the SEO files of an export.
 | --- | --- | --- | --- |
 | `react` (default) | `src/**/*.{jsx,js,css}`, `src/App.jsx` required | esbuild bundle of `src/main.jsx` (imports, exports, lucide icons) | Vite + React; page pre-rendered into `index.html` |
 | `html` | top-level `*.html` pages (`index.html` required), `src/**/*.{js,css}` | every page is a document, every linked page/script/stylesheet exists, every script compiles (no packages) | Vite multi-page site; SEO tags injected into every page |
-| `vue`, `angular` | coming next | | |
+| `vue` | `src/**/*.{vue,js,css}` (`<script setup>`, plain JS), `src/App.vue` required | every `.vue` file compiled with Vue's compiler (`vue/compiler-sfc`), then an esbuild bundle of `src/main.js` (imports, lucide-vue-next icons, no other packages) | Vite + Vue; page pre-rendered into `#app` |
+| `angular` | coming next | | |
 
 **Choosing.** `POST /projects { "name": "…", "stack": "html" }` (`auto`,
-`react`, `html`; the old `framework` field still works). `GET /stacks` lists
+`react`, `html`, `vue`; the old `framework` field still works). `GET /stacks` lists
 the choices. `PUT /projects/:id/stack { "stack": "react" }` changes it while
 the project has no version yet (409 after that).
 
@@ -441,7 +442,12 @@ the project has no version yet (409 after that).
 picks the stack from the screenshots and request (`src/stacks/choose.js`): one
 short call, billed like any other (`purpose: "choose_stack"`). Sites that
 mostly present information get HTML; interactive apps get React; unclear or
-failed answers fall back to HTML. The choice is saved on the project
+failed answers fall back to HTML. (Vue is picked by people, not by the AI.)
+
+**Previews.** The server's headless browser gets a bundled page from
+`stack.previewPage`; the workspace builds its own in the browser
+(`Frontend/visual2code/lib/preview.ts`, and `lib/vuePreview.ts`, which loads
+Vue's browser compiler only for Vue projects). The choice is saved on the project
 (`stackChosenBy: "ai"`). In an AI comparison each run picks for itself, and
 "Use this one" gives the project that run's stack.
 

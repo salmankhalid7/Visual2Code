@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   assetUrl,
   cancelGeneration,
@@ -15,7 +15,7 @@ import {
   type Comparison,
   type ComparisonRun,
 } from "@/lib/api";
-import { buildStackPreview } from "@/lib/preview";
+import { buildStackPreviewAsync } from "@/lib/preview";
 import { STACK_LABEL } from "@/lib/stacks";
 
 const POLL_MS = 1500;
@@ -339,7 +339,7 @@ function RunCard({ projectId, comparisonId, run, chosen, highlights, canEdit, us
   useBlockedReason: string | null;
   onUsed: (jobId: string, versionId: string) => Promise<void>;
 }) {
-  const [files, setFiles] = useState<Record<string, string> | null>(null);
+  const [html, setHtml] = useState<string | null>(null);
   const [using, setUsing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -356,13 +356,15 @@ function RunCard({ projectId, comparisonId, run, chosen, highlights, canEdit, us
     }
   }
 
+  // Once finished: load the run's files and build its preview in its stack.
   useEffect(() => {
     if (status !== "completed") return;
     let active = true;
-    getComparisonRunFiles(projectId, comparisonId, run.jobId).then((f) => active && setFiles(f), () => {});
+    getComparisonRunFiles(projectId, comparisonId, run.jobId)
+      .then((files) => buildStackPreviewAsync(files, run.stack ?? "react"))
+      .then((built) => active && setHtml(built.html), () => {});
     return () => { active = false; };
-  }, [projectId, comparisonId, run.jobId, status]);
-  const html = useMemo(() => (files ? buildStackPreview(files, run.stack ?? "react").html : null), [files, run.stack]);
+  }, [projectId, comparisonId, run.jobId, run.stack, status]);
 
   async function use() {
     setUsing(true);

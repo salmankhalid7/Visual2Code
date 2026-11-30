@@ -43,7 +43,7 @@ const POLL_MS = 1000;
 
 /** The file to open first: the page component (React) or the home page (HTML). */
 function firstFile(paths: string[]): string {
-  return paths.includes("src/App.jsx") ? "src/App.jsx" : paths.includes("index.html") ? "index.html" : paths[0] ?? "";
+  return ["src/App.jsx", "src/App.vue", "index.html"].find((file) => paths.includes(file)) ?? paths[0] ?? "";
 }
 
 function toMap(version: VersionWithFiles | null): Record<string, string> {

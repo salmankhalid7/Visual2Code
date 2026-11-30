@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { buildStackPreview, htmlPages } from "@/lib/preview";
+import { buildStackPreviewAsync, htmlPages, type PreviewBuild } from "@/lib/preview";
 
 const VIEWPORTS = {
   desktop: { label: "Desktop", width: "100%" },
@@ -30,7 +30,19 @@ export function Preview({ files, stack = "react" }: { files: Record<string, stri
 
   const pages = useMemo(() => (stack === "html" && debounced ? htmlPages(debounced) : []), [stack, debounced]);
   const shownPage = pages.includes(page) ? page : "index.html";
-  const build = useMemo(() => (debounced ? buildStackPreview(debounced, stack, shownPage) : null), [debounced, stack, shownPage]);
+  // Built asynchronously (a Vue project first loads Vue's compiler). The
+  // last build stays on screen until the next one is ready.
+  const [built, setBuilt] = useState<PreviewBuild | null>(null);
+  useEffect(() => {
+    if (!debounced) return;
+    let active = true;
+    buildStackPreviewAsync(debounced, stack, shownPage).then(
+      (result) => active && setBuilt(result),
+      (error) => active && setBuilt({ html: `<pre style="color:#991b1b;padding:16px">${String(error?.message ?? error).replace(/</g, "&lt;")}</pre>`, errors: [String(error)] }),
+    );
+    return () => { active = false; };
+  }, [debounced, stack, shownPage]);
+  const build = debounced ? built : null;
 
   // A loaded build posts "ready" (clearing the error) or "error"; no reset needed here.
   useEffect(() => {

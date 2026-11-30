@@ -20,10 +20,11 @@ const HTML_PAGE = /^[a-z0-9][a-z0-9-]*\.html$/i;
 /** Whether a file is the project's own code (editable) or fixed scaffold. */
 export function isEditableFile(path: string, stack: ProjectStack): boolean {
   if (stack === "html") return HTML_PAGE.test(path) || path.startsWith("src/");
+  if (stack === "vue") return path.startsWith("src/") && path !== "src/main.js";
   return path.startsWith("src/") && path !== "src/main.jsx";
 }
 
 /** The file to open first. */
 export function mainFile(stack: ProjectStack): string {
-  return stack === "html" ? "index.html" : "src/App.jsx";
+  return stack === "html" ? "index.html" : stack === "vue" ? "src/App.vue" : "src/App.jsx";
 }
