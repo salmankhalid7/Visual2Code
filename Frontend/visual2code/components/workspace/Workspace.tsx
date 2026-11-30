@@ -27,6 +27,7 @@ import { StatusBadge } from "../StatusBadge";
 import { ChatPanel, type Attachment } from "./ChatPanel";
 import { FileTree } from "./FileTree";
 import { Preview } from "./Preview";
+import { SeoPanel } from "./SeoPanel";
 
 // Monaco touches `window` on import, so it only loads in the browser.
 const CodeEditor = dynamic(() => import("./CodeEditor").then((m) => m.CodeEditor), {
@@ -81,6 +82,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<"restoring" | "downloading" | null>(null);
+  const [seoOpen, setSeoOpen] = useState(false);
 
   const original = useMemo(() => toMap(current), [current]);
   const files = useMemo(() => (current ? { ...original, ...drafts } : null), [current, original, drafts]);
@@ -321,6 +323,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               {busy === "restoring" ? "Restoring…" : `Restore v${current.number}`}
             </button>
           )}
+          {current && (
+            <button
+              onClick={() => setSeoOpen(true)}
+              title="Search, accessibility and speed score, and how the site appears in Google"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              SEO &amp; speed
+            </button>
+          )}
           {current && canExport && (
             <button
               onClick={() => void download()}
@@ -414,6 +425,17 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           <Preview files={files} />
         </div>
       </main>
+
+      {seoOpen && current && (
+        <SeoPanel
+          projectId={projectId}
+          versionId={current.id}
+          canEdit={canEdit}
+          fixBlockedReason={job ? "Wait for the AI to finish first." : blockedReason}
+          onFixWithAi={(prompt) => send(prompt, [], null)}
+          onClose={() => setSeoOpen(false)}
+        />
+      )}
     </div>
   );
 }

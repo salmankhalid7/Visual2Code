@@ -66,6 +66,8 @@ export async function runGeneration({
     ? { system: REACT_EDIT_SYSTEM_PROMPT, content: buildEditContent({ files: base.source, images, instructions: prompt }) }
     : { system: REACT_SYSTEM_PROMPT, content: buildGenerationContent({ images, instructions: prompt }) });
   let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated });
+  // The AI's SEO suggestions for a new page (prompt.js asks for a <seo> block).
+  const seo = base ? null : readSeoBlock(output.text);
 
   // 2. Cut off: keep what arrived complete and ask for the rest.
   let continuations = 0;
@@ -166,6 +168,7 @@ export async function runGeneration({
     model: calls.at(-1)?.model ?? provider.model,
     usage,
     pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck },
+    seo,
   };
 }
 
@@ -195,4 +198,16 @@ function describeChanges(before, after) {
     changedFiles: Object.keys(after).filter((filePath) => after[filePath] !== before[filePath]).sort(),
     deletedFiles: Object.keys(before).filter((filePath) => !(filePath in after)).sort(),
   };
+}
+
+/** The JSON in an answer's <seo>…</seo> block, or null if absent or invalid. */
+export function readSeoBlock(text) {
+  const match = /<seo>\s*([\s\S]*?)\s*<\/seo>/i.exec(text);
+  if (!match) return null;
+  try {
+    const value = JSON.parse(match[1]);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
 }

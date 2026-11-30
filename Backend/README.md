@@ -418,6 +418,50 @@ whether retrying can help:
 | Busy (429), 5xx, network, timeout | "Gemini is busy right now. Retrying shortly." | yes |
 | AI declined (refusal) | "Claude declined to build this page…" | no |
 
+## SEO, accessibility and speed
+
+Every page is built to be found and to load fast, without the user needing to
+know what "meta tags" are.
+
+**In the code.** The system prompt (`src/generation/prompt.js`) requires one
+`<h1>`, ordered headings, landmarks, alt text, image sizes, lazy loading below
+the first screen, labelled buttons and form fields, and no unused imports.
+
+**SEO settings** (`src/seo/seoSettings.js`, stored in `project.settings.seo`):
+site name, title, description, web address, language, site type
+(website, organisation, local business, product, blog, portfolio), brand
+colour, social image, phone and address. The AI suggests them from the
+screenshot (its `<seo>{…}</seo>` block, cleaned by `cleanAiSuggestion`); once
+the user saves the form (`PUT /projects/:id/seo`) the AI no longer changes them.
+They're project-wide, so changing them needs no regeneration.
+
+**In the exported ZIP** (`src/seo/seoFiles.js`, `src/seo/prerender.js`):
+
+- `index.html` with title, description, canonical, Open Graph and Twitter
+  tags, theme colour, favicon, JSON-LD structured data (schema.org type from
+  the site type) and `<html lang>`.
+- The page's markup pre-rendered into `#root`, so crawlers that don't run
+  JavaScript see the content, and `public/og-image.jpg` (1200×630) for link
+  previews when no social image is set.
+- `public/robots.txt`, `public/favicon.svg`, and `public/sitemap.xml` when a
+  web address is set.
+
+**The score** (`src/seo/audit.js`): after each generation the page is opened
+once in the browser and its facts are stored on the version
+(`meta.pageFacts`). `GET /projects/:id/versions/:versionId/audit` turns them,
+with the current SEO settings, into three scores (SEO, accessibility,
+performance, 0–100) and a list of checks in plain words. Each failed check is
+fixed either in the code (`fixPrompt` holds instructions for an AI edit: the
+**Fix with AI** button) or in the settings. Versions without facts (hand
+edits, older versions) are checked on first request. Pre-rendering and scoring
+need Chromium (see `CHROMIUM_PATH`); without it exports skip pre-rendering and
+the score endpoint answers 503.
+
+**The renderer is locked down** (`src/generation/renderPreview.js`): Chromium
+runs with its sandbox (see `RENDERER_ALLOW_NO_SANDBOX`) and AI-written code may
+only reach `cdn.jsdelivr.net`, Google Fonts and `placehold.co`. Requests to this
+API, localhost, private networks or cloud metadata addresses are blocked.
+
 ## Permissions, audit log and rate limits
 
 ### Permissions

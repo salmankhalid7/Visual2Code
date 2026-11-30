@@ -9,6 +9,8 @@ import { loadCredentialKey } from "../ai/credentials.js";
 import { GenerationCancelledError, permanentProviderError } from "../ai/errors.js";
 import { createLiveTracker } from "../generation/liveTracker.js";
 import { findBrowser, renderProject } from "../generation/renderPreview.js";
+import { cleanAiSuggestion, seoSettingsOf } from "../seo/seoSettings.js";
+import { collectPageFacts } from "../seo/audit.js";
 import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
@@ -69,6 +71,27 @@ async function loadImages(record) {
     const buffer = await readStoredFile(asset.storageKey);
     return { mimeType: asset.mimeType, label: asset.label, base64: buffer.toString("base64") };
   }));
+}
+
+/**
+ * Fills the project's SEO settings with the AI's suggestions, unless the
+ * user has saved the SEO form (then theirs win). Never fails the job.
+ */
+async function applySeoSuggestion(projectId, suggestion) {
+  if (!suggestion) return;
+  try {
+    const project = await prisma.project.findUnique({ where: { id: projectId } });
+    const current = seoSettingsOf(project);
+    if (current.source === "user") return;
+    const cleaned = cleanAiSuggestion(suggestion, current);
+    if (!cleaned) return;
+    await prisma.project.update({
+      where: { id: projectId },
+      data: { settings: { ...(project.settings ?? {}), seo: { ...cleaned, source: "ai", updatedAt: new Date().toISOString() } } },
+    });
+  } catch (error) {
+    log.warn("Could not save the AI's SEO suggestions", { projectId, error: error?.message });
+  }
 }
 
 const MONITOR_INTERVAL_MS = 750;
@@ -144,13 +167,26 @@ let browserPath;
  * installed. Renders at desktop width, plus phone width when a reference
  * image is labelled "mobile".
  */
-function visualCheckFor(images) {
-  if (!env.aiVisualCheck) return undefined;
+function browser() {
   browserPath ??= findBrowser(env.chromiumPath) ?? false;
-  if (!browserPath) return undefined;
+  return browserPath;
+}
+
+function visualCheckFor(images) {
+  if (!env.aiVisualCheck || !browser()) return undefined;
   const widths = [{ label: "desktop", width: 1280 }];
   if (images.some((image) => image.label === "mobile")) widths.push({ label: "mobile", width: 390 });
   return { rounds: env.aiVisualCheckRounds, render: (files) => renderProject(files, { executablePath: browserPath, widths }) };
+}
+
+async function pageFactsFor(files, jobId) {
+  if (!browser()) return null;
+  try {
+    return await collectPageFacts(files, { executablePath: browser() });
+  } catch (error) {
+    log.warn("Could not check the page for the score", { jobId, error: error?.message });
+    return null;
+  }
 }
 
 async function processProjectJob(job, record, provider) {
@@ -216,6 +252,10 @@ async function processProjectJob(job, record, provider) {
     // How many AI calls it took, and whether answers were continued or repaired.
     pipeline: result.pipeline,
   };
+  // What's on the rendered page, for the SEO / accessibility / speed score
+  // (src/seo/audit.js). Best effort: the version is saved either way.
+  const pageFacts = await pageFactsFor(files, record.id);
+  await applySeoSuggestion(record.projectId, result.seo);
   const version = await createProjectVersion({
     projectId: record.projectId,
     parentId: baseVersionId ?? null,
@@ -223,7 +263,7 @@ async function processProjectJob(job, record, provider) {
     prompt: prompt ?? null,
     generationJobId: record.id,
     createdById: record.userId,
-    meta,
+    meta: pageFacts ? { ...meta, pageFacts } : meta,
     files,
   });
 

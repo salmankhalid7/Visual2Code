@@ -9,11 +9,14 @@ import {
   exportVersion,
   getAssetContent,
   getProject,
+  getSeoSettings,
+  getVersionAudit,
   getVersion,
   listProjects,
   listVersions,
   restoreVersion,
   saveManualVersion,
+  saveSeoSettings,
   startGeneration,
   uploadAsset,
 } from "./projectService.js";
@@ -93,6 +96,15 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
     res.status(created ? 202 : 200).json({ data: job });
   });
 
+  // SEO settings: { siteName, title, description, url, language,
+  // businessType, socialImageUrl, themeColor, phone, address }.
+  router.get("/:projectId/seo", async (req, res) => {
+    res.json({ data: await getSeoSettings(accessFrom(req), req.params.projectId) });
+  });
+  router.put("/:projectId/seo", async (req, res) => {
+    res.json({ data: await saveSeoSettings(accessFrom(req), req.params.projectId, req.body) });
+  });
+
   // Stop a generation that is waiting or running.
   router.post("/:projectId/generations/:jobId/cancel", async (req, res) => {
     res.json({ data: await cancelProjectGeneration(accessFrom(req), req.params.projectId, req.params.jobId) });
@@ -105,6 +117,12 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   // `latest` or a version ID; includes every file's contents.
   router.get("/:projectId/versions/:versionId", async (req, res) => {
     res.json({ data: await getVersion(accessFrom(req), req.params.projectId, req.params.versionId) });
+  });
+
+  // SEO / accessibility / speed score of a version (or `latest`). May render
+  // the page once, so it shares the export limit.
+  router.get("/:projectId/versions/:versionId/audit", exportLimit, async (req, res) => {
+    res.json({ data: await getVersionAudit(accessFrom(req), req.params.projectId, req.params.versionId) });
   });
 
   // Make an older version current again; creates a new ROLLBACK version.

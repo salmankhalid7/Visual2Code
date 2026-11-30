@@ -99,6 +99,73 @@ ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(h
 </head><body><div id="root"></div><script>${script}</script></body></html>`;
 }
 
+// The only hosts a generated page may reach while rendered on the server:
+// Tailwind's browser build, Google Fonts and the image placeholder service.
+// Everything else (this API, localhost, private networks, cloud metadata
+// addresses, any other site) is blocked, so AI-written code can't use the
+// server to make requests.
+const ALLOWED_HOSTS = new Set(["cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com", "placehold.co"]);
+
+export function isAllowedRequest(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "data:" || parsed.protocol === "blob:" || parsed.href === "about:blank") return true;
+    return parsed.protocol === "https:" && ALLOWED_HOSTS.has(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Launches Chromium with its sandbox on. If that fails (e.g. some
+ * containers), rendering is refused unless RENDERER_ALLOW_NO_SANDBOX=true
+ * says the environment is isolated some other way.
+ */
+async function launchBrowser(executablePath) {
+  const { chromium } = await import("playwright-core");
+  try {
+    return await chromium.launch({ executablePath, headless: true, chromiumSandbox: true });
+  } catch (error) {
+    if (process.env.RENDERER_ALLOW_NO_SANDBOX !== "true") {
+      throw new Error(`Chromium couldn't start with its sandbox (${String(error.message).split("\n")[0]}); set RENDERER_ALLOW_NO_SANDBOX=true only in an isolated container`);
+    }
+    return chromium.launch({ executablePath, headless: true, chromiumSandbox: false });
+  }
+}
+
+/**
+ * Opens the project in a locked-down page and runs `fn(page, { width })` for
+ * each width. Collects uncaught page errors.
+ */
+export async function withRenderedProject(files, { executablePath, widths, timeoutMs = 25_000, html }, fn) {
+  const page_html = html ?? (await buildPreviewPage(files));
+  const browser = await launchBrowser(executablePath);
+  const runtimeErrors = new Set();
+  const blocked = new Set();
+  try {
+    const results = [];
+    for (const { label, width, height = 900 } of widths) {
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, serviceWorkers: "block" });
+      await context.route("**/*", (route) => {
+        const url = route.request().url();
+        if (isAllowedRequest(url)) return route.continue();
+        blocked.add(new URL(url).host || url.slice(0, 60));
+        return route.abort("blockedbyclient");
+      });
+      const page = await context.newPage();
+      page.on("pageerror", (error) => runtimeErrors.add(String(error?.message ?? error).slice(0, 300)));
+      await page.setContent(page_html, { waitUntil: "networkidle", timeout: timeoutMs });
+      await page.evaluate(() => document.fonts?.ready);
+      await page.waitForTimeout(250);
+      results.push(await fn(page, { label, width }));
+      await context.close();
+    }
+    return { results, runtimeErrors: [...runtimeErrors], blockedHosts: [...blocked] };
+  } finally {
+    await browser.close();
+  }
+}
+
 /**
  * Screenshots a project at the given widths. Returns
  * { shots: [{ label, width, mimeType, base64 }], runtimeErrors: [string] }.
@@ -108,25 +175,10 @@ export async function renderProject(files, {
   widths = [{ label: "desktop", width: 1280 }],
   timeoutMs = 25_000,
 } = {}) {
-  const html = await buildPreviewPage(files);
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
-  try {
-    const shots = [];
-    const runtimeErrors = new Set();
-    for (const { label, width } of widths) {
-      const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
-      page.on("pageerror", (error) => runtimeErrors.add(String(error?.message ?? error).slice(0, 300)));
-      await page.setContent(html, { waitUntil: "networkidle", timeout: timeoutMs });
-      await page.evaluate(() => document.fonts?.ready);
-      await page.waitForTimeout(250);
-      const height = Math.min(await page.evaluate(() => document.documentElement.scrollHeight), MAX_PAGE_HEIGHT);
-      const buffer = await page.screenshot({ type: "jpeg", quality: 70, clip: { x: 0, y: 0, width, height: Math.max(height, 200) } });
-      shots.push({ label, width, mimeType: "image/jpeg", base64: buffer.toString("base64") });
-      await page.close();
-    }
-    return { shots, runtimeErrors: [...runtimeErrors] };
-  } finally {
-    await browser.close();
-  }
+  const { results, runtimeErrors } = await withRenderedProject(files, { executablePath, widths, timeoutMs }, async (page, { label, width }) => {
+    const height = Math.min(await page.evaluate(() => document.documentElement.scrollHeight), MAX_PAGE_HEIGHT);
+    const buffer = await page.screenshot({ type: "jpeg", quality: 70, clip: { x: 0, y: 0, width, height: Math.max(height, 200) } });
+    return { label, width, mimeType: "image/jpeg", base64: buffer.toString("base64") };
+  });
+  return { shots: results, runtimeErrors };
 }

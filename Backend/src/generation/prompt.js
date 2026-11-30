@@ -20,6 +20,14 @@ What to build:
 - Fonts: if the reference uses a recognisable typeface, load it from Google Fonts at the very top of src/index.css, before @import "tailwindcss", e.g. @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap"); then set it for the page in src/index.css with @theme { --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif; }. Keep @import "tailwindcss" in the file.
 - Split the page into a few components in src/components/ where it helps readability, one component per file. Do not add abstractions, state, routing or features the reference does not need.
 
+Search engines, speed and accessibility (the page must score well):
+- Exactly one <h1> (the page's main heading); headings go in order (h2 under h1, h3 under h2) without skipping levels.
+- Landmarks: <header>, <nav aria-label="…">, <main>, <footer>; sections with headings.
+- Every <img> has meaningful alt text (alt="" only for pure decoration), width and height attributes, and loading="lazy" unless it is in the first screen; the first-screen hero image gets fetchPriority="high".
+- Links are <a href> with readable text; actions are <button type="button">. Icon-only buttons and links get an aria-label.
+- Form fields have a <label> (or aria-label). Text has enough contrast against its background. Keep visible focus styles (focus-visible:ring).
+- No unused imports or components; no inline base64 images; no heavy effects. Keep it light.
+
 Output format, which is parsed by a program:
 - Return every file you write as:
 <file path="src/App.jsx">
@@ -29,7 +37,10 @@ Output format, which is parsed by a program:
 - Paths must be under src/. Allowed extensions: .jsx, .js, .css.
 - Do not write package.json, vite.config.js, index.html or src/main.jsx.
 - Write complete files, with no placeholders like "rest of code here".
-- Outside the <file> blocks, write at most two sentences.`;
+- Outside the <file> blocks, write at most two sentences.
+- After the files, describe the page for search engines in one block of JSON:
+<seo>{"siteName": "…", "title": "…", "description": "…", "businessType": "website", "themeColor": "#111827", "language": "en"}</seo>
+  title: up to 60 characters; description: 120 to 160 characters, a plain summary of what the page offers; businessType: one of website, organization, local_business, product, blog, portfolio; themeColor: the page's main brand colour; language: the page text's language code.`;
 
 /** Used when changing an existing project, e.g. "make the button blue". */
 export const REACT_EDIT_SYSTEM_PROMPT = `${REACT_SYSTEM_PROMPT}

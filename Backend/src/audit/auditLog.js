@@ -15,6 +15,7 @@ export const AuditAction = Object.freeze({
   GENERATION_CANCELLED: "generation.cancelled",
   VERSION_SAVED: "version.saved",
   VERSION_RESTORED: "version.restored",
+  SEO_UPDATED: "seo.updated",
   AI_KEY_CONNECTED: "ai_key.connected",
   AI_KEY_REPLACED: "ai_key.replaced",
   AI_KEY_REMOVED: "ai_key.removed",

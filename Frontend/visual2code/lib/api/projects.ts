@@ -215,3 +215,62 @@ export async function startGeneration(
 export async function getJob(jobId: string): Promise<Job> {
   return (await apiFetch<Data<Job>>(`/jobs/generation/${jobId}`)).data;
 }
+
+export type BusinessType = "website" | "organization" | "local_business" | "product" | "blog" | "portfolio";
+
+/** How the page appears in search results and link previews (whole project). */
+export type SeoSettings = {
+  siteName: string;
+  title: string;
+  description: string;
+  url: string;
+  language: string;
+  businessType: BusinessType;
+  socialImageUrl: string;
+  themeColor: string;
+  phone: string;
+  address: string;
+  /** Who filled them in last: defaults, the AI's suggestion, or the user. */
+  source?: "default" | "ai" | "user";
+};
+
+export type SeoSettingsResponse = { settings: SeoSettings; businessTypes: { id: BusinessType; label: string }[] };
+
+export async function getSeoSettings(projectId: string): Promise<SeoSettingsResponse> {
+  return (await apiFetch<Data<SeoSettingsResponse>>(`/projects/${projectId}/seo`)).data;
+}
+
+export async function saveSeoSettings(projectId: string, settings: Omit<SeoSettings, "source">): Promise<SeoSettingsResponse> {
+  return (await apiFetch<Data<SeoSettingsResponse>>(`/projects/${projectId}/seo`, {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  })).data;
+}
+
+export type AuditCategory = "seo" | "accessibility" | "performance";
+
+export type AuditCheck = {
+  category: AuditCategory;
+  id: string;
+  weight: number;
+  passed: boolean;
+  /** What's wrong, in plain words (null when passed). */
+  message: string | null;
+  /** Where it's fixed: in the code (the AI can) or in the SEO settings. */
+  fix: "code" | "settings" | null;
+};
+
+export type VersionAudit = {
+  versionId: string;
+  versionNumber: number;
+  checkedAt: string;
+  scores: Record<AuditCategory, number>;
+  checks: AuditCheck[];
+  /** Instructions for an AI edit that fixes the code problems, or null. */
+  fixPrompt: string | null;
+};
+
+/** The SEO / accessibility / speed score of a version. May take a few seconds the first time. */
+export async function getVersionAudit(projectId: string, versionId: string): Promise<VersionAudit> {
+  return (await apiFetch<Data<VersionAudit>>(`/projects/${projectId}/versions/${versionId}/audit`)).data;
+}

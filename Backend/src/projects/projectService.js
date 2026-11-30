@@ -8,6 +8,15 @@ import { deleteStoredFile, readStoredFile, saveImage } from "../storage/assetSto
 import { validateAssetLabel, validateCreateProject, validateOriginalName } from "./projectValidation.js";
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
 import { createZip } from "./zip.js";
+import { BUSINESS_TYPES, seoSettingsOf, validateSeoSettings } from "../seo/seoSettings.js";
+import { buildSeoFiles } from "../seo/seoFiles.js";
+import { prerenderProject } from "../seo/prerender.js";
+import { AUDIT_FACTS_VERSION, collectPageFacts, fixInstructions, scoreAudit } from "../seo/audit.js";
+import { findBrowser } from "../generation/renderPreview.js";
+import { env } from "../env.js";
+import { logger } from "../lib/logger.js";
+
+const log = logger.child({ component: "projects" });
 import { assertCan, can, Permission, projectPermissions } from "../auth/permissions.js";
 import { AuditAction, recordAudit } from "../audit/auditLog.js";
 import { resolveAiChoice } from "../ai/resolve.js";
@@ -33,6 +42,13 @@ function toPublicAsset(asset) {
   };
 }
 
+// Page facts are only for the score (see getVersionAudit).
+function publicMeta(meta) {
+  if (!meta?.pageFacts) return meta;
+  const { pageFacts, ...rest } = meta;
+  return rest;
+}
+
 function toPublicVersion(version) {
   return {
     id: version.id,
@@ -41,7 +57,7 @@ function toPublicVersion(version) {
     source: version.source,
     prompt: version.prompt,
     generationJobId: version.generationJobId,
-    meta: version.meta,
+    meta: publicMeta(version.meta),
     createdAt: version.createdAt,
     ...(version.files
       ? { files: version.files.map((file) => ({ path: file.path, content: file.content })) }
@@ -296,6 +312,57 @@ async function removeWaitingJob(jobId) {
   }
 }
 
+/** The project's SEO settings, with the choices the form offers. */
+export async function getSeoSettings(access, projectId) {
+  const project = await findAccessibleProject(access, projectId);
+  return {
+    settings: seoSettingsOf(project),
+    businessTypes: Object.entries(BUSINESS_TYPES).map(([id, type]) => ({ id, label: type.label })),
+  };
+}
+
+/** Saves the SEO form. From now on the AI won't change these settings. */
+export async function saveSeoSettings(access, projectId, body) {
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const settings = { ...validateSeoSettings(body, seoSettingsOf(project)), source: "user", updatedAt: new Date().toISOString() };
+  await prisma.project.update({ where: { id: project.id }, data: { settings: { ...(project.settings ?? {}), seo: settings } } });
+  await recordAudit(access, AuditAction.SEO_UPDATED, { projectId, metadata: { title: settings.title } });
+  return { settings, businessTypes: Object.entries(BUSINESS_TYPES).map(([id, type]) => ({ id, label: type.label })) };
+}
+
+/**
+ * The SEO / accessibility / speed score of a version: scores, every check,
+ * and `fixPrompt`, the instructions for an AI edit that fixes the code
+ * problems. Versions made before scoring existed, or by hand, are checked
+ * now (needs a browser) and the result is kept.
+ */
+export async function getVersionAudit(access, projectId, versionId) {
+  const project = await findAccessibleProject(access, projectId);
+  if (versionId !== "latest") requireId(versionId, "version");
+  const version = await prisma.projectVersion.findFirst({
+    where: versionId === "latest" ? { projectId } : { id: versionId, projectId },
+    orderBy: { number: "desc" },
+  });
+  if (!version) throw notFound("Version not found");
+
+  let facts = version.meta?.pageFacts;
+  if (facts?.version !== AUDIT_FACTS_VERSION) {
+    const browser = findBrowser(env.chromiumPath);
+    if (!browser) throw httpError(503, "Scoring isn't available on this server (no browser installed)");
+    const files = await loadVersionFiles(projectId, version.id);
+    try {
+      facts = await collectPageFacts(files, { executablePath: browser });
+    } catch (error) {
+      log.warn("Could not check the page for the score", { projectId, versionId: version.id, error: error?.message });
+      throw httpError(422, "This version couldn't be opened in a browser to check it");
+    }
+    await prisma.projectVersion.update({ where: { id: version.id }, data: { meta: { ...(version.meta ?? {}), pageFacts: facts } } });
+  }
+
+  const report = scoreAudit(facts, seoSettingsOf(project));
+  return { versionId: version.id, versionNumber: version.number, checkedAt: facts.collectedAt, ...report, fixPrompt: fixInstructions(report) };
+}
+
 export async function listVersions(access, projectId) {
   await findAccessibleProject(access, projectId);
   const versions = await prisma.projectVersion.findMany({
@@ -419,9 +486,28 @@ export async function exportVersion(access, projectId, versionId) {
   if (!version) throw notFound("Version not found");
 
   const folder = `${slugify(project.name)}-v${version.number}`;
-  const entries = version.files.map((file) => ({ path: `${folder}/${file.path}`, content: file.content }));
-  if (!version.files.some((file) => file.path === "README.md")) {
-    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version) });
+  const files = Object.fromEntries(version.files.map((file) => [file.path, file.content]));
+
+  // SEO: pre-rendered markup and a social image (when a browser is
+  // available), then the head tags, robots.txt, sitemap and favicon from the
+  // project's SEO settings (src/seo/seoFiles.js).
+  const settings = seoSettingsOf(project);
+  let prerendered = { html: "", socialImage: null };
+  const browser = findBrowser(env.chromiumPath);
+  if (browser) {
+    try {
+      prerendered = await prerenderProject(files, { executablePath: browser });
+    } catch (error) {
+      log.warn("Export without pre-rendering: the page couldn't be rendered", { projectId, error: error?.message });
+    }
+  }
+  const socialImagePath = prerendered.socialImage && !settings.socialImageUrl ? "/og-image.jpg" : "";
+  Object.assign(files, buildSeoFiles(settings, { prerendered: prerendered.html, socialImagePath }));
+
+  const entries = Object.entries(files).map(([filePath, content]) => ({ path: `${folder}/${filePath}`, content }));
+  if (socialImagePath) entries.push({ path: `${folder}/public/og-image.jpg`, content: prerendered.socialImage });
+  if (!files["README.md"]) {
+    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings }) });
   }
   const buffer = createZip(entries, { modifiedAt: version.createdAt });
   await recordAudit(access, AuditAction.PROJECT_EXPORTED, {
@@ -442,7 +528,16 @@ function slugify(name) {
   return slug || "project";
 }
 
-function exportReadme(project, version) {
+function exportReadme(project, version, { prerendered = false, settings } = {}) {
+  const seoNotes = [
+    "- `index.html` has the page title, description, social preview (Open Graph / Twitter) tags, structured data (JSON-LD) and favicon, from the project's SEO settings in Visual2Code.",
+    prerendered
+      ? "- The page's content is pre-rendered into `index.html`, so search engines see it without running JavaScript."
+      : "- The page wasn't pre-rendered in this export; search engines that run JavaScript still see it.",
+    settings?.url
+      ? `- \`public/robots.txt\` and \`public/sitemap.xml\` point at ${settings.url}.`
+      : "- Set the website address in Visual2Code's SEO settings to get a sitemap, canonical URL and absolute social image links.",
+  ].join("\n");
   return `# ${project.name}
 
 Exported from Visual2Code (version ${version.number}, ${version.createdAt.toISOString().slice(0, 10)}).
@@ -464,6 +559,10 @@ npm run build
 \`\`\`
 
 The static site is written to \`dist/\`.
+
+## Search engines
+
+${seoNotes}
 `;
 }
 

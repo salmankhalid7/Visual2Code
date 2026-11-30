@@ -44,7 +44,9 @@ export default function Hero() {
     </section>
   );
 }
-</file>`;
+</file>
+
+<seo>{"siteName": "Mock Studio", "title": "Mock Studio – sample page from Visual2Code", "description": "A sample page generated without an AI key, so you can try Visual2Code's editor, preview, versions and SEO settings before connecting an AI.", "businessType": "website", "themeColor": "#0f172a", "language": "en"}</seo>`;
 
       // Stream it in pieces like a real model, so live progress and Cancel
       // can be tried without a key.
