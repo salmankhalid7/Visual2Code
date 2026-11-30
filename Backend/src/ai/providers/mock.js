@@ -28,11 +28,14 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
         onText?.(text);
         return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
       }
+      // The user's uploaded files (pipeline.js adds a note listing them):
+      // the first image is shown and the first font used for the heading.
+      const files = uploadedFiles(content);
       // "…with an about page", "two pages": a small two-page site.
       const multiPage = /\bpages?\b/i.test(request);
       const text = multiPage ? multiPageProject(stackId, { dark, request })
-        : stackId === "html" ? htmlProject({ dark, imageCount, request })
-        : stackId === "vue" ? vueProject({ dark, imageCount, request })
+        : stackId === "html" ? htmlProject({ dark, imageCount, request, files })
+        : stackId === "vue" ? vueProject({ dark, imageCount, request, files })
           : `Here is the project.
 
 <file path="src/App.jsx">
@@ -51,7 +54,7 @@ export default function App() {
 export default function Hero() {
   return (
     <section className="mx-auto max-w-3xl px-6 py-24 text-center">
-      <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">Mock generation</h1>
+${files.image ? `      <img src="${files.image.url}" alt="${files.image.alt}"${files.image.size} className="mx-auto mb-8 max-h-40 w-auto" />\n` : ""}      <h1 className="text-4xl font-bold tracking-tight sm:text-5xl"${files.font ? ` style={{ fontFamily: '"${files.font}", sans-serif' }}` : ""}>Mock generation</h1>
       <p className="mt-4 text-lg text-slate-600">
         Built from ${imageCount} reference image${imageCount === 1 ? "" : "s"}. Set AI_PROVIDER to use a real model.
       </p>
@@ -79,8 +82,22 @@ export default function Hero() {
   };
 }
 
+/**
+ * The first image and font from the note about the user's files
+ * (siteAssets.js assetsPromptText), so the demo page visibly uses them.
+ */
+function uploadedFiles(content) {
+  const note = content.find((part) => part.type === "text" && part.text.startsWith("The user uploaded these files"))?.text ?? "";
+  const image = /^- (\/assets\/[a-z0-9._-]+)(?: \((\d+)×(\d+)\))?(?: – (.*))?$/m.exec(note.split("\nImages:\n")[1] ?? "");
+  const font = /font-family: "([^"]+)"/.exec(note.split("\nFonts")[1] ?? "");
+  return {
+    image: image ? { url: image[1], alt: (image[4] ?? "Uploaded image").replace(/["<>&{}]/g, ""), size: image[2] ? ` width="${image[2]}" height="${image[3]}"` : "" } : null,
+    font: font ? font[1].replace(/['"<>&{}\\]/g, "") : null,
+  };
+}
+
 /** The demo page as a plain HTML site (HTML stack). */
-function htmlProject({ dark, imageCount, request }) {
+function htmlProject({ dark, imageCount, request, files = {} }) {
   const safe = request.replace(/[<>&"]/g, "") || "none";
   return `Here is the site.
 
@@ -96,7 +113,7 @@ function htmlProject({ dark, imageCount, request }) {
   </head>
   <body class="min-h-screen ${dark ? "bg-slate-900 text-white" : "bg-slate-50 text-slate-900"}">
     <main class="mx-auto max-w-3xl px-6 py-24 text-center">
-      <h1 class="text-4xl font-bold tracking-tight sm:text-5xl">Mock generation</h1>
+${files.image ? `      <img src="${files.image.url}" alt="${files.image.alt}"${files.image.size} class="mx-auto mb-8 max-h-40 w-auto" />\n` : ""}      <h1 class="text-4xl font-bold tracking-tight sm:text-5xl"${files.font ? ` style="font-family: '${files.font}', sans-serif"` : ""}>Mock generation</h1>
       <p class="mt-4 text-lg text-slate-600">Built from ${imageCount} reference image${imageCount === 1 ? "" : "s"} as plain HTML. Set AI_PROVIDER to use a real model.</p>
       <p class="mt-6 text-sm text-slate-500">Last request: ${safe}</p>
       <button type="button" id="greet" class="mt-8 rounded-md bg-slate-900 px-4 py-2 text-white">Say hello</button>
@@ -116,7 +133,7 @@ document.getElementById("greet")?.addEventListener("click", (event) => {
 }
 
 /** The demo page as a Vue project (Vue stack). */
-function vueProject({ dark, imageCount, request }) {
+function vueProject({ dark, imageCount, request, files = {} }) {
   const safe = JSON.stringify(request || "none");
   return `Here is the project.
 
@@ -143,8 +160,8 @@ const request = ${safe};
 
 <template>
   <section class="mx-auto max-w-3xl px-6 py-24 text-center">
-    <Sparkles class="mx-auto size-8" aria-hidden="true" />
-    <h1 class="mt-4 text-4xl font-bold tracking-tight sm:text-5xl">Mock generation</h1>
+${files.image ? `    <img src="${files.image.url}" alt="${files.image.alt}"${files.image.size} class="mx-auto mb-8 max-h-40 w-auto" />\n` : ""}    <Sparkles class="mx-auto size-8" aria-hidden="true" />
+    <h1 class="mt-4 text-4xl font-bold tracking-tight sm:text-5xl"${files.font ? ` style="font-family: '${files.font}', sans-serif"` : ""}>Mock generation</h1>
     <p class="mt-4 text-lg text-slate-600">Built from ${imageCount} reference image${imageCount === 1 ? "" : "s"} with Vue. Set AI_PROVIDER to use a real model.</p>
     <p class="mt-6 text-sm text-slate-500">Last request: {{ request }}</p>
     <button type="button" id="greet" class="mt-8 rounded-md bg-slate-900 px-4 py-2 text-white" @click="greeted = true">

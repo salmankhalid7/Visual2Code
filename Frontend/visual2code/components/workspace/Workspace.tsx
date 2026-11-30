@@ -31,6 +31,8 @@ import { StackPicker } from "./StackPicker";
 import { isEditableFile, type ProjectStack } from "@/lib/stacks";
 import { SeoPanel } from "./SeoPanel";
 import { ComparePanel } from "./ComparePanel";
+import { AssetsPanel } from "./AssetsPanel";
+import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
 // Monaco touches `window` on import, so it only loads in the browser.
@@ -90,6 +92,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState<"restoring" | "downloading" | null>(null);
   const [seoOpen, setSeoOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  // The project's site files with their contents, for the preview.
+  const [loadedAssets, setLoadedAssets] = useState<LoadedAsset[]>([]);
 
   // Scaffold files hold the project together; only the app's own code is edited.
   const stack: ProjectStack = project?.stack ?? "react";
@@ -117,6 +122,14 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     setVersions(list);
     if (openLatest && detail.latestVersion) await openVersion(detail.latestVersion.id);
   }, [projectId, openVersion]);
+
+  const projectAssets = project?.assets;
+  useEffect(() => {
+    if (!projectAssets) return;
+    let active = true;
+    loadSiteAssets(projectId, projectAssets).then((loaded) => active && setLoadedAssets(loaded));
+    return () => { active = false; };
+  }, [projectId, projectAssets]);
 
   // First load, and resume a job that was running when the page was left.
   useEffect(() => {
@@ -349,6 +362,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               Compare AIs
             </button>
           )}
+          {project && (
+            <button
+              onClick={() => setFilesOpen(true)}
+              title="Your logo, photos, fonts and files for the site"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Files{project.assets.some((a) => a.kind !== "REFERENCE_IMAGE") ? ` (${project.assets.filter((a) => a.kind !== "REFERENCE_IMAGE").length})` : ""}
+            </button>
+          )}
           {current && (
             <button
               onClick={() => setSeoOpen(true)}
@@ -448,20 +470,34 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         </div>
 
         <div className="h-[70vh] lg:h-auto lg:min-h-0">
-          <Preview files={files} stack={stack} />
+          <Preview files={files} stack={stack} assets={loadedAssets} />
         </div>
       </main>
 
       {compareOpen && project && (
         <ComparePanel
           projectId={projectId}
-          assets={project.assets}
+          assets={project.assets.filter((asset) => asset.kind === "REFERENCE_IMAGE")}
           canEdit={canEdit}
           useBlockedReason={dirty ? "Save or discard your code edits first." : null}
           onUsed={async () => {
             await refresh(true);
           }}
           onClose={() => setCompareOpen(false)}
+        />
+      )}
+
+      {filesOpen && project && (
+        <AssetsPanel
+          projectId={projectId}
+          assets={project.assets}
+          loaded={loadedAssets}
+          files={files}
+          canEdit={canEdit}
+          askBlockedReason={job ? "Wait for the AI to finish first." : blockedReason}
+          onChange={(assets) => setProject((p) => (p ? { ...p, assets } : p))}
+          onAskAi={(prompt) => send(prompt, [], savedAiChoice())}
+          onClose={() => setFilesOpen(false)}
         />
       )}
 

@@ -35,14 +35,28 @@ export type Project = {
   updatedAt: string;
 };
 
+/**
+ * REFERENCE_IMAGE: a screenshot the AI copies. IMAGE / FONT / FILE: a file
+ * the generated site uses, served at `url` (/assets/<fileName>).
+ */
+export type AssetKind = "REFERENCE_IMAGE" | "IMAGE" | "FONT" | "FILE";
+
 export type Asset = {
   id: string;
+  kind: AssetKind;
   mimeType: string;
   sizeBytes: number;
   originalName: string | null;
+  /** What it is ("Company logo"); for fonts, the font family. */
   label: string | null;
+  fileName: string | null;
+  url: string | null;
+  /** Images: { width, height }. Fonts: { weight, style }. */
+  details: { width?: number; height?: number; weight?: number; style?: "normal" | "italic" };
   createdAt: string;
 };
+
+export const isSiteAsset = (asset: Asset) => asset.kind !== "REFERENCE_IMAGE";
 
 export type VersionMeta = {
   provider?: string;
@@ -209,8 +223,15 @@ export async function downloadVersionZip(projectId: string, versionId: string): 
   }
 }
 
-export async function uploadAsset(projectId: string, file: File, label?: string): Promise<Asset> {
-  const query = label ? `?label=${encodeURIComponent(label)}` : "";
+/**
+ * Uploads a reference image (default) or, with purpose "site", an image,
+ * font or file for the site itself.
+ */
+export async function uploadAsset(projectId: string, file: File, label?: string, purpose: "reference" | "site" = "reference"): Promise<Asset> {
+  const params = new URLSearchParams();
+  if (label) params.set("label", label);
+  if (purpose === "site") params.set("purpose", "site");
+  const query = params.size ? `?${params}` : "";
   return (await apiFetch<Data<Asset>>(`/projects/${projectId}/assets${query}`, {
     method: "POST",
     body: file,
@@ -224,6 +245,26 @@ export async function uploadAsset(projectId: string, file: File, label?: string)
 
 export function assetUrl(projectId: string, assetId: string): string {
   return `/api/projects/${projectId}/assets/${assetId}/content`;
+}
+
+export async function updateAsset(
+  projectId: string,
+  assetId: string,
+  changes: { label?: string; weight?: number; style?: "normal" | "italic" },
+): Promise<Asset> {
+  return (await apiFetch<Data<Asset>>(`/projects/${projectId}/assets/${assetId}`, {
+    method: "PATCH",
+    body: JSON.stringify(changes),
+  })).data;
+}
+
+export async function deleteAsset(projectId: string, assetId: string): Promise<void> {
+  await apiFetch<void>(`/projects/${projectId}/assets/${assetId}`, { method: "DELETE" });
+}
+
+/** A file's bytes, from the API with the session token. */
+export async function downloadAsset(projectId: string, assetId: string): Promise<Blob> {
+  return (await apiDownload(`/projects/${projectId}/assets/${assetId}/content`)).blob;
 }
 
 export async function startGeneration(

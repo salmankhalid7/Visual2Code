@@ -92,8 +92,8 @@ export async function startComparison(access, projectId, body) {
   if (running > 0) throw conflict("A comparison is already running for this project. Wait for it to finish, then try again.");
   for (const choice of choices) await assertWithinBudget(access, choice);
   if (hasImages) {
-    const found = await prisma.asset.count({ where: { projectId, id: { in: assetIds } } });
-    if (found !== new Set(assetIds).size) throw badRequest("One or more assets do not belong to this project");
+    const found = await prisma.asset.count({ where: { projectId, id: { in: assetIds }, kind: "REFERENCE_IMAGE" } });
+    if (found !== new Set(assetIds).size) throw badRequest("One or more reference images do not belong to this project");
   }
 
   const comparison = await prisma.aiComparison.create({

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { addFontsToPage, assetUrl } from "../assets/siteAssets.js";
 
 /**
  * Renders a generated project in a headless browser and screenshots it, so
@@ -156,12 +157,21 @@ async function launchBrowser(executablePath) {
   }
 }
 
+// With site files, the page is served from this made-up address (it never
+// reaches the network: every request to it is answered here), so the
+// code's /assets/<name> addresses load the project's files.
+export const PREVIEW_ORIGIN = "https://preview.visual2code.invalid";
+
 /**
  * Opens the project in a locked-down page and runs `fn(page, { width })` for
- * each width. Collects uncaught page errors.
+ * each width. Collects uncaught page errors. `assets`: the project's site
+ * files ({ fileName, mimeType, kind, label, details, buffer }), served at
+ * /assets/<fileName>, with its fonts loaded.
  */
-export async function withRenderedProject(files, { executablePath, widths, timeoutMs = 25_000, html }, fn) {
-  const page_html = html ?? (await buildPreviewPage(files));
+export async function withRenderedProject(files, { executablePath, widths, timeoutMs = 25_000, html, assets = [] }, fn) {
+  const servable = assets.filter((asset) => asset.fileName && Buffer.isBuffer(asset.buffer));
+  const assetsByPath = new Map(servable.map((asset) => [assetUrl(asset.fileName), asset]));
+  const page_html = addFontsToPage(html ?? (await buildPreviewPage(files)), servable, { inline: true });
   const browser = await launchBrowser(executablePath);
   const runtimeErrors = new Set();
   const blocked = new Set();
@@ -171,13 +181,22 @@ export async function withRenderedProject(files, { executablePath, widths, timeo
       const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, serviceWorkers: "block" });
       await context.route("**/*", (route) => {
         const url = route.request().url();
+        if (assetsByPath.size > 0 && url.startsWith(`${PREVIEW_ORIGIN}/`)) {
+          const pathname = decodeURIComponent(new URL(url).pathname);
+          if (pathname === "/") return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: page_html });
+          const asset = assetsByPath.get(pathname);
+          return asset
+            ? route.fulfill({ status: 200, contentType: asset.mimeType, body: asset.buffer })
+            : route.fulfill({ status: 404, contentType: "text/plain", body: "Not found" });
+        }
         if (isAllowedRequest(url)) return route.continue();
         blocked.add(new URL(url).host || url.slice(0, 60));
         return route.abort("blockedbyclient");
       });
       const page = await context.newPage();
       page.on("pageerror", (error) => runtimeErrors.add(String(error?.message ?? error).slice(0, 300)));
-      await page.setContent(page_html, { waitUntil: "networkidle", timeout: timeoutMs });
+      if (assetsByPath.size > 0) await page.goto(`${PREVIEW_ORIGIN}/`, { waitUntil: "networkidle", timeout: timeoutMs });
+      else await page.setContent(page_html, { waitUntil: "networkidle", timeout: timeoutMs });
       await page.evaluate(() => document.fonts?.ready);
       await page.waitForTimeout(250);
       results.push(await fn(page, { label, width }));
@@ -199,8 +218,10 @@ export async function renderProject(files, {
   timeoutMs = 25_000,
   // The page to render, for stacks other than React (stack.previewPage).
   html,
+  // The project's site files (withRenderedProject).
+  assets,
 } = {}) {
-  const { results, runtimeErrors } = await withRenderedProject(files, { executablePath, widths, timeoutMs, html }, async (page, { label, width }) => {
+  const { results, runtimeErrors } = await withRenderedProject(files, { executablePath, widths, timeoutMs, html, assets }, async (page, { label, width }) => {
     const height = Math.min(await page.evaluate(() => document.documentElement.scrollHeight), MAX_PAGE_HEIGHT);
     const buffer = await page.screenshot({ type: "jpeg", quality: 70, clip: { x: 0, y: 0, width, height: Math.max(height, 200) } });
     return { label, width, mimeType: "image/jpeg", base64: buffer.toString("base64") };

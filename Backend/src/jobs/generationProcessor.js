@@ -19,6 +19,7 @@ import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
 import { readStoredFile } from "../storage/assetStorage.js";
+import { loadSiteAssets } from "../assets/assetStore.js";
 
 const log = logger.child({ component: "generation-processor" });
 const LEGACY_PROGRESS_STEPS = [10, 35, 65, 90];
@@ -65,7 +66,7 @@ async function loadImages(record) {
   if (assetIds.length === 0) return [];
 
   const assets = await prisma.asset.findMany({
-    where: { id: { in: assetIds }, projectId: record.projectId },
+    where: { id: { in: assetIds }, projectId: record.projectId, kind: "REFERENCE_IMAGE" },
   });
   const byId = new Map(assets.map((asset) => [asset.id, asset]));
 
@@ -176,20 +177,20 @@ function browser() {
   return browserPath;
 }
 
-function visualCheckFor(images, stack) {
+function visualCheckFor(images, stack, assets) {
   if (!env.aiVisualCheck || !browser()) return undefined;
   const widths = [{ label: "desktop", width: 1280 }];
   if (images.some((image) => image.label === "mobile")) widths.push({ label: "mobile", width: 390 });
   return {
     rounds: env.aiVisualCheckRounds,
-    render: async (files) => renderProject(files, { executablePath: browserPath, widths, html: await stack.previewPage(files) }),
+    render: async (files) => renderProject(files, { executablePath: browserPath, widths, html: await stack.previewPage(files), assets }),
   };
 }
 
-async function pageFactsFor(files, jobId, stack) {
+async function pageFactsFor(files, jobId, stack, assets) {
   if (!browser()) return null;
   try {
-    return await collectPageFacts(files, { executablePath: browser(), stack });
+    return await collectPageFacts(files, { executablePath: browser(), stack, assets });
   } catch (error) {
     log.warn("Could not check the page for the score", { jobId, error: error?.message });
     return null;
@@ -201,12 +202,12 @@ async function pageFactsFor(files, jobId, stack) {
  * did (design match, scores, time, cost) stay on the job until the user
  * picks one (src/compare/compareService.js).
  */
-async function completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs, stack }) {
+async function completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs, stack, assets }) {
   const project = await prisma.project.findUnique({ where: { id: record.projectId } });
   let match = null;
   if (browser() && images[0]) {
     try {
-      match = await designMatch(files, images[0], { executablePath: browser(), stack });
+      match = await designMatch(files, images[0], { executablePath: browser(), stack, assets });
     } catch (error) {
       log.warn("Could not measure the design match", { jobId: record.id, error: error?.message });
     }
@@ -232,6 +233,10 @@ async function processProjectJob(job, record, provider) {
 
   await setProgress(job, record.id, 10);
   const images = await loadImages(record);
+  // The user's images, fonts and files for the site: the AI is told about
+  // them, and renders (visual check, score) serve them at /assets/<name>.
+  // Their bytes are only read when a browser will render the page.
+  const siteAssets = await loadSiteAssets(record.projectId, { withContent: Boolean(browser()) });
   const project = await prisma.project.findUnique({
     where: { id: record.projectId },
     select: { userId: true, organizationId: true, framework: true, settings: true },
@@ -300,7 +305,8 @@ async function processProjectJob(job, record, provider) {
       prompt,
       live,
       signal: controller.signal,
-      visual: visualCheckFor(images, stack),
+      assets: siteAssets,
+      visual: visualCheckFor(images, stack, siteAssets),
       onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
     });
@@ -342,8 +348,8 @@ async function processProjectJob(job, record, provider) {
   };
   if (record.type === "comparison") {
     // A comparison shows its scores right away, so it checks the page first.
-    const pageFacts = await pageFactsFor(files, record.id, stack);
-    return completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs: Date.now() - startedAt, stack });
+    const pageFacts = await pageFactsFor(files, record.id, stack, siteAssets);
+    return completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs: Date.now() - startedAt, stack, assets: siteAssets });
   }
   await applySeoSuggestion(record.projectId, result.seo);
   const version = await createProjectVersion({
@@ -368,12 +374,12 @@ async function processProjectJob(job, record, provider) {
   // (src/seo/audit.js), checked after the version is shown so it doesn't
   // slow the generation down. If this is lost, the score endpoint checks
   // the page itself when first asked.
-  await attachPageFacts(version.id, files, record.id, stack);
+  await attachPageFacts(version.id, files, record.id, stack, siteAssets);
   return completed;
 }
 
-async function attachPageFacts(versionId, files, jobId, stack) {
-  const pageFacts = await pageFactsFor(files, jobId, stack);
+async function attachPageFacts(versionId, files, jobId, stack, assets) {
+  const pageFacts = await pageFactsFor(files, jobId, stack, assets);
   if (!pageFacts) return;
   try {
     const version = await prisma.projectVersion.findUnique({ where: { id: versionId }, select: { meta: true } });

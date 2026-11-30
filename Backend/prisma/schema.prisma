@@ -229,7 +229,12 @@ model ProjectFile {
 }
 
 enum AssetKind {
+  // A screenshot or design the AI copies (sent to it as an image).
   REFERENCE_IMAGE
+  // Files the generated site uses, served at /assets/<fileName>.
+  IMAGE
+  FONT
+  FILE
 }
 
 // An uploaded file (e.g. a screenshot). Bytes live in storage; this row holds
@@ -247,11 +252,17 @@ model Asset {
   sha256       String
   storageKey   String    @unique
   originalName String?
-  // Optional hint such as "desktop", "mobile" or "header section".
+  // Optional hint such as "desktop", "mobile" or "header section"; for site
+  // files, what it is ("company logo"); for fonts, the font family.
   label        String?
+  // Site files only: the name under /assets/ the generated code uses.
+  fileName     String?
+  // Site files only: { width, height } of images; { weight, style } of fonts.
+  details      Json      @default("{}") @db.JsonB
 
   createdAt DateTime @default(now())
 
+  @@unique([projectId, fileName])
   @@index([projectId, createdAt])
 }
 

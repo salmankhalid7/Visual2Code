@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buildStackPreviewAsync, previewRoutes, routeLabel, type PreviewBuild } from "@/lib/preview";
+import { withSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 
 const VIEWPORTS = {
   desktop: { label: "Desktop", width: "100%" },
@@ -14,7 +15,12 @@ type Viewport = keyof typeof VIEWPORTS;
  * Live preview of the current (possibly unsaved) files. Rebuilds after a
  * short pause in typing so the iframe does not reload on every keystroke.
  */
-export function Preview({ files, stack = "react" }: { files: Record<string, string> | null; stack?: string }) {
+export function Preview({ files, stack = "react", assets = [] }: {
+  files: Record<string, string> | null;
+  stack?: string;
+  /** The project's site files (logo, fonts…), shown where the code uses /assets/<name>. */
+  assets?: LoadedAsset[];
+}) {
   const [debounced, setDebounced] = useState(files);
   const [viewport, setViewport] = useState<Viewport>("desktop");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -43,7 +49,10 @@ export function Preview({ files, stack = "react" }: { files: Record<string, stri
     );
     return () => { active = false; };
   }, [debounced, stack, shownRoute]);
-  const build = debounced ? built : null;
+  const build = useMemo(
+    () => (debounced && built ? { ...built, html: withSiteAssets(built.html, assets) } : null),
+    [debounced, built, assets],
+  );
 
   // A loaded build posts "ready" (clearing the error) or "error"; no reset needed here.
   useEffect(() => {

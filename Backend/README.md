@@ -480,6 +480,34 @@ scaffold (package.json, main.jsx…), so older projects pick up routing.
 Previews also give pages in-memory `localStorage`/`sessionStorage`, which
 sandboxed iframes don't allow.
 
+## Files: images, fonts and other files for the site
+
+Besides reference screenshots (which the AI copies), a project can hold
+**site files**: a logo, photos, fonts, a PDF menu, a video. Upload them in
+the workspace's **Files** panel, or with `POST /projects/:id/assets?purpose=site`.
+
+- **Types come from the bytes**, not the file name: PNG, JPEG, WebP, GIF,
+  SVG and ICO images; WOFF2, WOFF, TTF and OTF fonts; PDF, MP4, WebM and MP3
+  files (`src/assets/siteAssets.js`). SVGs with scripts, event handlers,
+  `javascript:` links or embedded HTML are refused, and every file is served
+  with a sandboxing Content-Security-Policy.
+- **Each file gets an address**, `/assets/<name>` (a tidy, unique version of
+  its name: `My Logo.PNG` -> `/assets/my-logo.png`). Images record their size;
+  fonts their family (from the file name, editable), weight and style.
+- **The AI is told about them** in every generation, edit and repair, with
+  sizes and descriptions, and uses them instead of placeholders. Fonts are
+  already loaded with `@font-face`; the AI only names the family. Code that
+  refers to an `/assets/…` file that doesn't exist (say, one deleted since)
+  counts as a problem, so the AI fixes it.
+- **Previews show them.** The server's renderer (visual check, score,
+  pre-rendering, design match) serves them from a made-up address that never
+  reaches the network; the workspace preview puts them in as `data:` URLs
+  (files over 8 MB are left out of the preview only).
+- **Exports put them in `public/assets/`**, which Vite copies to the site
+  root, plus `public/assets/fonts.css`, which every page links to.
+- **Limits:** `MAX_SITE_FILE_BYTES` per file (15 MB), `MAX_PROJECT_ASSET_BYTES`
+  per project (100 MB), and at most 50 files of any kind per project.
+
 ## SEO, accessibility and speed
 
 Every page is built to be found and to load fast, without the user needing to
@@ -645,8 +673,11 @@ current workspace: personal, or the team selected in Clerk.
 | `GET /me` | The signed-in user and their permissions in the current workspace |
 | `GET /audit-events` | The current workspace's activity (needs `audit:read`) |
 | `GET /projects/:id` | Project with its assets and latest version summary |
-| `POST /projects/:id/assets?label=desktop` | Upload one image as the raw body (`Content-Type: image/png`, optional `X-File-Name`) |
-| `GET /projects/:id/assets/:assetId/content` | Download an uploaded image |
+| `POST /projects/:id/assets?label=desktop` | Upload one reference image as the raw body (`Content-Type: image/png`, optional `X-File-Name`) |
+| `POST /projects/:id/assets?purpose=site&label=Logo` | Upload an image, font or file for the site (served at `/assets/<fileName>`) |
+| `PATCH /projects/:id/assets/:assetId` | Change a file's description, or a font's family (`label`), `weight` and `style` |
+| `DELETE /projects/:id/assets/:assetId` | Delete a file |
+| `GET /projects/:id/assets/:assetId/content` | Download an uploaded file |
 | `POST /projects/:id/generations` | Start a generation: `{ "assetIds": ["..."], "prompt": "optional" }`, returns a job |
 | `POST /projects/:id/generations` with `baseVersionId` | AI edit of an existing version: `{ "baseVersionId": "...", "prompt": "make the header sticky" }` (prompt required; `assetIds` optional) |
 | `GET /jobs/generation/:jobId/progress` | Poll job progress |

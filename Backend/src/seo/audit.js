@@ -67,10 +67,10 @@ function inspectPage(root) {
   };
 }
 
-export async function collectPageFacts(files, { executablePath, stack = DEFAULT_STACK }) {
+export async function collectPageFacts(files, { executablePath, stack = DEFAULT_STACK, assets }) {
   const { results, runtimeErrors } = await withRenderedProject(
     files,
-    { executablePath, widths: [{ label: "desktop", width: 1280, height: 800 }], html: await stack.previewPage(files) },
+    { executablePath, widths: [{ label: "desktop", width: 1280, height: 800 }], html: await stack.previewPage(files), assets },
     (page) => page.evaluate(inspectPage, stack.rootSelector),
   );
   return { version: AUDIT_FACTS_VERSION, collectedAt: new Date().toISOString(), ...results[0], runtimeErrors };

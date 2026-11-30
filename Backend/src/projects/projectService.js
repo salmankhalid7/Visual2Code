@@ -4,7 +4,20 @@ import { prisma } from "../prisma.js";
 import { badRequest, conflict, httpError, notFound } from "../lib/httpError.js";
 import { isValidJobId } from "../jobs/generationValidation.js";
 import { submitGenerationJob, toPublicJob } from "../jobs/generationService.js";
-import { deleteStoredFile, readStoredFile, saveImage } from "../storage/assetStorage.js";
+import { deleteStoredFile, readStoredFile, saveFile, saveImage } from "../storage/assetStorage.js";
+import {
+  addFontsToPage,
+  assetUrl,
+  fontDetails,
+  fontFaceCss,
+  FONTS_CSS_FILE,
+  imageSize,
+  siteFileName,
+  sniffSiteFile,
+  SUPPORTED_SITE_FILES,
+  svgProblem,
+} from "../assets/siteAssets.js";
+import { loadSiteAssets, SITE_KINDS } from "../assets/assetStore.js";
 import { validateAssetLabel, validateCreateProject, validateOriginalName } from "./projectValidation.js";
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
 import { createZip } from "./zip.js";
@@ -32,6 +45,7 @@ import {
 
 const MAX_ASSETS_PER_PROJECT = 50;
 
+
 function toPublicAsset(asset) {
   return {
     id: asset.id,
@@ -40,6 +54,10 @@ function toPublicAsset(asset) {
     sizeBytes: asset.sizeBytes,
     originalName: asset.originalName,
     label: asset.label,
+    // Site files: the address the site uses, and image size or font details.
+    fileName: asset.fileName ?? null,
+    url: asset.fileName ? assetUrl(asset.fileName) : null,
+    details: asset.details ?? {},
     createdAt: asset.createdAt,
   };
 }
@@ -195,28 +213,60 @@ export async function getProject(access, projectId) {
   };
 }
 
-export async function uploadAsset(access, projectId, { buffer, originalName, label }) {
+export async function uploadAsset(access, projectId, { buffer, originalName, label, purpose = "reference" }) {
   await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  if (purpose !== "reference" && purpose !== "site") throw badRequest('purpose must be "reference" or "site"');
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-    throw badRequest("Send the image bytes as the request body with an image/* Content-Type");
+    throw badRequest("Send the file's bytes as the request body");
   }
-  const cleanLabel = validateAssetLabel(label);
+  const cleanName = validateOriginalName(originalName);
+  let cleanLabel = validateAssetLabel(label);
 
   const count = await prisma.asset.count({ where: { projectId } });
   if (count >= MAX_ASSETS_PER_PROJECT) {
-    throw conflict(`A project can hold at most ${MAX_ASSETS_PER_PROJECT} assets`);
+    throw conflict(`A project can hold at most ${MAX_ASSETS_PER_PROJECT} files. Delete some you no longer need first.`);
   }
 
-  const stored = await saveImage({ projectId, buffer });
-  if (!stored) throw httpError(415, "Only PNG, JPEG, WebP and GIF images are supported");
+  let stored;
+  let site = null;
+  if (purpose === "reference") {
+    if (buffer.length > env.maxUploadBytes) throw httpError(413, `Reference images can be at most ${formatMb(env.maxUploadBytes)}`);
+    stored = await saveImage({ projectId, buffer });
+    if (!stored) throw httpError(415, "Only PNG, JPEG, WebP and GIF images are supported");
+  } else {
+    const type = sniffSiteFile(buffer);
+    if (!type) throw httpError(415, `This kind of file isn't supported. You can upload ${SUPPORTED_SITE_FILES}.`);
+    if (buffer.length > env.maxSiteFileBytes) throw httpError(413, `Files can be at most ${formatMb(env.maxSiteFileBytes)}`);
+    if (type.mimeType === "image/svg+xml") {
+      const problem = svgProblem(buffer);
+      if (problem) throw httpError(415, problem);
+    }
+    const used = await prisma.asset.aggregate({ where: { projectId, kind: { in: SITE_KINDS } }, _sum: { sizeBytes: true } });
+    if ((used._sum.sizeBytes ?? 0) + buffer.length > env.maxProjectAssetBytes) {
+      throw conflict(`A project's files can take up at most ${formatMb(env.maxProjectAssetBytes)}. Delete some you no longer need first.`);
+    }
+    const taken = new Set((await prisma.asset.findMany({ where: { projectId, fileName: { not: null } }, select: { fileName: true } })).map((a) => a.fileName));
+    const fileName = siteFileName(cleanName, type.ext, taken);
+    let details = {};
+    if (type.kind === "IMAGE") details = imageSize(buffer, type.mimeType);
+    if (type.kind === "FONT") {
+      const font = fontDetails(cleanName ?? fileName);
+      details = { weight: font.weight, style: font.style };
+      // For fonts the label is the family the code uses.
+      cleanLabel = cleanLabel ?? font.family;
+    }
+    site = { kind: type.kind, fileName, details };
+    stored = { ...(await saveFile({ projectId, buffer, ext: type.ext })), mimeType: type.mimeType };
+  }
 
   try {
     const asset = await prisma.asset.create({
       data: {
         ...stored,
+        ...(site ?? {}),
         projectId,
         userId: access.user.id,
-        originalName: validateOriginalName(originalName),
+        originalName: cleanName,
         label: cleanLabel,
       },
     });
@@ -224,20 +274,89 @@ export async function uploadAsset(access, projectId, { buffer, originalName, lab
       projectId,
       targetType: "asset",
       targetId: asset.id,
-      metadata: { mimeType: asset.mimeType, sizeBytes: asset.sizeBytes, label: asset.label },
+      metadata: { kind: asset.kind, mimeType: asset.mimeType, sizeBytes: asset.sizeBytes, label: asset.label },
     });
     return toPublicAsset(asset);
   } catch (error) {
     await deleteStoredFile(stored.storageKey).catch(() => {});
+    // Two uploads with the same name at once: the other one got the name.
+    if (error?.code === "P2002") throw conflict("Another file with this name was just uploaded. Try again.");
     throw error;
   }
 }
 
-export async function getAssetContent(access, projectId, assetId) {
-  await findAccessibleProject(access, projectId);
+function formatMb(bytes) {
+  return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
+}
+
+async function findAsset(access, projectId, assetId, permission) {
+  await findAccessibleProject(access, projectId, permission);
   requireId(assetId, "asset");
   const asset = await prisma.asset.findFirst({ where: { id: assetId, projectId } });
   if (!asset) throw notFound("Asset not found");
+  return asset;
+}
+
+/**
+ * Changes a file's description (for fonts: its family name, and weight and
+ * style). The file name stays: the site's code refers to it.
+ */
+export async function updateAsset(access, projectId, assetId, body) {
+  const asset = await findAsset(access, projectId, assetId, Permission.PROJECT_EDIT);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) throw badRequest("Send a JSON object");
+  const unknown = Object.keys(body).filter((key) => !["label", "weight", "style"].includes(key));
+  if (unknown.length) throw badRequest(`Unknown field: ${unknown[0]}`);
+
+  const data = {};
+  if (body.label !== undefined) {
+    data.label = validateAssetLabel(body.label);
+    if (asset.kind === "FONT" && !data.label) throw badRequest("A font needs a family name");
+    if (asset.kind === "FONT" && /["\\<>]/.test(data.label)) throw badRequest("A font family name can't contain quotes, backslashes or < >");
+  }
+  if (body.weight !== undefined || body.style !== undefined) {
+    if (asset.kind !== "FONT") throw badRequest("Only fonts have a weight and style");
+    const details = { ...(asset.details ?? {}) };
+    if (body.weight !== undefined) {
+      if (!Number.isInteger(body.weight) || body.weight < 100 || body.weight > 900 || body.weight % 100 !== 0) {
+        throw badRequest("weight must be 100, 200 … 900");
+      }
+      details.weight = body.weight;
+    }
+    if (body.style !== undefined) {
+      if (body.style !== "normal" && body.style !== "italic") throw badRequest('style must be "normal" or "italic"');
+      details.style = body.style;
+    }
+    data.details = details;
+  }
+
+  const updated = await prisma.asset.update({ where: { id: asset.id }, data });
+  await recordAudit(access, AuditAction.ASSET_UPDATED, {
+    projectId,
+    targetType: "asset",
+    targetId: asset.id,
+    metadata: { fields: Object.keys(body) },
+  });
+  return toPublicAsset(updated);
+}
+
+/**
+ * Deletes a file. A site that still uses it shows a broken image or link
+ * until the code stops referring to it; the next AI edit is told it's gone.
+ */
+export async function deleteAsset(access, projectId, assetId) {
+  const asset = await findAsset(access, projectId, assetId, Permission.PROJECT_EDIT);
+  await prisma.asset.delete({ where: { id: asset.id } });
+  await deleteStoredFile(asset.storageKey).catch((error) => log.warn({ err: error, assetId }, "couldn't remove a deleted file from storage"));
+  await recordAudit(access, AuditAction.ASSET_DELETED, {
+    projectId,
+    targetType: "asset",
+    targetId: asset.id,
+    metadata: { kind: asset.kind, fileName: asset.fileName, label: asset.label },
+  });
+}
+
+export async function getAssetContent(access, projectId, assetId) {
+  const asset = await findAsset(access, projectId, assetId);
   return { asset, buffer: await readStoredFile(asset.storageKey) };
 }
 
@@ -272,8 +391,8 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
         throw conflict("A generation is already running for this project. Wait for it to finish, then try again.");
       }
       if (input.assetIds) {
-        const found = await prisma.asset.count({ where: { projectId, id: { in: input.assetIds } } });
-        if (found !== input.assetIds.length) throw badRequest("One or more assets do not belong to this project");
+        const found = await prisma.asset.count({ where: { projectId, id: { in: input.assetIds }, kind: "REFERENCE_IMAGE" } });
+        if (found !== input.assetIds.length) throw badRequest("One or more reference images do not belong to this project");
       }
       if (input.baseVersionId) {
         const base = await prisma.projectVersion.count({ where: { projectId, id: input.baseVersionId } });
@@ -384,7 +503,7 @@ export async function getVersionAudit(access, projectId, versionId) {
     if (!browser) throw httpError(503, "Scoring isn't available on this server (no browser installed)");
     const files = await loadVersionFiles(projectId, version.id);
     try {
-      facts = await collectPageFacts(files, { executablePath: browser, stack: stackOfProject(project) });
+      facts = await collectPageFacts(files, { executablePath: browser, stack: stackOfProject(project), assets: await loadSiteAssets(projectId, { withContent: true }) });
     } catch (error) {
       log.warn("Could not check the page for the score", { projectId, versionId: version.id, error: error?.message });
       throw httpError(422, "This version couldn't be opened in a browser to check it");
@@ -533,12 +652,15 @@ export async function exportVersion(access, projectId, versionId) {
   // A multi-page React or Vue site: every page is pre-rendered (up to
   // MAX_PRERENDERED_PAGES), and a build step writes one HTML file per page.
   const routes = stack.routes(files);
+  // The project's images, fonts and files go in public/assets/ (Vite copies
+  // public/ to the site root, so /assets/<name> works in dev and builds).
+  const assets = await loadSiteAssets(projectId, { withContent: true });
   let prerendered = { html: "", socialImage: null };
   const pages = [];
   const browser = findBrowser(env.chromiumPath);
   if (browser) {
     try {
-      prerendered = await prerenderProject(files, { executablePath: browser, stack });
+      prerendered = await prerenderProject(files, { executablePath: browser, stack, assets });
     } catch (error) {
       log.warn("Export without pre-rendering: the page couldn't be rendered", { projectId, error: error?.message });
     }
@@ -548,7 +670,7 @@ export async function exportVersion(access, projectId, versionId) {
       let html = "";
       if (browser) {
         try {
-          html = (await prerenderProject(files, { executablePath: browser, stack, route })).html;
+          html = (await prerenderProject(files, { executablePath: browser, stack, route, assets })).html;
         } catch (error) {
           log.warn("A page couldn't be pre-rendered", { projectId, route, error: error?.message });
         }
@@ -558,11 +680,20 @@ export async function exportVersion(access, projectId, versionId) {
   }
   const socialImagePath = prerendered.socialImage && !settings.socialImageUrl ? "/og-image.jpg" : "";
   Object.assign(files, stack.seoFiles(files, settings, { prerendered: prerendered.html, socialImagePath, routes, pages }));
+  const fontsCss = fontFaceCss(assets);
+  if (fontsCss) {
+    // Every page loads the uploaded fonts (multi-page builds copy index.html).
+    for (const filePath of Object.keys(files).filter((p) => /^[^/]+\.html$/.test(p))) {
+      files[filePath] = addFontsToPage(files[filePath], assets, { inline: false });
+    }
+    files[`public/assets/${FONTS_CSS_FILE}`] = `${fontsCss}\n`;
+  }
 
   const entries = Object.entries(files).map(([filePath, content]) => ({ path: `${folder}/${filePath}`, content }));
+  for (const asset of assets) entries.push({ path: `${folder}/public/assets/${asset.fileName}`, content: asset.buffer });
   if (socialImagePath) entries.push({ path: `${folder}/public/og-image.jpg`, content: prerendered.socialImage });
   if (!files["README.md"]) {
-    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings, stack, routes }) });
+    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings, stack, routes, assets }) });
   }
   const buffer = createZip(entries, { modifiedAt: version.createdAt });
   await recordAudit(access, AuditAction.PROJECT_EXPORTED, {
@@ -583,7 +714,7 @@ function slugify(name) {
   return slug || "project";
 }
 
-function exportReadme(project, version, { prerendered = false, settings, stack, routes = ["/"] } = {}) {
+function exportReadme(project, version, { prerendered = false, settings, stack, routes = ["/"], assets = [] } = {}) {
   const seoNotes = [
     routes.length > 1 && stack?.id !== "html"
       ? `- The site has ${routes.length} pages (${routes.join(", ")}). \`npm run build\` also writes \`dist/<page>/index.html\` for each one (scripts/write-pages.mjs), with its own title, description and pre-rendered content, so every page works as a direct link on any static host.`
@@ -621,7 +752,11 @@ npm run build
 \`\`\`
 
 The static site is written to \`dist/\`.
+${assets.length ? `
+## Files
 
+The project's uploaded files are in \`public/assets/\` (${assets.length} file${assets.length === 1 ? "" : "s"}) and are served at \`/assets/<name>\`.${assets.some((a) => a.kind === "FONT") ? " Its fonts are loaded by \`public/assets/fonts.css\`, which every page links to." : ""}
+` : ""}
 ## Search engines
 
 ${seoNotes}

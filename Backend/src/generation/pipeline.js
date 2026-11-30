@@ -11,6 +11,7 @@ import {
   systemPromptFor,
 } from "./prompt.js";
 import { DEFAULT_STACK } from "../stacks/index.js";
+import { assetReferenceProblems, assetsPromptText } from "../assets/siteAssets.js";
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -44,6 +45,9 @@ export async function runGeneration({
   // Called after every AI call with { purpose, model, usage, durationMs }, so
   // each call is billed even if the run fails later (src/usage/).
   onCall = async () => {},
+  // The project's site files ({ kind, fileName, label, details, mimeType }):
+  // the AI is told about them, and code using missing ones is repaired.
+  assets = [],
   maxContinuations = 2,
   maxRepairs = 1,
 }) {
@@ -54,7 +58,13 @@ export async function runGeneration({
   const { rules } = stack;
   const SYSTEM = systemPromptFor(stack.prompt);
   const EDIT_SYSTEM = editSystemPromptFor(stack.prompt);
-  const checkProject = (files) => stack.check(files);
+  const assetNote = assetsPromptText(assets);
+  const checkProject = async (files) => {
+    const check = await stack.check(files);
+    const missing = assetReferenceProblems(files, assets);
+    if (missing.length === 0) return check;
+    return { ok: false, errors: [...(check.ok ? [] : check.errors), ...missing] };
+  };
   const applyModelEdit = (files, text) => applyEdit(files, text, rules);
   const parseModelOutput = (text) => parseOutput(text, rules);
   const validateOrThrow = (source) => validateSourceFiles(source, { complete: true, rules });
@@ -69,7 +79,9 @@ export async function runGeneration({
     if (signal?.aborted) throw new GenerationCancelledError();
     const startedAt = Date.now();
     live?.beginCall();
-    const output = await provider.generate({ ...request, stackId: stack.id, signal, onText: live ? (delta) => live.addText(delta) : undefined });
+    // The list of the user's files goes just before the instructions.
+    const content = assetNote ? [...request.content.slice(0, -1), { type: "text", text: assetNote }, request.content.at(-1)] : request.content;
+    const output = await provider.generate({ ...request, content, stackId: stack.id, signal, onText: live ? (delta) => live.addText(delta) : undefined });
     const callUsage = { inputTokens: output.usage?.inputTokens ?? 0, outputTokens: output.usage?.outputTokens ?? 0 };
     usage.inputTokens += callUsage.inputTokens;
     usage.outputTokens += callUsage.outputTokens;

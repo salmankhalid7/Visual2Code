@@ -268,6 +268,9 @@ export function readEnv(source = process.env) {
     // Uploaded reference images are stored on local disk under this folder.
     storageDir: readString(source, "STORAGE_DIR", "storage"),
     maxUploadBytes: int("MAX_UPLOAD_BYTES", 5 * 1024 * 1024, { min: 1_024, max: 20 * 1024 * 1024 }),
+    // Site files (images, fonts, PDFs, videos the generated site uses).
+    maxSiteFileBytes: int("MAX_SITE_FILE_BYTES", 15 * 1024 * 1024, { min: 1_024, max: 50 * 1024 * 1024 }),
+    maxProjectAssetBytes: int("MAX_PROJECT_ASSET_BYTES", 100 * 1024 * 1024, { min: 1_024 * 1024, max: 2 * 1024 * 1024 * 1024 }),
     maxAssetsPerGeneration: int("MAX_ASSETS_PER_GENERATION", 6, { min: 1, max: 20 }),
   });
 

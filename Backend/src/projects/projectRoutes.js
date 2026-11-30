@@ -20,6 +20,8 @@ import {
   setProjectStack,
   startGeneration,
   uploadAsset,
+  updateAsset,
+  deleteAsset,
 } from "./projectService.js";
 import { getComparison, getRunFiles, listComparisons, startComparison, useRun } from "../compare/compareService.js";
 
@@ -59,22 +61,37 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
     res.status(204).end();
   });
 
-  // Upload one reference image as the raw request body, e.g.
+  // Upload one file as the raw request body, e.g. a reference image:
   //   curl -X POST --data-binary @shot.png -H "Content-Type: image/png" \
   //        -H "X-File-Name: shot.png" ".../projects/<id>/assets?label=desktop"
+  // or, with ?purpose=site, an image, font or file for the site itself
+  // (served at /assets/<fileName>). The type is read from the bytes.
   router.post(
     "/:projectId/assets",
     uploadLimit,
-    express.raw({ type: ["image/*", "application/octet-stream"], limit: env.maxUploadBytes }),
+    express.raw({ type: () => true, limit: Math.max(env.maxUploadBytes, env.maxSiteFileBytes) }),
     async (req, res) => {
       const asset = await uploadAsset(accessFrom(req), req.params.projectId, {
         buffer: req.body,
         originalName: req.get("X-File-Name"),
         label: req.query.label,
+        purpose: req.query.purpose ?? "reference",
       });
       res.status(201).json({ data: asset });
     },
   );
+
+  // Change a file's description, or a font's family, weight and style:
+  //   { "label": "Brand Sans", "weight": 700, "style": "normal" }
+  router.patch("/:projectId/assets/:assetId", async (req, res) => {
+    const asset = await updateAsset(accessFrom(req), req.params.projectId, req.params.assetId, req.body);
+    res.json({ data: asset });
+  });
+
+  router.delete("/:projectId/assets/:assetId", async (req, res) => {
+    await deleteAsset(accessFrom(req), req.params.projectId, req.params.assetId);
+    res.status(204).end();
+  });
 
   router.get("/:projectId/assets/:assetId/content", async (req, res) => {
     const { asset, buffer } = await getAssetContent(accessFrom(req), req.params.projectId, req.params.assetId);
@@ -82,6 +99,9 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
       "Content-Type": asset.mimeType,
       "Cache-Control": "private, max-age=86400",
       "X-Content-Type-Options": "nosniff",
+      // Opened directly, a file (an SVG, say) can't run anything here.
+      "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; sandbox",
+      "Content-Disposition": `inline; filename="${(asset.fileName ?? "file").replace(/[^\w.-]/g, "_")}"`,
     });
     res.send(buffer);
   });
