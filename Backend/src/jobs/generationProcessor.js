@@ -308,10 +308,9 @@ async function processProjectJob(job, record, provider) {
     costMicros: unpricedCalls > 0 && costMicros === 0 ? null : costMicros,
     keySource: billing.keySource,
   };
-  // What's on the rendered page, for the SEO / accessibility / speed score
-  // (src/seo/audit.js). Best effort: the version is saved either way.
-  const pageFacts = await pageFactsFor(files, record.id);
   if (record.type === "comparison") {
+    // A comparison shows its scores right away, so it checks the page first.
+    const pageFacts = await pageFactsFor(files, record.id);
     return completeComparisonRun(job, record, { files, meta, pageFacts, images, durationMs: Date.now() - startedAt });
   }
   await applySeoSuggestion(record.projectId, result.seo);
@@ -322,17 +321,36 @@ async function processProjectJob(job, record, provider) {
     prompt: prompt ?? null,
     generationJobId: record.id,
     createdById: record.userId,
-    meta: pageFacts ? { ...meta, pageFacts } : meta,
+    meta,
     files,
   });
 
-  return completeJob(job, record.id, {
+  const completed = await completeJob(job, record.id, {
     projectId: record.projectId,
     versionId: version.id,
     versionNumber: version.number,
     fileCount: Object.keys(files).length,
     ...meta,
   });
+  // What's on the rendered page, for the SEO / accessibility / speed score
+  // (src/seo/audit.js), checked after the version is shown so it doesn't
+  // slow the generation down. If this is lost, the score endpoint checks
+  // the page itself when first asked.
+  await attachPageFacts(version.id, files, record.id);
+  return completed;
+}
+
+async function attachPageFacts(versionId, files, jobId) {
+  const pageFacts = await pageFactsFor(files, jobId);
+  if (!pageFacts) return;
+  try {
+    const version = await prisma.projectVersion.findUnique({ where: { id: versionId }, select: { meta: true } });
+    if (version && !version.meta?.pageFacts) {
+      await prisma.projectVersion.update({ where: { id: versionId }, data: { meta: { ...(version.meta ?? {}), pageFacts } } });
+    }
+  } catch (error) {
+    log.warn("Could not save the page check", { jobId, error: error?.message });
+  }
 }
 
 /**

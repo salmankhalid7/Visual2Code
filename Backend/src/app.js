@@ -27,8 +27,20 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     // rewrite); trust that proxy's X-Forwarded-For for the client IP.
     app.set('trust proxy', env.trustProxy);
 
-    app.get('/', (req, res) => {
-        res.send('Hello World!');
+    // Don't advertise the framework; basic hardening for a JSON API.
+    app.disable('x-powered-by');
+    app.use((req, res, next) => {
+        res.set({
+            'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'no-referrer',
+        });
+        next();
+    });
+
+    // Health check for load balancers and uptime monitors.
+    app.get(['/', '/health'], (req, res) => {
+        res.json({ name: 'Visual2Code API', status: 'ok' });
     });
 
     // Clerk signs webhook deliveries; they carry no user session.

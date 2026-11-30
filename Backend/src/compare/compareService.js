@@ -9,7 +9,8 @@ import { resolveAiChoice } from "../ai/resolve.js";
 import { workspaceCredentialIds } from "../ai/credentials.js";
 import { submitGenerationJob, toPublicJob } from "../jobs/generationService.js";
 import { createProjectVersion } from "../projects/versionStore.js";
-import { findAccessibleProject } from "../projects/projectService.js";
+import { findAccessibleProject, rejectWhileGenerating } from "../projects/projectService.js";
+import { validateGenerationRequest } from "../jobs/generationValidation.js";
 import { assertWithinBudget } from "../usage/usageService.js";
 
 /**
@@ -78,6 +79,14 @@ export async function startComparison(access, projectId, body) {
   });
   const keys = new Set(choices.map((choice) => `${choice.provider}/${choice.model}`));
   if (keys.size !== choices.length) throw badRequest("Pick different AIs to compare");
+  // Check the request the runs will be sent with before creating anything,
+  // so a bad request can't leave an empty comparison behind.
+  validateGenerationRequest({ ...(prompt ? { prompt } : {}), ...(hasImages ? { assetIds } : {}) });
+  // One comparison at a time per project: each runs up to four AIs at once.
+  const running = await prisma.generationJob.count({
+    where: { projectId, type: "comparison", status: { in: [GenerationJobStatus.QUEUED, GenerationJobStatus.ACTIVE, GenerationJobStatus.RETRYING] } },
+  });
+  if (running > 0) throw conflict("A comparison is already running for this project. Wait for it to finish, then try again.");
   for (const choice of choices) await assertWithinBudget(access, choice);
   if (hasImages) {
     const found = await prisma.asset.count({ where: { projectId, id: { in: assetIds } } });
@@ -164,6 +173,7 @@ export async function getRunFiles(access, projectId, comparisonId, jobId) {
 export async function useRun(access, projectId, comparisonId, jobId) {
   const run = await findRun(access, projectId, comparisonId, jobId, Permission.PROJECT_EDIT);
   if (run.status !== GenerationJobStatus.COMPLETED || !run.result?.files) throw conflict("This run hasn't finished");
+  rejectWhileGenerating(await prisma.project.findUnique({ where: { id: projectId } }), "using a comparison result");
   const { files, match, ...rest } = run.result;
   // Not version meta: the comparison flag and the run's own figures.
   const meta = Object.fromEntries(Object.entries(rest).filter(([key]) => !["comparison", "scores", "durationMs", "fileCount"].includes(key)));
@@ -173,6 +183,7 @@ export async function useRun(access, projectId, comparisonId, jobId) {
     prompt: run.comparison.input?.prompt ?? null,
     // Links the version to the run; using the same run twice returns that version.
     generationJobId: run.id,
+    endsGeneration: false,
     createdById: access.user.id,
     meta: { ...meta, comparisonId, designMatch: match?.score ?? null },
     files,

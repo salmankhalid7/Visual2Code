@@ -7,6 +7,11 @@ import { getAiProviders, getLiveModels, type AiChoice, type AiModel, type AiProv
 const STORAGE_KEY = "v2c.ai";
 const TIER_LABEL = { best: "best quality", balanced: "balanced", fast: "fastest" } as const;
 
+/** The AI last picked in this browser (also used by "Fix with AI"). */
+export function savedAiChoice(): AiChoice | null {
+  return readSaved();
+}
+
 function readSaved(): AiChoice | null {
   try {
     const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "null");

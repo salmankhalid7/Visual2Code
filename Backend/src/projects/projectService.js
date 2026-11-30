@@ -230,7 +230,11 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
     const requested = body.ai !== null && typeof body.ai === "object" ? body.ai : undefined;
     ai = resolveAiChoice(requested, { hasImages, connected: await workspaceCredentialIds(access) });
     // Monthly limits: the allowance on platform keys, and the workspace's own.
-    await assertWithinBudget(access, ai);
+    // A retry of a request that already made its job gets that job back
+    // (below) even if the limit has been reached since.
+    const retry = typeof idempotencyKey === "string"
+      && await prisma.generationJob.count({ where: { idempotencyKey, userId: access.user.id, projectId: project.id } });
+    if (!retry) await assertWithinBudget(access, ai);
   }
 
   const { job, created } = await submitGenerationJob(body, idempotencyKey, {
@@ -573,7 +577,7 @@ ${seoNotes}
 `;
 }
 
-function rejectWhileGenerating(project, action) {
+export function rejectWhileGenerating(project, action) {
   // A running job would put its own version on top of this one and the
   // project would be marked READY while it is still generating.
   if (project.status === ProjectStatus.GENERATING) {

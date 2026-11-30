@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   assetUrl,
+  cancelGeneration,
   chooseComparisonRun,
   getAiProviders,
   getComparison,
@@ -290,7 +291,7 @@ function Results({ projectId, comparison, canEdit, useBlockedReason, onUsed }: {
   const done = comparison.runs.filter((run) => run.job.status === "completed");
   const best = (pick: (run: ComparisonRun) => number | null, lowest = false) => {
     const values = done.map(pick).filter((v): v is number => v !== null);
-    if (values.length < 2) return null;
+    if (values.length < 2 || values.every((v) => v === values[0])) return null;
     return lowest ? Math.min(...values) : Math.max(...values);
   };
   const highlights = {
@@ -339,8 +340,20 @@ function RunCard({ projectId, comparisonId, run, chosen, highlights, canEdit, us
 }) {
   const [files, setFiles] = useState<Record<string, string> | null>(null);
   const [using, setUsing] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const status = run.job.status;
+  const runningNow = !FINISHED.has(status);
+
+  async function stop() {
+    setStopping(true);
+    try {
+      await cancelGeneration(projectId, run.jobId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't stop it");
+      setStopping(false);
+    }
+  }
 
   useEffect(() => {
     if (status !== "completed") return;
@@ -409,6 +422,17 @@ function RunCard({ projectId, comparisonId, run, chosen, highlights, canEdit, us
         {error && <p role="alert" className="text-red-700 dark:text-red-400">{error}</p>}
       </div>
 
+      {runningNow && canEdit && (
+        <div className="px-3 pb-3">
+          <button
+            onClick={() => void stop()}
+            disabled={stopping || run.job.cancelRequested}
+            className="w-full rounded-md border border-zinc-300 px-3 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          >
+            {stopping || run.job.cancelRequested ? "Stopping…" : "Stop this AI"}
+          </button>
+        </div>
+      )}
       {status === "completed" && canEdit && !chosen && (
         <div className="px-3 pb-3">
           <button

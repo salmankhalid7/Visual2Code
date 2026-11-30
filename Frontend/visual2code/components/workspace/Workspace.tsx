@@ -29,6 +29,7 @@ import { FileTree } from "./FileTree";
 import { Preview } from "./Preview";
 import { SeoPanel } from "./SeoPanel";
 import { ComparePanel } from "./ComparePanel";
+import { savedAiChoice } from "./AiPicker";
 
 // Monaco touches `window` on import, so it only loads in the browser.
 const CodeEditor = dynamic(() => import("./CodeEditor").then((m) => m.CodeEditor), {
@@ -456,7 +457,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           versionId={current.id}
           canEdit={canEdit}
           fixBlockedReason={job ? "Wait for the AI to finish first." : blockedReason}
-          onFixWithAi={(prompt) => send(prompt, [], null)}
+          // The AI picked in the chat; the server falls back to the default.
+          onFixWithAi={(prompt) => send(prompt, [], savedAiChoice())}
           onClose={() => setSeoOpen(false)}
         />
       )}

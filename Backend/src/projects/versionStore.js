@@ -18,6 +18,9 @@ export async function createProjectVersion({
   createdById = null,
   meta = {},
   files,
+  // Whether this version is the result of the project's running generation
+  // (and so ends GENERATING). A comparison run picked by hand is not.
+  endsGeneration = Boolean(generationJobId),
 }) {
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -52,7 +55,7 @@ export async function createProjectVersion({
         // Only a job's own result ends GENERATING; a hand save that lands while
         // a job has just started must not mark the project READY early.
         await tx.project.updateMany({
-          where: generationJobId ? { id: projectId } : { id: projectId, status: { not: ProjectStatus.GENERATING } },
+          where: endsGeneration ? { id: projectId } : { id: projectId, status: { not: ProjectStatus.GENERATING } },
           data: { status: ProjectStatus.READY },
         });
         return version;
