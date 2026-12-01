@@ -3,6 +3,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buildStackPreviewAsync, previewRoutes, routeLabel, type PreviewBuild } from "@/lib/preview";
 import { withSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
+import { analyse, applyEdit, instrument, isEditStack, loadEditParser, withEditMode, type Edit } from "@/lib/visualEdit";
+import { VisualInspector } from "./VisualInspector";
+
+/** What the visual editor needs from the workspace. */
+export type VisualEditing = {
+  /** Why edits can't be made (view-only, AI running…), if so. */
+  disabledReason: string | null;
+  /** Why the AI can't be asked about an element right now, if so. */
+  askBlockedReason: string | null;
+  canEditFile: (path: string) => boolean;
+  onChangeFile: (path: string, content: string) => void;
+  onAskAi: (prompt: string) => Promise<boolean>;
+};
 
 const VIEWPORTS = {
   desktop: { label: "Desktop", width: "100%" },
@@ -15,11 +28,13 @@ type Viewport = keyof typeof VIEWPORTS;
  * Live preview of the current (possibly unsaved) files. Rebuilds after a
  * short pause in typing so the iframe does not reload on every keystroke.
  */
-export function Preview({ files, stack = "react", assets = [] }: {
+export function Preview({ files, stack = "react", assets = [], editing }: {
   files: Record<string, string> | null;
   stack?: string;
   /** The project's site files (logo, fonts…), shown where the code uses /assets/<name>. */
   assets?: LoadedAsset[];
+  /** Turns on the visual editor (click an element, change it). */
+  editing?: VisualEditing;
 }) {
   const [debounced, setDebounced] = useState(files);
   const [viewport, setViewport] = useState<Viewport>("desktop");
@@ -29,6 +44,26 @@ export function Preview({ files, stack = "react", assets = [] }: {
   // HTML "/about.html"). Links between HTML pages switch it too.
   const [route, setRoute] = useState("/");
   const frameRef = useRef<HTMLIFrameElement>(null);
+  // Visual editing: on/off, the parser it needs (loaded on first use), the
+  // selected element, and the last edit's problem.
+  const canVisualEdit = Boolean(editing) && isEditStack(stack);
+  const [editMode, setEditMode] = useState(false);
+  const [parserFor, setParserFor] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const editing_ = canVisualEdit && editMode && parserFor === stack;
+  useEffect(() => {
+    if (!canVisualEdit || !editMode || !isEditStack(stack)) return;
+    let active = true;
+    loadEditParser(stack).then(() => active && setParserFor(stack), (error) => active && setEditError(`The visual editor couldn't load: ${error?.message ?? error}`));
+    return () => { active = false; };
+  }, [canVisualEdit, editMode, stack]);
+  // The elements of the current (latest typed) code: what edits apply to.
+  const analysis = useMemo(
+    () => (editing_ && files && isEditStack(stack) ? analyse(files, stack) : null),
+    [editing_, files, stack],
+  );
+  const selected = selectedId ? analysis?.elements.get(selectedId) ?? null : null;
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(files), 400);
@@ -43,12 +78,14 @@ export function Preview({ files, stack = "react", assets = [] }: {
   useEffect(() => {
     if (!debounced) return;
     let active = true;
-    buildStackPreviewAsync(debounced, stack, shownRoute).then(
-      (result) => active && setBuilt(result),
+    // In edit mode the page is built from a copy whose elements carry ids.
+    const source = editing_ && isEditStack(stack) ? instrument(debounced, analyse(debounced, stack)) : debounced;
+    buildStackPreviewAsync(source, stack, shownRoute).then(
+      (result) => active && setBuilt(editing_ ? { ...result, html: withEditMode(result.html) } : result),
       (error) => active && setBuilt({ html: `<pre style="color:#991b1b;padding:16px">${String(error?.message ?? error).replace(/</g, "&lt;")}</pre>`, errors: [String(error)] }),
     );
     return () => { active = false; };
-  }, [debounced, stack, shownRoute]);
+  }, [debounced, stack, shownRoute, editing_]);
   const build = useMemo(
     () => (debounced && built ? { ...built, html: withSiteAssets(built.html, assets) } : null),
     [debounced, built, assets],
@@ -63,6 +100,10 @@ export function Preview({ files, stack = "react", assets = [] }: {
       if (data?.source !== "v2c-preview") return;
       if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
       if (data.type === "ready") setRuntimeError(null);
+      if (data.type === "select" && typeof (data as { id?: unknown }).id === "string") {
+        setSelectedId((data as { id: string }).id);
+        setEditError(null);
+      }
       if (data.type === "navigate" && typeof (data as { page?: unknown }).page === "string") {
         const page = (data as { page: string }).page;
         setRoute(page === "index.html" ? "/" : `/${page}`);
@@ -71,6 +112,30 @@ export function Preview({ files, stack = "react", assets = [] }: {
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
+
+  // Tell the page which element is selected (again after each reload).
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame || !editing_) return;
+    const post = () => frame.contentWindow?.postMessage({ source: "v2c-editor", type: "select", id: selectedId }, "*");
+    post();
+    frame.addEventListener("load", post);
+    return () => frame.removeEventListener("load", post);
+  }, [selectedId, editing_, build]);
+
+  function edit(change: Edit) {
+    if (!editing || !files || !analysis || !selectedId) return;
+    try {
+      const element = analysis.elements.get(selectedId);
+      if (element && !editing.canEditFile(element.file)) throw new Error(`${element.file} can't be edited.`);
+      const { file, content } = applyEdit(files, analysis, selectedId, change);
+      setEditError(null);
+      if (content !== files[file]) editing.onChangeFile(file, content);
+      if (change.type === "delete") setSelectedId(null);
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : String(error));
+    }
+  }
 
   return (
     <section aria-label="Preview" className="flex h-full min-h-0 flex-col">
@@ -98,6 +163,22 @@ export function Preview({ files, stack = "react", assets = [] }: {
             {VIEWPORTS[key].label}
           </button>
         ))}
+        {canVisualEdit && (
+          <button
+            onClick={() => {
+              setEditMode((on) => !on);
+              setSelectedId(null);
+              setEditError(null);
+            }}
+            aria-pressed={editMode}
+            title="Click an element in the preview to change its text, look, image or link"
+            className={`rounded px-2 py-0.5 text-xs ${editMode
+              ? "bg-blue-600 text-white"
+              : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
+          >
+            {editMode ? "Editing" : "Edit visually"}
+          </button>
+        )}
         <button
           onClick={() => setReloadKey((k) => k + 1)}
           className="rounded px-2 py-0.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
@@ -118,6 +199,25 @@ export function Preview({ files, stack = "react", assets = [] }: {
           />
         ) : (
           <p className="p-6 text-sm text-zinc-500">The preview appears here once code is generated.</p>
+        )}
+        {editing_ && editing && selected && isEditStack(stack) && (
+          <VisualInspector
+            key={selected.id}
+            element={selected}
+            stack={stack}
+            disabledReason={editing.disabledReason ?? (editing.canEditFile(selected.file) ? null : `${selected.file} can't be edited.`)}
+            askBlockedReason={editing.askBlockedReason}
+            images={assets.filter((a) => a.kind === "IMAGE" && a.url).map((a) => ({ url: a.url as string, label: a.label ? `${a.label} (${a.url})` : (a.url as string) }))}
+            onEdit={edit}
+            onAskAi={editing.onAskAi}
+            error={editError}
+            onClose={() => setSelectedId(null)}
+          />
+        )}
+        {editMode && !selected && (
+          <p className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded-full bg-blue-600 px-3 py-1 text-xs text-white shadow">
+            {editError ?? (editing_ ? "Click an element to change it" : "Loading the visual editor…")}
+          </p>
         )}
       </div>
       {runtimeError && (

@@ -472,7 +472,19 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         </div>
 
         <div className="h-[70vh] lg:h-auto lg:min-h-0">
-          <Preview files={files} stack={stack} assets={loadedAssets} />
+          <Preview
+            files={files}
+            stack={stack}
+            assets={loadedAssets}
+            editing={current ? {
+              disabledReason: project && !canEdit ? "You have view-only access to this project." : job ? "Wait for the AI to finish first." : null,
+              askBlockedReason: job ? "Wait for the AI to finish first." : blockedReason,
+              canEditFile: (path) => !isReadOnly(path) && path in original,
+              // Like typing in the code editor: an unsaved edit until Save.
+              onChangeFile: (path, content) => setDrafts((d) => ({ ...d, [path]: content })),
+              onAskAi: (prompt) => send(prompt, [], savedAiChoice()),
+            } : undefined}
+          />
         </div>
       </main>
 

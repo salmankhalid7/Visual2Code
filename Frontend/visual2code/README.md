@@ -48,6 +48,43 @@ relative URLs cannot be fetched on the server.
 Failed responses throw `ApiError`, which carries the HTTP `status` and the backend's
 `error` message (for example `409` for a duplicate email).
 
+## The visual editor
+
+**Edit visually** in the preview's toolbar turns the preview into an editor:
+click any element to change it, without touching the code by hand. It works
+for React, Vue and plain HTML projects (`lib/visualEdit.ts`).
+
+How it links a click to the code:
+
+1. **Every element in the source gets an id.** React files are parsed with
+   Babel (loaded on demand from Vue's browser compiler), Vue templates and
+   HTML pages with a small tag scanner. Only files you may edit are included
+   (`src/**` components, root `*.html`), never the scaffold.
+2. **The preview is built from a copy** of the files where each element
+   carries `data-v2c-id`, so a click names the exact place in the code. The
+   files themselves are never instrumented.
+3. **In edit mode clicks do nothing else:** links, buttons and forms are
+   stopped, and the page outlines what's under the pointer.
+4. **Each change is written into the source text**, leaving the rest exactly
+   as the AI wrote it, and lands as an unsaved edit, like typing in the code
+   editor. **Save** keeps it as a new version; **Discard** throws it away.
+
+What the inspector can change: the element's text, the common Tailwind
+classes (size, weight, alignment, padding, corners, text and background
+colour) with the full class list to hand, an `<img>`'s source (including the
+project's uploaded images) and alt text, a link's address, and Duplicate and
+Delete. It can also send the AI a request about that one element, already
+naming its file and line.
+
+What it refuses, with a message rather than a bad edit: text that is mixed
+with other elements or code, values worked out in code (`className={...}`),
+and deleting the outermost element of a component. Those still go through
+the code editor or the AI.
+
+Note that a class you set is still ordinary Tailwind: an element that also
+has a responsive class such as `sm:text-5xl` keeps that at wider widths, so
+the preview may not change until you edit that class in the full list.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:
