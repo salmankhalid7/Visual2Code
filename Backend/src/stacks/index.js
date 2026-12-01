@@ -12,6 +12,7 @@ import {
   htmlSeoFiles,
 } from "./html.js";
 import { angularRoutes, htmlRoutes, reactRoutes, vueRoutes } from "./routes.js";
+import { withBackend } from "./backend.js";
 import {
   ANGULAR_FILE_RULES,
   ANGULAR_PROMPT_PARTS,
@@ -117,9 +118,18 @@ export function stackById(id) {
   return Object.hasOwn(STACKS, id) ? STACKS[id] : null;
 }
 
-/** The stack a project is generated in (from Project.framework). */
-export function stackOfProject(project) {
+/** The technology a project is generated in (from Project.framework), without its backend. */
+export function baseStackOfProject(project) {
   return Object.values(STACKS).find((stack) => stack.framework === project?.framework && stack.available) ?? DEFAULT_STACK;
+}
+
+/**
+ * The stack a project is generated in: its technology, plus the Express and
+ * SQLite backend when the project has one (src/stacks/backend.js).
+ */
+export function stackOfProject(project) {
+  const stack = baseStackOfProject(project);
+  return project?.settings?.backend?.enabled === true ? withBackend(stack) : stack;
 }
 
 /** The choices for the UI, plus "auto" (the AI picks; for beginners). */
@@ -132,12 +142,31 @@ export function stackChoices() {
 
 /**
  * What the UI shows about a project's stack: "auto" until the AI has picked
- * one for a beginner, else the stack's id; and who picked it.
+ * one for a beginner, else the stack's id; and who picked it. Includes the
+ * backend (projectBackendInfo).
  */
 export function projectStackInfo(project) {
   const settings = project?.settings?.stack ?? {};
-  if (settings.mode === "auto" && !settings.chosenBy) return { stack: "auto", stackChosenBy: null };
-  return { stack: stackOfProject(project).id, stackChosenBy: settings.chosenBy ?? "user" };
+  const backend = projectBackendInfo(project);
+  if (settings.mode === "auto" && !settings.chosenBy) return { stack: "auto", stackChosenBy: null, ...backend };
+  return { stack: baseStackOfProject(project).id, stackChosenBy: settings.chosenBy ?? "user", ...backend };
+}
+
+/**
+ * What the UI shows about a project's backend: "none" (a site that is only
+ * pages), "express" (it has a server and database), or "auto" while the AI
+ * still has to decide for a beginner; and who decided.
+ */
+export function projectBackendInfo(project) {
+  const settings = project?.settings?.backend ?? {};
+  if (settings.enabled === null || (settings.mode === "auto" && !settings.chosenBy)) return { backend: "auto", backendChosenBy: null };
+  return { backend: settings.enabled === true ? "express" : "none", backendChosenBy: settings.chosenBy ?? "user" };
+}
+
+/** Whether the AI still has to decide if this project needs a backend. */
+export function backendPending(project) {
+  const settings = project?.settings?.backend;
+  return Boolean(settings) && settings.mode === "auto" && !settings.chosenBy;
 }
 
 /** Whether the AI still has to pick this project's stack. */

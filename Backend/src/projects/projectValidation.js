@@ -26,10 +26,25 @@ function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Whether a project has a backend (an Express server with a SQLite
+ * database): "none", "express" or "auto" (the AI decides at the first
+ * generation; for beginners). Returns the value for Project.settings.backend.
+ * Left out, it follows the stack: a beginner who lets the AI pick the stack
+ * lets it decide this too.
+ */
+export function validateBackendChoice(value, { stackIsAuto = false } = {}) {
+  const choice = value === undefined || value === null ? (stackIsAuto ? "auto" : "none") : value === true ? "express" : value === false ? "none" : value;
+  if (choice === "auto") return { enabled: null, mode: "auto", chosenBy: null };
+  if (choice === "express") return { enabled: true, mode: "user", chosenBy: "user" };
+  if (choice === "none") return { enabled: false, mode: "user", chosenBy: "user" };
+  throw badRequest("backend must be one of: none, express, auto");
+}
+
 export function validateCreateProject(body) {
   if (!isPlainObject(body)) throw badRequest("Request body must be a JSON object");
 
-  const allowed = new Set(["name", "description", "stack", "framework", "sourceType"]);
+  const allowed = new Set(["name", "description", "stack", "framework", "sourceType", "backend"]);
   const unknown = Object.keys(body).find((key) => !allowed.has(key));
   if (unknown) throw badRequest(`Unsupported request field: ${unknown}`);
 
@@ -53,7 +68,7 @@ export function validateCreateProject(body) {
     description: body.description?.trim() || null,
     framework,
     sourceType,
-    settings: { stack: stackSettings },
+    settings: { stack: stackSettings, backend: validateBackendChoice(body.backend, { stackIsAuto: stackSettings.mode === "auto" }) },
   };
 }
 

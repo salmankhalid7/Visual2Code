@@ -1,4 +1,5 @@
 import { transform } from "sucrase";
+import { withPreviewApi } from "./previewApi";
 
 /**
  * Builds a self-contained HTML document that runs a generated React +
@@ -426,6 +427,12 @@ export function buildStackPreview(files: Record<string, string>, stack: string, 
  * loads (once) only when a Vue project is previewed.
  */
 export async function buildStackPreviewAsync(files: Record<string, string>, stack: string, route = "/"): Promise<PreviewBuild> {
+  const build = await buildStackPreviewWithoutServer(files, stack, route);
+  // A project with a server (server/routes.js) gets its API inside the page.
+  return { ...build, html: withPreviewApi(build.html, files) };
+}
+
+async function buildStackPreviewWithoutServer(files: Record<string, string>, stack: string, route: string): Promise<PreviewBuild> {
   if (stack === "vue") {
     const { buildVuePreview } = await import("./vuePreview");
     return buildVuePreview(files, route);

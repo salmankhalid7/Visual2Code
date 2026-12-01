@@ -74,11 +74,14 @@ test("project validation: React by default, a chosen stack, or AI's choice", () 
     description: null,
     framework: "REACT",
     sourceType: "SCREENSHOT",
-    settings: { stack: { mode: "user", chosenBy: "user" } },
+    settings: { stack: { mode: "user", chosenBy: "user" }, backend: { enabled: false, mode: "user", chosenBy: "user" } },
   });
   assert.equal(validateCreateProject({ name: "x", stack: "html" }).framework, "VANILLA");
   assert.equal(validateCreateProject({ name: "x", framework: "VANILLA" }).framework, "VANILLA", "the old field still works");
-  assert.deepEqual(validateCreateProject({ name: "x", stack: "auto" }).settings, { stack: { mode: "auto", chosenBy: null } });
+  assert.deepEqual(validateCreateProject({ name: "x", stack: "auto" }).settings, {
+    stack: { mode: "auto", chosenBy: null },
+    backend: { enabled: null, mode: "auto", chosenBy: null },
+  }, "a beginner who lets the AI pick the stack lets it decide on a backend too");
   assert.equal(validateCreateProject({ name: "x", stack: "vue" }).framework, "VUE");
   assert.equal(validateCreateProject({ name: "x", stack: "angular" }).framework, "ANGULAR");
   assert.throws(() => validateCreateProject({ name: "x", stack: "cobol" }), /stack must be one of: auto, react, html, vue, angular/);

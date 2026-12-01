@@ -4,7 +4,7 @@ import { useAuth, useOrganization } from "@clerk/nextjs";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { createProject, deleteProject, getMe, listProjects, listStacks, type Permission, type ProjectListItem, type StackChoice } from "@/lib/api";
+import { createProject, deleteProject, getMe, listProjects, listStacks, type BackendChoice, type Permission, type ProjectListItem, type StackChoice } from "@/lib/api";
 import { STACK_LABEL, type ProjectStack } from "@/lib/stacks";
 import { AppHeader } from "./AppHeader";
 import { StatusBadge } from "./StatusBadge";
@@ -30,6 +30,10 @@ function ProjectList() {
   // "auto" lets the AI pick the technology: the easiest start for beginners.
   const [stack, setStack] = useState<string>("auto");
   const [stacks, setStacks] = useState<StackChoice[] | null>(null);
+  // Whether the site needs a server and database. Until the user picks, it
+  // follows the technology: a beginner who lets the AI choose lets it decide this too.
+  const [backendPick, setBackendPick] = useState<BackendChoice | null>(null);
+  const backend: BackendChoice = backendPick ?? (stack === "auto" ? "auto" : "none");
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
   // What the caller may do in this workspace (null until loaded).
@@ -58,7 +62,7 @@ function ProjectList() {
     event.preventDefault();
     setCreating(true);
     try {
-      const project = await createProject({ name: name.trim(), stack: stack as ProjectStack });
+      const project = await createProject({ name: name.trim(), stack: stack as ProjectStack, backend });
       router.push(`/projects/${project.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the project");
@@ -133,6 +137,18 @@ function ProjectList() {
               </option>
             ))}
           </select>
+          <label htmlFor="project-backend-new" className="sr-only">Server and database</label>
+          <select
+            id="project-backend-new"
+            value={backend}
+            onChange={(e) => setBackendPick(e.target.value as BackendChoice)}
+            title="A server and database save what visitors enter: contact forms, sign-ups, comments"
+            className="rounded-md border border-zinc-300 bg-white px-2 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+          >
+            <option value="none">No server (pages only)</option>
+            <option value="express">With a server and database</option>
+            <option value="auto">Let AI decide{stack === "auto" ? " (beginner)" : ""}</option>
+          </select>
           <button
             type="submit"
             disabled={creating}
@@ -161,7 +177,7 @@ function ProjectList() {
               <div className="min-w-0">
                 <p className="truncate font-medium">{project.name}</p>
                 <p className="text-xs text-zinc-500">
-                  {STACK_LABEL[project.stack as ProjectStack] ?? project.stack} · Updated {new Date(project.updatedAt).toLocaleString()}
+                  {STACK_LABEL[project.stack as ProjectStack] ?? project.stack}{project.backend === "express" ? " + server" : ""} · Updated {new Date(project.updatedAt).toLocaleString()}
                 </p>
               </div>
               <StatusBadge status={project.status} />

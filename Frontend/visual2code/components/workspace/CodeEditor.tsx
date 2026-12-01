@@ -9,6 +9,7 @@ function languageFor(path: string): string {
   // Monaco has no Vue mode; a .vue file is HTML with <script> and <style>.
   if (path.endsWith(".html") || path.endsWith(".vue")) return "html";
   if (path.endsWith(".ts")) return "typescript";
+  if (path.endsWith(".sql")) return "sql";
   return "javascript"; // .js and .jsx
 }
 

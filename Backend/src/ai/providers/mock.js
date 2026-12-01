@@ -15,7 +15,7 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
     model: dark ? "mock-dark" : "mock",
     supportsVision: true,
 
-    async generate({ content, onText, signal, stackId, purpose }) {
+    async generate({ content, system, onText, signal, stackId, purpose }) {
       const imageCount = content.filter((part) => part.type === "image").length;
       // Echo the user's request so edits visibly change the page.
       const request = content.filter((part) => part.type === "text").at(-1)?.text
@@ -24,7 +24,10 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
       // Choosing a stack for a beginner: a fixed, cheap answer.
       if (purpose === "choose_stack") {
         const words = request.toLowerCase();
-        const text = /\b(app|dashboard|login|cart|interactive|calculator)\b/.test(words) ? "react" : "html";
+        const stack = /\b(app|dashboard|login|cart|interactive|calculator)\b/.test(words) ? "react" : "html";
+        // A site that saves what visitors enter needs a server.
+        const backend = /\b(guestbook|comments?|sign-?ups?|bookings?|orders?|database|backend|saves?|stores?)\b/.test(words) ? "backend" : "static";
+        const text = `${stack} ${backend}`;
         onText?.(text);
         return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
       }
@@ -33,7 +36,10 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
       const files = uploadedFiles(content);
       // "…with an about page", "two pages": a small two-page site.
       const multiPage = /\bpages?\b/i.test(request);
-      const text = multiPage ? multiPageProject(stackId, { dark, request })
+      // A project with a backend (its system prompt describes server/routes.js).
+      const fullStack = typeof system === "string" && system.includes("server/routes.js");
+      const text = fullStack ? guestbookProject(stackId, { dark })
+        : multiPage ? multiPageProject(stackId, { dark, request })
         : stackId === "html" ? htmlProject({ dark, imageCount, request, files })
         : stackId === "vue" ? vueProject({ dark, imageCount, request, files })
         : stackId === "angular" ? angularProject({ dark, imageCount, request, files })
@@ -81,6 +87,322 @@ ${files.image ? `      <img src="${files.image.url}" alt="${files.image.alt}"${f
       return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
     },
   };
+}
+
+/**
+ * A small guestbook with a server: the page lists and adds entries through
+ * /api/entries, which server/routes.js answers from a SQLite table. In every
+ * stack, for trying full-stack projects without an AI key.
+ */
+function guestbookProject(stackId, { dark }) {
+  const body = dark ? "bg-slate-900 text-white" : "bg-slate-50 text-slate-900";
+  const SEO = `<seo>{"siteName": "Guestbook", "title": "Guestbook – a sample site with a server", "description": "A guestbook with a server and database, generated without an AI key, so you can try Visual2Code's full-stack projects, preview and exports before connecting an AI.", "businessType": "website", "themeColor": "#0f172a", "language": "en"}</seo>`;
+  const server = `<file path="server/schema.sql">
+CREATE TABLE IF NOT EXISTS entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  message TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO entries (name, message) SELECT 'Visual2Code', 'Welcome to the guestbook!' WHERE NOT EXISTS (SELECT 1 FROM entries);
+</file>
+
+<file path="server/routes.js">
+export function registerRoutes(app, db) {
+  app.get("/api/entries", (req, res) => {
+    res.json(db.prepare("SELECT id, name, message, created_at FROM entries ORDER BY id DESC LIMIT 100").all());
+  });
+
+  app.post("/api/entries", (req, res) => {
+    const { name, message } = req.body ?? {};
+    if (typeof name !== "string" || !name.trim() || typeof message !== "string" || !message.trim()) {
+      return res.status(400).json({ error: "Name and message are required" });
+    }
+    const result = db.prepare("INSERT INTO entries (name, message) VALUES (?, ?)").run(name.trim().slice(0, 80), message.trim().slice(0, 500));
+    res.status(201).json(db.prepare("SELECT id, name, message, created_at FROM entries WHERE id = ?").get(result.lastInsertRowid));
+  });
+
+  app.delete("/api/entries/:id", (req, res) => {
+    const result = db.prepare("DELETE FROM entries WHERE id = ?").run(Number(req.params.id));
+    if (result.changes === 0) return res.status(404).json({ error: "Entry not found" });
+    res.sendStatus(204);
+  });
+}
+</file>`;
+  const form = (attrs) => `<form ${attrs.form} class="mt-8 space-y-3">
+          <div><label for="name" class="block text-sm font-medium">Name</label><input id="name" name="name" required maxlength="80" ${attrs.name} class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-slate-900" /></div>
+          <div><label for="message" class="block text-sm font-medium">Message</label><textarea id="message" name="message" required maxlength="500" rows="3" ${attrs.message} class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-slate-900"></textarea></div>
+          <button type="submit" class="rounded-md bg-slate-900 px-4 py-2 text-white ring-1 ring-white/40">Sign the guestbook</button>
+        </form>`;
+  if (stackId === "html") {
+    return `Here is the site.
+
+<file path="index.html">
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Guestbook</title>
+    <meta name="description" content="A guestbook with a server and database." />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body class="min-h-screen ${body}">
+    <main class="mx-auto max-w-xl px-6 py-16">
+      <h1 class="text-4xl font-bold">Guestbook</h1>
+      <p class="mt-2 text-slate-500">Leave a message. It is saved by the server.</p>
+      ${form({ form: 'id="entry-form"', name: "", message: "" })}
+      <p id="status" role="status" class="mt-4 text-sm text-red-600"></p>
+      <ul id="entries" class="mt-6 space-y-3"></ul>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
+</file>
+
+<file path="src/main.js">
+const list = document.getElementById("entries");
+const status = document.getElementById("status");
+
+async function load() {
+  try {
+    const response = await fetch("/api/entries");
+    if (!response.ok) throw new Error("Could not load the guestbook");
+    const entries = await response.json();
+    list.replaceChildren(...entries.map((entry) => {
+      const item = document.createElement("li");
+      item.className = "rounded-md border border-slate-300 p-3";
+      const name = document.createElement("strong");
+      name.textContent = entry.name;
+      const message = document.createElement("p");
+      message.textContent = entry.message;
+      item.append(name, message);
+      return item;
+    }));
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+document.getElementById("entry-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  status.textContent = "";
+  const form = event.currentTarget;
+  const response = await fetch("/api/entries", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: form.name.value, message: form.message.value }),
+  });
+  if (!response.ok) {
+    status.textContent = (await response.json()).error ?? "Could not save";
+    return;
+  }
+  form.reset();
+  load();
+});
+
+load();
+</file>
+
+${server}
+
+${SEO}`;
+  }
+  if (stackId === "vue") {
+    return `Here is the project.
+
+<file path="src/App.vue">
+<script setup>
+import { onMounted, ref } from "vue";
+
+const entries = ref(null);
+const error = ref("");
+const name = ref("");
+const message = ref("");
+
+async function load() {
+  try {
+    const response = await fetch("/api/entries");
+    if (!response.ok) throw new Error("Could not load the guestbook");
+    entries.value = await response.json();
+  } catch (e) {
+    error.value = e.message;
+  }
+}
+
+async function submit() {
+  error.value = "";
+  const response = await fetch("/api/entries", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: name.value, message: message.value }),
+  });
+  if (!response.ok) {
+    error.value = (await response.json()).error ?? "Could not save";
+    return;
+  }
+  name.value = "";
+  message.value = "";
+  load();
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <main class="min-h-screen ${body}">
+    <div class="mx-auto max-w-xl px-6 py-16">
+      <h1 class="text-4xl font-bold">Guestbook</h1>
+      <p class="mt-2 text-slate-500">Leave a message. It is saved by the server.</p>
+      ${form({ form: '@submit.prevent="submit"', name: 'v-model="name"', message: 'v-model="message"' })}
+      <p v-if="error" role="status" class="mt-4 text-sm text-red-600">{{ error }}</p>
+      <ul class="mt-6 space-y-3">
+        <li v-for="entry in entries" :key="entry.id" class="rounded-md border border-slate-300 p-3"><strong>{{ entry.name }}</strong><p>{{ entry.message }}</p></li>
+      </ul>
+    </div>
+  </main>
+</template>
+</file>
+
+${server}
+
+${SEO}`;
+  }
+  if (stackId === "angular") {
+    return `Here is the project.
+
+<file path="src/app.component.ts">
+import { Component, signal } from "@angular/core";
+
+type Entry = { id: number; name: string; message: string };
+
+@Component({
+  selector: "app-root",
+  template: \`
+    <main class="min-h-screen ${body}">
+      <div class="mx-auto max-w-xl px-6 py-16">
+        <h1 class="text-4xl font-bold">Guestbook</h1>
+        <p class="mt-2 text-slate-500">Leave a message. It is saved by the server.</p>
+        ${form({ form: '(submit)="submit($event)"', name: '[value]="name()" (input)="name.set($any($event.target).value)"', message: '[value]="message()" (input)="message.set($any($event.target).value)"' })}
+        @if (error()) {
+          <p role="status" class="mt-4 text-sm text-red-600">{{ error() }}</p>
+        }
+        <ul class="mt-6 space-y-3">
+          @for (entry of entries(); track entry.id) {
+            <li class="rounded-md border border-slate-300 p-3"><strong>{{ entry.name }}</strong><p>{{ entry.message }}</p></li>
+          }
+        </ul>
+      </div>
+    </main>
+  \`,
+})
+export class AppComponent {
+  entries = signal<Entry[]>([]);
+  error = signal("");
+  name = signal("");
+  message = signal("");
+
+  constructor() {
+    this.load();
+  }
+
+  async load() {
+    try {
+      const response = await fetch("/api/entries");
+      if (!response.ok) throw new Error("Could not load the guestbook");
+      this.entries.set(await response.json());
+    } catch (e) {
+      this.error.set((e as Error).message);
+    }
+  }
+
+  async submit(event: Event) {
+    event.preventDefault();
+    this.error.set("");
+    const response = await fetch("/api/entries", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: this.name(), message: this.message() }),
+    });
+    if (!response.ok) {
+      this.error.set((await response.json()).error ?? "Could not save");
+      return;
+    }
+    this.name.set("");
+    this.message.set("");
+    this.load();
+  }
+}
+</file>
+
+${server}
+
+${SEO}`;
+  }
+  return `Here is the project.
+
+<file path="src/App.jsx">
+import { useEffect, useState } from "react";
+
+export default function App() {
+  const [entries, setEntries] = useState([]);
+  const [error, setError] = useState("");
+  const [name, setName] = useState("");
+  const [message, setMessage] = useState("");
+
+  async function load() {
+    try {
+      const response = await fetch("/api/entries");
+      if (!response.ok) throw new Error("Could not load the guestbook");
+      setEntries(await response.json());
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    const response = await fetch("/api/entries", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, message }),
+    });
+    if (!response.ok) {
+      setError((await response.json()).error ?? "Could not save");
+      return;
+    }
+    setName("");
+    setMessage("");
+    load();
+  }
+
+  return (
+    <main className="min-h-screen ${body}">
+      <div className="mx-auto max-w-xl px-6 py-16">
+        <h1 className="text-4xl font-bold">Guestbook</h1>
+        <p className="mt-2 text-slate-500">Leave a message. It is saved by the server.</p>
+        ${form({ form: "onSubmit={submit}", name: "value={name} onChange={(e) => setName(e.target.value)}", message: "value={message} onChange={(e) => setMessage(e.target.value)}" }).replace(/class="/g, 'className="').replace(/ for="/g, ' htmlFor="').replace(/maxlength=/g, "maxLength=")}
+        {error && <p role="status" className="mt-4 text-sm text-red-600">{error}</p>}
+        <ul className="mt-6 space-y-3">
+          {entries.map((entry) => (
+            <li key={entry.id} className="rounded-md border border-slate-300 p-3"><strong>{entry.name}</strong><p>{entry.message}</p></li>
+          ))}
+        </ul>
+      </div>
+    </main>
+  );
+}
+</file>
+
+${server}
+
+${SEO}`;
 }
 
 /**

@@ -19,6 +19,8 @@ const HTML_PAGE = /^[a-z0-9][a-z0-9-]*\.html$/i;
 
 /** Whether a file is the project's own code (editable) or fixed scaffold. */
 export function isEditableFile(path: string, stack: ProjectStack): boolean {
+  // The server's own files (index.js, dev.js, db.js) are fixed; its endpoints and tables are the project's.
+  if (path.startsWith("server/")) return path === "server/routes.js" || path === "server/schema.sql";
   if (stack === "html") return HTML_PAGE.test(path) || path.startsWith("src/");
   if (stack === "vue") return path.startsWith("src/") && path !== "src/main.js";
   if (stack === "angular") return path.startsWith("src/") && path !== "src/main.ts";

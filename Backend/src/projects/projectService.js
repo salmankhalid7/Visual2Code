@@ -27,7 +27,8 @@ import { prerenderProject } from "../seo/prerender.js";
 import { AUDIT_FACTS_VERSION, collectPageFacts, fixInstructions, scoreAudit } from "../seo/audit.js";
 import { findBrowser } from "../generation/renderPreview.js";
 import { projectStackInfo, stackOfProject } from "../stacks/index.js";
-import { validateStackChoice } from "./projectValidation.js";
+import { BACKEND_README } from "../stacks/backend.js";
+import { validateBackendChoice, validateStackChoice } from "./projectValidation.js";
 import { env } from "../env.js";
 import { logger } from "../lib/logger.js";
 
@@ -188,12 +189,14 @@ export async function setProjectStack(access, projectId, body) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
   rejectWhileGenerating(project, "changing the stack");
   const { framework, stackSettings } = validateStackChoice(body?.stack);
+  // The backend can be set along with the stack; left out, it keeps its setting.
+  const backendSettings = body?.backend === undefined ? null : validateBackendChoice(body.backend);
   if (await prisma.projectVersion.count({ where: { projectId } })) {
     throw conflict("The stack can't be changed once the project has code. Start a new project to use another stack.");
   }
   const updated = await prisma.project.update({
     where: { id: project.id },
-    data: { framework, settings: { ...(project.settings ?? {}), stack: stackSettings } },
+    data: { framework, settings: { ...(project.settings ?? {}), stack: stackSettings, ...(backendSettings ? { backend: backendSettings } : {}) } },
   });
   return { ...updated, ...projectStackInfo(updated) };
 }
@@ -819,7 +822,8 @@ npm run build
 \`\`\`
 
 The static site is written to \`dist/\`.
-${assets.length ? `
+${stack?.backend ? `
+${BACKEND_README}` : ""}${assets.length ? `
 ## Files
 
 The project's uploaded files are in \`public/assets/\` (${assets.length} file${assets.length === 1 ? "" : "s"}) and are served at \`/assets/<name>\`.${assets.some((a) => a.kind === "FONT") ? " Its fonts are loaded by \`public/assets/fonts.css\`, which every page links to." : ""}

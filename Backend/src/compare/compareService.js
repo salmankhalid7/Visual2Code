@@ -14,7 +14,7 @@ import { createProjectVersion } from "../projects/versionStore.js";
 import { findAccessibleProject, rejectWhileGenerating } from "../projects/projectService.js";
 import { validateGenerationRequest } from "../jobs/generationValidation.js";
 import { assertWithinBudget } from "../usage/usageService.js";
-import { stackById, stackOfProject, stackPending } from "../stacks/index.js";
+import { backendPending, baseStackOfProject, stackById, stackPending } from "../stacks/index.js";
 
 /**
  * AI comparisons: the same screenshots and instructions sent to 2-4 AIs at
@@ -50,6 +50,7 @@ function publicRun(job) {
     fileCount: result.fileCount ?? null,
     // The run's technology (a beginner's project may differ per run).
     stack: result.stack ?? null,
+    backend: result.backend === true,
   };
 }
 
@@ -180,17 +181,33 @@ export async function useRun(access, projectId, comparisonId, jobId) {
   if (run.status !== GenerationJobStatus.COMPLETED || !run.result?.files) throw conflict("This run hasn't finished");
   const project = await prisma.project.findUnique({ where: { id: projectId } });
   rejectWhileGenerating(project, "using a comparison result");
-  // A beginner's project gets the stack the AI picked for this run; a
-  // project whose stack is set must match it (it can't change once chosen).
-  const runStack = stackById(run.result.stack) ?? stackOfProject(project);
-  if (stackPending(project)) {
-    const settings = project.settings ?? {};
+  // A beginner's project gets the stack and backend the AI picked for this
+  // run; whatever the project already has must match it (it can't change
+  // once chosen).
+  const base = baseStackOfProject(project);
+  const runStack = stackById(run.result.stack) ?? base;
+  const runBackend = run.result.backend === true;
+  const settings = project.settings ?? {};
+  const pendingStack = stackPending(project);
+  const pendingBackend = backendPending(project);
+  if (!pendingStack && runStack.id !== base.id) {
+    throw conflict(`This result is ${runStack.label} code, but the project is ${base.label}.`);
+  }
+  if (!pendingBackend && runBackend !== (settings.backend?.enabled === true)) {
+    throw conflict(runBackend ? "This result has a server and database, but the project doesn't." : "This result has no server, but the project has one.");
+  }
+  if (pendingStack || pendingBackend) {
     await prisma.project.update({
       where: { id: projectId },
-      data: { framework: runStack.framework, settings: { ...settings, stack: { ...(settings.stack ?? {}), mode: "auto", chosenBy: "ai", reason: "comparison" } } },
+      data: {
+        ...(pendingStack ? { framework: runStack.framework } : {}),
+        settings: {
+          ...settings,
+          ...(pendingStack ? { stack: { ...(settings.stack ?? {}), mode: "auto", chosenBy: "ai", reason: "comparison" } } : {}),
+          ...(pendingBackend ? { backend: { enabled: runBackend, mode: "auto", chosenBy: "ai", reason: "comparison" } } : {}),
+        },
+      },
     });
-  } else if (runStack.id !== stackOfProject(project).id) {
-    throw conflict(`This result is ${runStack.label} code, but the project is ${stackOfProject(project).label}.`);
   }
   const { files, match, ...rest } = run.result;
   // Not version meta: the comparison flag and the run's own figures.

@@ -31,6 +31,12 @@ export type Project = {
   stack: ProjectStack;
   /** Who picked it: the user, or the AI (beginner mode). */
   stackChosenBy: "user" | "ai" | null;
+  /**
+   * Whether it has a server and database (Express + SQLite): "none" (pages
+   * only), "express", or "auto" until the AI has decided (beginner mode).
+   */
+  backend: BackendChoice;
+  backendChosenBy: "user" | "ai" | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -41,6 +47,8 @@ export type Project = {
  * a file the generated site uses, served at `url` (/assets/<fileName>).
  */
 export type AssetKind = "REFERENCE_IMAGE" | "REFERENCE_PDF" | "IMAGE" | "FONT" | "FILE";
+
+export type BackendChoice = "none" | "express" | "auto";
 
 export type Asset = {
   id: string;
@@ -174,11 +182,12 @@ export async function listStacks(): Promise<StackChoice[]> {
 }
 
 /** Changes the stack of a project that has no version yet. */
-export async function setProjectStack(projectId: string, stack: StackId | "auto"): Promise<Project> {
-  return (await apiFetch<Data<Project>>(`/projects/${projectId}/stack`, { method: "PUT", body: JSON.stringify({ stack }) })).data;
+/** Sets the technology, and with `backend` whether it has a server (until the first version exists). */
+export async function setProjectStack(projectId: string, stack: StackId | "auto", backend?: BackendChoice): Promise<Project> {
+  return (await apiFetch<Data<Project>>(`/projects/${projectId}/stack`, { method: "PUT", body: JSON.stringify({ stack, ...(backend ? { backend } : {}) }) })).data;
 }
 
-export async function createProject(input: { name: string; description?: string; stack?: StackId | "auto" }): Promise<Project> {
+export async function createProject(input: { name: string; description?: string; stack?: StackId | "auto"; backend?: BackendChoice }): Promise<Project> {
   return (await apiFetch<Data<Project>>("/projects", { method: "POST", body: JSON.stringify(input) })).data;
 }
 

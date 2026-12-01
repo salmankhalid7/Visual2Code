@@ -481,6 +481,59 @@ a little differently (`src/stacks/angular.js`):
   && npm run build` writes `dist/` exactly as the other stacks do, including
   one HTML file per page. Angular 22 needs TypeScript 6; the export pins it.
 
+### Full-stack projects (a server and a database)
+
+A project can have a server: any of the four stacks plus a small Express
+server with a SQLite database, **all in one project**. Choose "With a server
+and database" when creating a project, or leave it to the AI ("Let AI
+decide", the default for beginners, who also let it pick the technology): one
+short call decides, and only for what was left to it (`src/stacks/choose.js`).
+The AI chooses a server only when the site must save or look up data, such as
+contact or booking forms that are kept, sign-ups, comments or a guestbook.
+
+What the project contains (`src/stacks/backend.js`):
+
+- **`server/routes.js` and `server/schema.sql`** are the only files the AI
+  writes: the endpoints and the tables. `server/index.js`, `server/dev.js` and
+  `server/db.js` are fixed. The AI can't write anything else under `server/`.
+- **One project, one command.** `npm run dev` runs the site and the API
+  together on one address (Vite runs inside the Express server, with live
+  reload); `npm start` builds and serves both from one address. The page calls
+  the API with `fetch("/api/…")`: same address, so no CORS and no settings.
+- **The database is created by the project itself.** The first run makes
+  `data/app.db` (SQLite through Node's built-in `node:sqlite`, so Node 22.13 or
+  newer, and no native package to build) and applies `schema.sql`, which runs
+  on every start and so only creates what's missing. Visual2Code doesn't
+  create or host databases: it's the user's file, in the user's project.
+- **No accounts.** There is no sign-in or password handling; the prompt tells
+  the AI not to build any, and the export's README says anyone who can reach
+  the site can use its API.
+
+How it's kept safe and correct, since the AI's server code never runs on this
+server:
+
+- **`routes.js` can't import anything.** It receives `app` and `db` and uses
+  only `app.get / post / put / patch / delete`, so it can't reach the file
+  system, the network or other packages. The check refuses `import`,
+  `require`, `process`, `fetch`, `eval`, `app.use` and routers.
+- **The SQL is checked** by running `schema.sql` in an in-memory SQLite
+  (WebAssembly: no files, no network) and preparing every `db.prepare("…")`
+  string against it, so a wrong column name is caught and repaired before the
+  version is saved. Every `/api/…` address the page calls must also have a
+  route.
+- **Previews run the backend inside the page** (`src/stacks/backendPreview.js`,
+  copied to `lib/previewApi.ts` in the app, with a test that keeps them
+  identical): sql.js plus a small stand-in for Express that runs the project's
+  own `routes.js`. Its data lives until the preview reloads. It behaves like the
+  real server where code can tell: parameters can only be strings, numbers or
+  null, and `req.body` is undefined when nothing was sent.
+- **The exported server is tested for real:** a test starts the generated
+  `server/index.js` with Express and `node:sqlite` and calls the API.
+
+To put such a site online it needs a host that runs Node and keeps its files
+between deploys; a static-file host can't run the server, and a host that wipes
+files on each deploy would lose the data. The export's README says so.
+
 ### Multi-page websites
 
 A site gets several pages when the user asks for them, or the screenshots are

@@ -112,7 +112,7 @@ test("beginner mode: the AI's answer picks the stack; unclear answers fall back 
   assert.deepEqual(calls, ["choose_stack", "choose_stack"], "the choice is billed like any call");
 
   const failing = { name: "x", async generate() { throw new Error("down"); } };
-  assert.deepEqual(await chooseStack({ provider: failing, prompt: "x" }), { stack: STACKS.html, reason: "fallback" });
+  assert.deepEqual(await chooseStack({ provider: failing, prompt: "x" }), { stack: STACKS.html, backend: false, reason: "fallback" });
 });
 
 test("projects: stack info and choices", () => {
@@ -120,9 +120,10 @@ test("projects: stack info and choices", () => {
   assert.equal(stackOfProject({ framework: "VUE" }).id, "vue");
   assert.equal(stackOfProject({ framework: "ANGULAR" }).id, "angular");
   assert.equal(stackOfProject({ framework: "NOPE" }).id, "react", "an unavailable stack falls back to React");
-  assert.deepEqual(projectStackInfo({ framework: "REACT", settings: { stack: { mode: "auto", chosenBy: null } } }), { stack: "auto", stackChosenBy: null });
-  assert.deepEqual(projectStackInfo({ framework: "VANILLA", settings: { stack: { mode: "auto", chosenBy: "ai" } } }), { stack: "html", stackChosenBy: "ai" });
-  assert.deepEqual(projectStackInfo({ framework: "REACT", settings: {} }), { stack: "react", stackChosenBy: "user" }, "older projects");
+  const noBackend = { backend: "none", backendChosenBy: "user" };
+  assert.deepEqual(projectStackInfo({ framework: "REACT", settings: { stack: { mode: "auto", chosenBy: null } } }), { stack: "auto", stackChosenBy: null, ...noBackend });
+  assert.deepEqual(projectStackInfo({ framework: "VANILLA", settings: { stack: { mode: "auto", chosenBy: "ai" } } }), { stack: "html", stackChosenBy: "ai", ...noBackend });
+  assert.deepEqual(projectStackInfo({ framework: "REACT", settings: {} }), { stack: "react", stackChosenBy: "user", ...noBackend }, "older projects");
   assert.equal(stackPending({ settings: { stack: { mode: "auto" } } }), true);
   assert.deepEqual(stackChoices().map((c) => [c.id, c.available]), [["auto", true], ["react", true], ["html", true], ["vue", true], ["angular", true]]);
 });

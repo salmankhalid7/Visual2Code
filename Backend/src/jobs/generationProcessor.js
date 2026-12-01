@@ -12,7 +12,8 @@ import { findBrowser, renderProject } from "../generation/renderPreview.js";
 import { cleanAiSuggestion, seoSettingsOf } from "../seo/seoSettings.js";
 import { collectPageFacts, scoreAudit } from "../seo/audit.js";
 import { designMatch } from "../compare/designMatch.js";
-import { stackOfProject, stackPending } from "../stacks/index.js";
+import { backendPending, baseStackOfProject, stackOfProject, stackPending } from "../stacks/index.js";
+import { withBackend } from "../stacks/backend.js";
 import { chooseStack } from "../stacks/choose.js";
 import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
 import { runGeneration } from "../generation/pipeline.js";
@@ -287,23 +288,38 @@ async function processProjectJob(job, record, provider) {
     else costMicros += cost;
   };
 
-  // Beginner mode: the AI picks the stack first. A normal generation saves
-  // the choice on the project; a comparison run keeps it to itself until
-  // the user picks that run (compareService.useRun).
+  // Beginner mode: the AI picks the stack and/or decides whether the site
+  // needs a backend, for whatever the user left to it. A normal generation
+  // saves the choice on the project; a comparison run keeps it to itself
+  // until the user picks that run (compareService.useRun).
   const startedAt = Date.now();
   let stackChoice = null;
-  if (!base && stackPending(project)) {
+  let backendChoice = null;
+  const needStack = stackPending(project);
+  const needBackend = backendPending(project);
+  if (!base && (needStack || needBackend)) {
     await setProgress(job, record.id, STAGE_PROGRESS.choosing);
-    stackChoice = await chooseStack({ provider, images, prompt, onCall });
-    stack = stackChoice.stack;
+    const choice = await chooseStack({ provider, images, prompt, onCall, decide: { stack: needStack, backend: needBackend } });
+    if (needStack) stackChoice = choice;
+    if (needBackend) backendChoice = choice;
+    const picked = choice.stack ?? baseStackOfProject(project);
+    const hasBackend = needBackend ? choice.backend === true : project.settings?.backend?.enabled === true;
+    stack = hasBackend ? withBackend(picked) : picked;
     if (record.type !== "comparison") {
       const settings = project.settings ?? {};
       await prisma.project.update({
         where: { id: record.projectId },
-        data: { framework: stack.framework, settings: { ...settings, stack: { ...(settings.stack ?? {}), mode: "auto", chosenBy: "ai", reason: stackChoice.reason } } },
+        data: {
+          ...(needStack ? { framework: picked.framework } : {}),
+          settings: {
+            ...settings,
+            ...(needStack ? { stack: { ...(settings.stack ?? {}), mode: "auto", chosenBy: "ai", reason: choice.reason } } : {}),
+            ...(needBackend ? { backend: { enabled: choice.backend === true, mode: "auto", chosenBy: "ai", reason: choice.reason } } : {}),
+          },
+        },
       });
     }
-    log.info("Stack chosen", { jobId: record.id, stack: stack.id, reason: stackChoice.reason });
+    log.info("Stack chosen", { jobId: record.id, stack: stack.id, backend: Boolean(stack.backend), reason: choice.reason });
   }
 
   // Generate, continue cut-off answers, check the code builds and repair it
@@ -362,7 +378,9 @@ async function processProjectJob(job, record, provider) {
     costMicros: unpricedCalls > 0 && costMicros === 0 ? null : costMicros,
     keySource: billing.keySource,
     stack: stack.id,
+    backend: Boolean(stack.backend),
     ...(stackChoice ? { stackChosenBy: "ai" } : {}),
+    ...(backendChoice ? { backendChosenBy: "ai" } : {}),
   };
   if (record.type === "comparison") {
     // A comparison shows its scores right away, so it checks the page first.
