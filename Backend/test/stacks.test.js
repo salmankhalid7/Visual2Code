@@ -118,12 +118,13 @@ test("beginner mode: the AI's answer picks the stack; unclear answers fall back 
 test("projects: stack info and choices", () => {
   assert.equal(stackOfProject({ framework: "VANILLA" }).id, "html");
   assert.equal(stackOfProject({ framework: "VUE" }).id, "vue");
-  assert.equal(stackOfProject({ framework: "ANGULAR" }).id, "react", "an unavailable stack falls back to React");
+  assert.equal(stackOfProject({ framework: "ANGULAR" }).id, "angular");
+  assert.equal(stackOfProject({ framework: "NOPE" }).id, "react", "an unavailable stack falls back to React");
   assert.deepEqual(projectStackInfo({ framework: "REACT", settings: { stack: { mode: "auto", chosenBy: null } } }), { stack: "auto", stackChosenBy: null });
   assert.deepEqual(projectStackInfo({ framework: "VANILLA", settings: { stack: { mode: "auto", chosenBy: "ai" } } }), { stack: "html", stackChosenBy: "ai" });
   assert.deepEqual(projectStackInfo({ framework: "REACT", settings: {} }), { stack: "react", stackChosenBy: "user" }, "older projects");
   assert.equal(stackPending({ settings: { stack: { mode: "auto" } } }), true);
-  assert.deepEqual(stackChoices().map((c) => [c.id, c.available]), [["auto", true], ["react", true], ["html", true], ["vue", true], ["angular", false]]);
+  assert.deepEqual(stackChoices().map((c) => [c.id, c.available]), [["auto", true], ["react", true], ["html", true], ["vue", true], ["angular", true]]);
 });
 
 const VUE_APP = `<script setup>
@@ -193,4 +194,53 @@ test("a whole Vue generation with the demo AI, preview and SEO page", async () =
   const seo = STACKS.vue.seoFiles(result.files, defaultSeoSettings({ name: "x" }), { prerendered: "<h1>x</h1>" });
   assert.match(seo["index.html"], /<div id="app"><!--v2c-page--><h1>x<\/h1><!--\/v2c-page--><\/div>/);
   assert.match(seo["index.html"], /src="\/src\/main.js"/);
+});
+
+test("Angular stack: .ts/.css under src/; app.component.ts and routes.ts required; main.ts fixed", () => {
+  for (const ok of ["src/app.component.ts", "src/pages/home.component.ts", "src/index.css"]) {
+    assert.equal(normaliseGeneratedPath(ok, STACKS.angular.rules), ok);
+  }
+  for (const bad of ["src/app.component.jsx", "app.component.ts", "src/main.ts.exe", "index.html"]) {
+    assert.throws(() => normaliseGeneratedPath(bad, STACKS.angular.rules), GeneratedOutputError, bad);
+  }
+  assert.ok(STACKS.angular.rules.protectedPaths.has("src/main.ts"));
+  assert.ok(STACKS.angular.rules.protectedPaths.has("tsconfig.json"));
+  // Projects made before routing get the (empty) page list back.
+  const fixed = validateSourceFiles({ "src/app.component.ts": "export class AppComponent {}", "src/index.css": "" }, { complete: true, rules: STACKS.angular.rules });
+  assert.match(fixed["src/routes.ts"], /export const routes: Routes = \[\];/);
+  assert.match(fixed["src/index.css"], /@import "tailwindcss";/);
+});
+
+test("Angular check: catches old-style Angular and packages that aren't installed", async () => {
+  const project = (appComponent) => ({ ...STACKS.angular.scaffold, "src/app.component.ts": appComponent });
+  const good = `import { Component, signal } from "@angular/core";
+
+@Component({ selector: "app-root", template: \`<h1>{{ name() }}</h1>\` })
+export class AppComponent {
+  name = signal("Bloom");
+}
+`;
+  assert.deepEqual(await STACKS.angular.check(project(good)), { ok: true });
+
+  const messages = async (source) => (await STACKS.angular.check(project(source))).errors.map((e) => e.message).join("\n");
+  assert.match(await messages(good.replace("{{ name() }}", '<p *ngIf="x">y</p>')), /@if block instead of \*ngIf/);
+  assert.match(await messages(good.replace("<h1>", '<p *ngFor="let a of b">')), /@for block instead of \*ngFor/);
+  assert.match(await messages(good.replace("name = signal", "@Input() name = signal")), /signal input instead of @Input/);
+  assert.match(await messages(good.replace('template: `<h1>{{ name() }}</h1>`', 'templateUrl: "./app.html"')), /Write the template inline/);
+  // An import TypeScript keeps, i.e. one that is actually used: an unused
+  // import is dropped before the bundler ever sees it, in the export too.
+  assert.match(await messages(`import { Chart } from "chart.js";\n${good}\nexport const chart = new Chart();`), /isn't installed/);
+  assert.match(await messages('import { Component } from "@angular/core";\nexport class Other {}'), /must export a class called AppComponent/);
+});
+
+test("a whole Angular generation with the demo AI, preview and SEO page", async () => {
+  const result = await runGeneration({ provider: createMockProvider(), stack: STACKS.angular, base: null, images: [], prompt: "a bakery" });
+  assert.equal(result.pipeline.repairs, 0);
+  assert.ok(result.files["src/app.component.ts"].includes("signal("), "the demo page uses signals");
+  const preview = await STACKS.angular.previewPage(result.files);
+  assert.match(preview, /<app-root><\/app-root>/);
+  // The page lives inside <app-root>, not a <div id="root">.
+  const seo = STACKS.angular.seoFiles(result.files, defaultSeoSettings({ name: "x" }), { prerendered: "<h1>x</h1>" });
+  assert.match(seo["index.html"], /<app-root><!--v2c-page--><h1>x<\/h1><!--\/v2c-page--><\/app-root>/);
+  assert.match(seo["index.html"], /src="\/src\/main.ts"/);
 });

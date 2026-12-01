@@ -103,7 +103,7 @@ export const REACT_FILE_RULES = Object.freeze({
   isSource: (filePath) => filePath.startsWith("src/") && !PROTECTED_PATHS.has(filePath),
   /** Keeps what the project needs, e.g. the Tailwind import. */
   fixup(files) {
-    if (files["src/index.css"] && !/@import\s+["']tailwindcss["']/.test(files["src/index.css"])) {
+    if (typeof files["src/index.css"] === "string" && !/@import\s+["']tailwindcss["']/.test(files["src/index.css"])) {
       files["src/index.css"] = `@import "tailwindcss";\n\n${files["src/index.css"]}`;
     }
     return files;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { htmlRoutes, reactRoutes, routeLabel, vueRoutes } from "../src/stacks/routes.js";
+import { angularRoutes, htmlRoutes, reactRoutes, routeLabel, vueRoutes } from "../src/stacks/routes.js";
 import { STACKS } from "../src/stacks/index.js";
 import { buildSeoFiles, spaPageFiles } from "../src/seo/seoFiles.js";
 import { cleanAiSuggestion, defaultSeoSettings, validateSeoSettings } from "../src/seo/seoSettings.js";
@@ -25,6 +25,11 @@ test("routes are read from the code of each stack", () => {
   assert.deepEqual(reactRoutes({ "src/App.jsx": "export default function App() { return <h1>x</h1>; }" }), ["/"]);
   assert.deepEqual(vueRoutes({ "src/router.js": 'export const routes = [{ path: "/", component: Home }, { path: "/pricing", component: Pricing }, { path: "/u/:id" }];' }), ["/", "/pricing"]);
   assert.deepEqual(vueRoutes({}), ["/"]);
+  assert.deepEqual(angularRoutes({ "src/routes.ts": 'export const routes: Routes = [{ path: "", component: Home }, { path: "about", component: About }, { path: "u/:id" }];' }), ["/", "/about"], "Angular writes its paths without a leading slash");
+  // The scaffolds explain the shape in a comment; those examples are not pages.
+  assert.deepEqual(angularRoutes(STACKS.angular.scaffold), ["/"]);
+  assert.deepEqual(vueRoutes(STACKS.vue.scaffold), ["/"]);
+  assert.deepEqual(reactRoutes({ "src/App.jsx": '<Route path="/" />\n// <Route path="/old" />' }), ["/"]);
   assert.deepEqual(htmlRoutes({ "index.html": "", "about.html": "", "contact.html": "", "src/main.js": "" }), ["/", "/about.html", "/contact.html"]);
   assert.equal(routeLabel("/our-team"), "Our team");
   assert.equal(routeLabel("/about.html"), "About");
@@ -71,7 +76,7 @@ test("Vue: projects from before routing get an empty page list", async () => {
 });
 
 test("two-page sites in every stack: generated, routed and rendered per page", { skip: !findBrowser() && "no Chromium installed" }, async () => {
-  for (const id of ["react", "vue", "html"]) {
+  for (const id of ["react", "vue", "html", "angular"]) {
     const stack = STACKS[id];
     const result = await runGeneration({ provider: createMockProvider(), stack, base: null, images: [], prompt: "a site with two pages" });
     assert.equal(result.pipeline.repairs, 0, id);

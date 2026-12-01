@@ -36,6 +36,7 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
       const text = multiPage ? multiPageProject(stackId, { dark, request })
         : stackId === "html" ? htmlProject({ dark, imageCount, request, files })
         : stackId === "vue" ? vueProject({ dark, imageCount, request, files })
+        : stackId === "angular" ? angularProject({ dark, imageCount, request, files })
           : `Here is the project.
 
 <file path="src/App.jsx">
@@ -132,6 +133,38 @@ document.getElementById("greet")?.addEventListener("click", (event) => {
 <seo>{"siteName": "Mock Studio", "title": "Mock Studio – sample page from Visual2Code", "description": "A sample page generated without an AI key, so you can try Visual2Code's editor, preview, versions and SEO settings before connecting an AI.", "businessType": "website", "themeColor": "#0f172a", "language": "en"}</seo>`;
 }
 
+/** The demo page as an Angular project (Angular stack). */
+function angularProject({ dark, imageCount, request, files = {} }) {
+  const safe = JSON.stringify(request || "none");
+  return `Here is the project.
+
+<file path="src/app.component.ts">
+import { Component, signal } from "@angular/core";
+
+@Component({
+  selector: "app-root",
+  template: \`
+    <main class="min-h-screen ${dark ? "bg-slate-900 text-white" : "bg-slate-50 text-slate-900"}">
+      <section class="mx-auto max-w-3xl px-6 py-24 text-center">
+${files.image ? `        <img src="${files.image.url}" alt="${files.image.alt}"${files.image.size} class="mx-auto mb-8 max-h-40 w-auto" />\n` : ""}        <svg class="mx-auto size-8" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2Z" /></svg>
+        <h1 class="mt-4 text-4xl font-bold tracking-tight sm:text-5xl"${files.font ? ` style="font-family: '${files.font}', sans-serif"` : ""}>Mock generation</h1>
+        <p class="mt-4 text-lg text-slate-600">Built from ${imageCount} reference image${imageCount === 1 ? "" : "s"} with Angular. Set AI_PROVIDER to use a real model.</p>
+        <p class="mt-6 text-sm text-slate-500">Last request: {{ request }}</p>
+        <button type="button" id="greet" class="mt-8 rounded-md bg-slate-900 px-4 py-2 text-white" (click)="greet()">{{ greeted() ? "Hello!" : "Say hello" }}</button>
+      </section>
+    </main>
+  \`,
+})
+export class AppComponent {
+  request = ${safe};
+  greeted = signal(false);
+  greet() { this.greeted.set(true); }
+}
+</file>
+
+<seo>{"siteName": "Mock Studio", "title": "Mock Studio – sample page from Visual2Code", "description": "A sample page generated without an AI key, so you can try Visual2Code's editor, preview, versions and SEO settings before connecting an AI.", "businessType": "website", "themeColor": "#0f172a", "language": "en"}</seo>`;
+}
+
 /** The demo page as a Vue project (Vue stack). */
 function vueProject({ dark, imageCount, request, files = {} }) {
   const safe = JSON.stringify(request || "none");
@@ -202,6 +235,52 @@ ${page("Mock Studio", "Mock generation", "The home page of a two-page sample sit
 <file path="about.html">
 ${page("About Mock Studio", "About us", "The about page of the sample site.")}
 </file>
+
+${SEO_PAGES}`;
+  }
+  if (stackId === "angular") {
+    const page = (name, heading, text) => `<file path="src/pages/${name.toLowerCase()}.component.ts">
+import { Component } from "@angular/core";
+
+@Component({
+  selector: "app-${name.toLowerCase()}",
+  template: \`<h1 class="text-4xl font-bold">${heading}</h1><p class="mt-4">${text}</p>\`,
+})
+export class ${name}Component {}
+</file>`;
+    return `Here is the site.
+
+<file path="src/routes.ts">
+import type { Routes } from "@angular/router";
+import { HomeComponent } from "./pages/home.component";
+import { AboutComponent } from "./pages/about.component";
+
+export const routes: Routes = [
+  { path: "", component: HomeComponent },
+  { path: "about", component: AboutComponent },
+];
+</file>
+
+<file path="src/app.component.ts">
+import { Component } from "@angular/core";
+import { RouterLink, RouterOutlet } from "@angular/router";
+
+@Component({
+  selector: "app-root",
+  imports: [RouterLink, RouterOutlet],
+  template: \`
+    <div class="min-h-screen ${body}">
+      <header class="p-6"><nav aria-label="Main" class="flex gap-4"><a routerLink="/">Home</a><a routerLink="/about">About</a></nav></header>
+      <main class="mx-auto max-w-3xl px-6 py-16"><router-outlet /></main>
+    </div>
+  \`,
+})
+export class AppComponent {}
+</file>
+
+${page("Home", "Mock generation", "The home page of a two-page sample site.")}
+
+${page("About", "About us", "The about page of the sample site.")}
 
 ${SEO_PAGES}`;
   }

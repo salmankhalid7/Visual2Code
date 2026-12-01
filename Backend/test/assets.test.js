@@ -97,7 +97,7 @@ test("the AI is told about the files; code using missing ones is a problem to fi
 });
 
 test("generation uses the uploaded files in every stack", async () => {
-  for (const id of ["react", "html", "vue"]) {
+  for (const id of ["react", "html", "vue", "angular"]) {
     const requests = [];
     const provider = createMockProvider();
     const generate = provider.generate;
@@ -138,7 +138,7 @@ test("the server's renderer serves /assets/ files and loads uploaded fonts", { s
   const fontPath = ["/usr/share/fonts/truetype/ubuntu/Ubuntu-Th.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"].find(existsSync);
   const assets = [{ ...logo, buffer: png(120, 40) }];
   if (fontPath) assets.push({ kind: "FONT", fileName: "brand.ttf", mimeType: "font/ttf", label: "Brand Sans", details: { weight: 400, style: "normal" }, buffer: readFileSync(fontPath) });
-  for (const id of ["react", "html", "vue"]) {
+  for (const id of ["react", "html", "vue", "angular"]) {
     const stack = STACKS[id];
     const result = await runGeneration({ provider: createMockProvider(), stack, base: null, images: [], prompt: "a bakery website", assets });
     const { results, runtimeErrors, blockedHosts } = await withRenderedProject(

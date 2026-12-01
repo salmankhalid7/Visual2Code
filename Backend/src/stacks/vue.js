@@ -120,7 +120,7 @@ export const VUE_FILE_RULES = Object.freeze({
   fixup(files) {
     // Projects made before routing existed get the (empty) page list.
     if (files["src/App.vue"] && typeof files["src/router.js"] !== "string") files["src/router.js"] = DEFAULT_ROUTER;
-    if (files["src/index.css"] && !/@import\s+["']tailwindcss["']/.test(files["src/index.css"])) {
+    if (typeof files["src/index.css"] === "string" && !/@import\s+["']tailwindcss["']/.test(files["src/index.css"])) {
       files["src/index.css"] = `@import "tailwindcss";\n\n${files["src/index.css"]}`;
     }
     return files;

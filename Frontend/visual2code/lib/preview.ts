@@ -355,15 +355,52 @@ function tidyRoutes(paths: string[]): string[] {
  * Backend/src/stacks/routes.js: React's <Route path>, Vue's src/router.js,
  * HTML's *.html files ("/about.html").
  */
+/**
+ * The code with its comments blanked out, so an example route in a comment
+ * (the scaffold's own) is never shown as a real page. Mirrors
+ * Backend/src/stacks/routes.js.
+ */
+function withoutComments(source: string): string {
+  let out = "";
+  let i = 0;
+  let quote: string | null = null;
+  while (i < source.length) {
+    const char = source[i];
+    const next = source[i + 1];
+    if (quote) {
+      if (char === "\\") { out += source.slice(i, i + 2); i += 2; continue; }
+      if (char === quote) quote = null;
+      out += char;
+      i += 1;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") { quote = char; out += char; i += 1; continue; }
+    if (char === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      const close = source.indexOf("*/", i + 2);
+      i = close < 0 ? source.length : close + 2;
+      continue;
+    }
+    out += char;
+    i += 1;
+  }
+  return out;
+}
+
 export function previewRoutes(files: Record<string, string>, stack: string): string[] {
   if (stack === "html") return ["/", ...htmlPages(files).filter((page) => page !== "index.html").map((page) => `/${page}`)];
-  if (stack === "vue") {
-    return tidyRoutes([...(files["src/router.js"] ?? "").matchAll(/\bpath\s*:\s*["'`]([^"'`]*)["'`]/g)].map((m) => m[1]));
+  if (stack === "vue" || stack === "angular") {
+    // Angular writes its paths without a leading slash ("", "about").
+    const file = stack === "vue" ? "src/router.js" : "src/routes.ts";
+    return tidyRoutes([...withoutComments(files[file] ?? "").matchAll(/\bpath\s*:\s*["'`]([^"'`]*)["'`]/g)].map((m) => m[1]));
   }
   const paths: string[] = [];
   for (const [path, content] of Object.entries(files)) {
     if (!path.startsWith("src/") || !/\.(jsx|js)$/.test(path)) continue;
-    for (const [tag] of content.matchAll(/<Route\b[^>]*>/g)) {
+    for (const [tag] of withoutComments(content).matchAll(/<Route\b[^>]*>/g)) {
       const match = /\bpath\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*["'`]([^"'`]*)["'`]\s*\})/.exec(tag);
       if (match) paths.push(match[1] ?? match[2] ?? match[3]);
     }
@@ -392,6 +429,10 @@ export async function buildStackPreviewAsync(files: Record<string, string>, stac
   if (stack === "vue") {
     const { buildVuePreview } = await import("./vuePreview");
     return buildVuePreview(files, route);
+  }
+  if (stack === "angular") {
+    const { buildAngularPreview } = await import("./angularPreview");
+    return buildAngularPreview(files, route);
   }
   return buildStackPreview(files, stack, route);
 }

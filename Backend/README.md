@@ -451,6 +451,36 @@ Vue's browser compiler only for Vue projects). The choice is saved on the projec
 (`stackChosenBy: "ai"`). In an AI comparison each run picks for itself, and
 "Use this one" gives the project that run's stack.
 
+### Angular
+
+Angular is the one stack whose code is TypeScript, and the only one whose
+templates live inside the code rather than in their own files, so it works
+a little differently (`src/stacks/angular.js`):
+
+- **Standalone components with signals**, written as
+  `@Component({ selector, imports, template: \`…\` })`. No NgModules, no
+  separate `.html` or component `.css` files. The app runs **zoneless**, so
+  anything that changes has to be a signal; `@if` / `@for` replace `*ngIf` /
+  `*ngFor`, and `input()` / `output()` replace `@Input()` / `@Output()`. The
+  build check turns each of those older spellings into a message the AI can
+  act on, rather than a page that silently fails to render.
+- **Icons are inline SVG.** Angular icon packages ship "partially compiled"
+  and need Angular's linker, which a preview with no build step can't run.
+- **Previews need no Angular build.** The project is bundled with esbuild and
+  Angular's own JIT compiler builds the templates in the page. The in-app
+  preview does the same in the browser, except that it must first rewrite
+  Angular's decorators into plain calls (`lib/angularPreview.ts`), because
+  Sucrase leaves decorator syntax alone and native decorators don't behave
+  the way Angular's do.
+- **Routing in a preview** uses an in-memory location, since the preview has
+  no address bar of its own. It is a plain object, not a subclass of
+  Angular's `LocationStrategy`: Angular passes that class's own factory down
+  to subclasses, which would quietly restore the strategy that reads the
+  address bar.
+- **Exports** use Vite with `@analogjs/vite-plugin-angular`, so `npm install
+  && npm run build` writes `dist/` exactly as the other stacks do, including
+  one HTML file per page. Angular 22 needs TypeScript 6; the export pins it.
+
 ### Multi-page websites
 
 A site gets several pages when the user asks for them, or the screenshots are

@@ -11,7 +11,15 @@ import {
   checkHtmlProject,
   htmlSeoFiles,
 } from "./html.js";
-import { htmlRoutes, reactRoutes, vueRoutes } from "./routes.js";
+import { angularRoutes, htmlRoutes, reactRoutes, vueRoutes } from "./routes.js";
+import {
+  ANGULAR_FILE_RULES,
+  ANGULAR_PROMPT_PARTS,
+  ANGULAR_SCAFFOLD,
+  angularSeoFiles,
+  buildAngularPreviewPage,
+  checkAngularProject,
+} from "./angular.js";
 import { VUE_FILE_RULES, VUE_PROMPT_PARTS, VUE_SCAFFOLD, buildVuePreviewPage, checkVueProject, vueSeoFiles } from "./vue.js";
 
 /**
@@ -84,7 +92,22 @@ export const STACKS = Object.freeze({
       ...spaPageFiles(settings, options.pages ?? [], { packageJson: files["package.json"] }),
     }),
   }),
-  angular: Object.freeze({ id: "angular", label: "Angular", framework: "ANGULAR", description: "Coming soon.", available: false }),
+  angular: Object.freeze({
+    id: "angular",
+    label: "Angular",
+    framework: "ANGULAR",
+    description: "A full framework in TypeScript, with its own structure and routing. Common in larger teams and companies.",
+    available: true,
+    scaffold: ANGULAR_SCAFFOLD,
+    rules: ANGULAR_FILE_RULES,
+    prompt: ANGULAR_PROMPT_PARTS,
+    check: (files) => checkAngularProject(files),
+    previewPage: (files, options) => buildAngularPreviewPage(files, options),
+    routes: (files) => angularRoutes(files),
+    rootSelector: "app-root",
+    prerender: true,
+    seoFiles: (files, settings, options) => angularSeoFiles(files, settings, options),
+  }),
 });
 
 export const DEFAULT_STACK = STACKS.react;

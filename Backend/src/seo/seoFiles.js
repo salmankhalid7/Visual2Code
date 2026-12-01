@@ -56,7 +56,7 @@ function favicon(settings) {
  * @param options.prerendered  the page's HTML to put inside #root (optional)
  * @param options.socialImagePath  e.g. "/og-image.jpg" when one was generated
  */
-export function buildSeoFiles(settings, { prerendered = "", socialImagePath = "", mountId = "root", entry = "/src/main.jsx", routes = ["/"] } = {}) {
+export function buildSeoFiles(settings, { prerendered = "", socialImagePath = "", mountId = "root", mountTag = "div", entry = "/src/main.jsx", routes = ["/"] } = {}) {
   const head = [
     `<meta charset="UTF-8" />`,
     `<meta name="viewport" content="width=device-width, initial-scale=1.0" />`,
@@ -69,7 +69,7 @@ export function buildSeoFiles(settings, { prerendered = "", socialImagePath = ""
 ${head}
   </head>
   <body>
-    <div id="${mountId}">${PAGE_START}${prerendered}${PAGE_END}</div>
+    <${mountTag}${mountTag === "div" ? ` id="${mountId}"` : ""}>${PAGE_START}${prerendered}${PAGE_END}</${mountTag}>
     <script type="module" src="${entry}"></script>
   </body>
 </html>
