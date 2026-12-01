@@ -246,6 +246,8 @@ export function readEnv(source = process.env) {
       workspaceGenerationsPerHour: int("RATE_LIMIT_WORKSPACE_GENERATIONS_PER_HOUR", 100, { min: 1 }),
       uploadsPerHour: int("RATE_LIMIT_UPLOADS_PER_HOUR", 120, { min: 1 }),
       exportsPerHour: int("RATE_LIMIT_EXPORTS_PER_HOUR", 60, { min: 1 }),
+      // Pushing to, pulling from and importing from GitHub (each one is several GitHub API calls).
+      githubPerHour: int("RATE_LIMIT_GITHUB_PER_HOUR", 120, { min: 1 }),
     }),
 
     // Visual check (src/generation/pipeline.js): render each result in a
@@ -264,6 +266,19 @@ export function readEnv(source = process.env) {
     // Prices for models the catalogue has none for, or to correct one:
     // {"gemini/gemini-4-carbon": {"input": 1.25, "output": 10}} (USD per million tokens).
     aiPriceOverrides: priceOverrides(readString(source, "AI_PRICES", undefined)),
+
+    // GitHub (src/github/). "Connect GitHub" uses a GitHub OAuth App: create one
+    // at github.com/settings/developers with the callback URL
+    // <APP_URL>/api/github/callback, then set its id and secret here. Without
+    // them users can still connect with a personal access token. The API and
+    // web addresses only change for GitHub Enterprise (and in tests).
+    githubClientId: readString(source, "GITHUB_CLIENT_ID", undefined),
+    githubClientSecret: readString(source, "GITHUB_CLIENT_SECRET", undefined),
+    githubApiUrl: readString(source, "GITHUB_API_URL", "https://api.github.com").replace(/\/+$/, ""),
+    githubWebUrl: readString(source, "GITHUB_WEB_URL", "https://github.com").replace(/\/+$/, ""),
+    // The address people use for the app (the frontend): where GitHub sends
+    // them back to after authorising.
+    appUrl: readString(source, "APP_URL", "http://localhost:3001").replace(/\/+$/, ""),
 
     // Uploaded reference images are stored on local disk under this folder.
     storageDir: readString(source, "STORAGE_DIR", "storage"),

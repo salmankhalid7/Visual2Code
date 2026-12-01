@@ -704,6 +704,91 @@ picker marks the cheapest model within 3 points of the best as
 has two variants (`mock`, `mock-dark`) so comparisons can be tried without
 keys; the demo never counts towards the recommendation.
 
+## GitHub
+
+A project can be kept in a GitHub repository: push what you build, pull
+changes made on GitHub, and import an existing project. It uses GitHub's
+REST API only (no git binary): files are uploaded as git objects and a
+commit is made on top of the branch (`src/github/`).
+
+**Connecting an account** (per user; Settings > GitHub, or from any panel):
+
+- *Connect with GitHub* uses a GitHub **OAuth App**. Create one at
+  github.com/settings/developers > OAuth Apps > New, with the callback URL
+  `<APP_URL>/api/github/callback` (`http://localhost:3001/api/github/callback`
+  locally), then set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `APP_URL`.
+  It asks for the `repo` and `read:org` scopes. GitHub sends the browser back
+  with no session of ours, so the `state` it carries says who started the flow:
+  the user id, where to return to, an expiry and a random value, signed with a
+  server-only key (`oauthState.js`). A forged, altered or ten-minute-old state
+  is refused, GitHub's one-time code can be used once, and the return address
+  can only be a path in this app.
+- Without those settings, a user can paste a **personal access token** (the
+  panel links to GitHub's token page with the right permission filled in).
+- Either way the token is **encrypted at rest** with the same key as AI keys
+  (`AI_KEYS_ENCRYPTION_KEY`, bound to the user) and never leaves the server. A
+  token GitHub stops accepting is remembered, and the UI asks to reconnect.
+  Disconnecting revokes an OAuth token at GitHub (best effort) and deletes ours.
+
+**What a project's repository contains.** A push sends the same files as the
+ZIP download (the version's files, the SEO files with pre-rendered pages,
+uploaded images and fonts in `public/assets/`, and a README), so the
+repository deploys exactly like the download. Files that aren't ours (a
+LICENSE, CI settings, a README someone else wrote) are left alone, because the
+new tree is built on top of the branch's. Only the project's own code comes
+back on a pull: what the stack lets the AI and the editor write (`src/…`, an
+HTML site's pages, `server/routes.js` and `schema.sql`). `package.json`, the
+config files, SEO files and uploaded images are pushed but never pulled; they
+belong to the stack.
+
+**Knowing what changed.** After every push or pull the project records the
+repository's commit, the project version that was current, and a manifest of
+each synced file's git blob id. Later, GitHub's code has changed if a
+synced file's blob id differs from the manifest, and the project has changed if
+it has a newer version. That gives the state shown in the panel:
+
+| State | Meaning | What it offers |
+| --- | --- | --- |
+| not pushed | GitHub has none of the project's code | Push |
+| in step | nothing changed on either side | |
+| ahead | the project has a newer version | Push |
+| behind | GitHub's code changed | Pull into a new version |
+| diverged | both changed | choose: use GitHub's code (a new version; yours stays in the history) or keep the project's (GitHub keeps its commits) |
+
+Nothing is ever merged automatically, and a push or pull never silently
+overwrites the other side: it answers `409` with a code (`github_behind`,
+`github_diverged`) and the files in question. Edits to files that aren't the
+project's code (a README) don't count as changes. If GitHub already has exactly
+the project's code (a new branch made from one it was pushed to), the link
+starts in step.
+
+**Repositories and branches.** *Create a repository* makes an empty one (for
+you or an organisation), commits the README (GitHub only allows a first commit
+through its contents API), then pushes. *Link an existing repository* picks a
+repository the user can push to and a branch, creating the branch from the
+default one if asked. Switching branch starts the comparison again. Only one
+push or pull runs per project at a time.
+
+**Import.** *Import from GitHub* turns a repository into a new project, linked
+to it. It must be a project Visual2Code can edit: a React, Vue, Angular or
+plain HTML project in the layout the stacks use, with only the packages that
+stack comes with (`gitImport.js`). Others (Next.js, TypeScript React, extra
+packages) are refused with the reason, and the code must pass the same build
+check as generated code, rather than being imported in a state that won't
+build. Uploaded assets in the repository aren't imported.
+
+**Permissions.** Linking, pushing, pulling and importing need permission to
+edit projects (importing: to create them); viewers can read the status. Each
+person uses their own GitHub connection, so a team member needs their own, with
+push access to the repository. Everything is in the audit log, and the
+actions share a rate limit (`RATE_LIMIT_GITHUB_PER_HOUR`).
+
+**Tests.** `test/helpers/fakeGithub.js` is a small in-memory GitHub with real
+git semantics (content-addressed blobs, trees on a base tree, commits with
+parents, fast-forward-only branch updates), so the push, pull, conflict and
+import logic is tested without the real thing. GitHub Enterprise works by
+setting `GITHUB_API_URL` and `GITHUB_WEB_URL`.
+
 ## Permissions, audit log and rate limits
 
 ### Permissions
@@ -781,6 +866,12 @@ current workspace: personal, or the team selected in Clerk.
 | `PATCH /projects/:id/assets/:assetId` | Change a file's description, or a font's family (`label`), `weight` and `style` |
 | `DELETE /projects/:id/assets/:assetId` | Delete a file |
 | `GET /projects/:id/assets/:assetId/content` | Download an uploaded file |
+| `GET /projects/:id/github` | The linked repository, and whether the project and the branch are in step |
+| `POST /projects/:id/github/create` | Create a GitHub repository for the project and push (`{ name, description?, private?, owner? }`) |
+| `POST /projects/:id/github/link` / `PUT …/branch` / `DELETE …/github` | Link an existing repository (`{ owner, repo, branch?, createBranch? }`), change the branch, unlink |
+| `POST /projects/:id/github/push` / `…/pull` | Push the newest version / pull GitHub's code as a new version (`{ resolution }`: `overwrite` or `github`, when both changed) |
+| `GET /github`, `POST /github/connect`, `PUT /github/token`, `DELETE /github` | The caller's GitHub connection: status, start OAuth, connect with a token, disconnect |
+| `GET /github/repos`, `…/owners`, `…/repos/:owner/:repo/branches`, `POST /github/import` | Browse repositories and import one as a new project |
 | `POST /projects/:id/generations` | Start a generation: `{ "assetIds": ["..."], "prompt": "optional" }`, returns a job |
 | `POST /projects/:id/generations` with `baseVersionId` | AI edit of an existing version: `{ "baseVersionId": "...", "prompt": "make the header sticky" }` (prompt required; `assetIds` optional) |
 | `GET /jobs/generation/:jobId/progress` | Poll job progress |

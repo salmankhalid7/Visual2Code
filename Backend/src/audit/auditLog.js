@@ -23,6 +23,14 @@ export const AuditAction = Object.freeze({
   AI_KEY_REMOVED: "ai_key.removed",
   USAGE_LIMIT_CHANGED: "usage.limit_changed",
   COMPARISON_STARTED: "comparison.started",
+  GITHUB_CONNECTED: "github.connected",
+  GITHUB_DISCONNECTED: "github.disconnected",
+  GITHUB_REPO_CREATED: "github.repo_created",
+  GITHUB_REPO_LINKED: "github.repo_linked",
+  GITHUB_REPO_UNLINKED: "github.repo_unlinked",
+  GITHUB_PUSHED: "github.pushed",
+  GITHUB_PULLED: "github.pulled",
+  GITHUB_IMPORTED: "github.imported",
 });
 
 /**

@@ -15,6 +15,8 @@ const SOURCE_LABEL: Record<Version["source"], string> = {
   CHAT_EDIT: "Edited by AI",
   MANUAL_EDIT: "Edited by hand",
   ROLLBACK: "Restored",
+  GITHUB_PULL: "Pulled from GitHub",
+  GITHUB_IMPORT: "Imported from GitHub",
 };
 
 // Matches the backend's progress per pipeline stage (generationProcessor STAGE_PROGRESS).

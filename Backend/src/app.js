@@ -6,6 +6,7 @@ import { createAiRouter } from './ai/aiRoutes.js';
 import generationRoutes from './jobs/generationRoutes.js';
 import { createProjectRouter } from './projects/projectRoutes.js';
 import { createUsageRouter } from './usage/usageRoutes.js';
+import { createGithubCallbackRouter, createGithubRouter } from './github/githubRoutes.js';
 import { stackChoices } from './stacks/index.js';
 import { env } from './env.js';
 import { logger } from './lib/logger.js';
@@ -74,7 +75,14 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
         exportLimit: rateLimit(limiter, [
             { name: 'export', limit: limits.exportsPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many downloads. Please try again later.' },
         ]),
+        githubLimit: rateLimit(limiter, [
+            { name: 'github', limit: limits.githubPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many GitHub syncs. Please try again later.' },
+        ]),
     };
+
+    // GitHub's redirect after "Connect GitHub": no session of ours (the signed
+    // state names the user), so it comes before the signed-in routes.
+    app.use('/github/callback', createGithubCallbackRouter());
 
     // Everything below needs a signed-in Clerk user.
     // Token checks always use the real Clerk client (tests pass a local
@@ -90,6 +98,7 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     // that needs a bigger limit sets it where the route is defined.
     app.use('/jobs', ...signedIn, jsonBody(), generationRoutes);
     app.use('/projects', ...signedIn, createProjectRouter(projectLimits));
+    app.use('/github', ...signedIn, createGithubRouter({ githubLimit: projectLimits.githubLimit }));
     app.use('/ai', ...signedIn, jsonBody(), createAiRouter({
         keyCheckLimit: rateLimit(limiter, [
             { name: 'key-check', limit: 20, windowSeconds: HOUR, key: byUser, message: 'Too many key checks. Please try again in an hour.' },
@@ -120,7 +129,10 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
                 ? 'Invalid JSON request body'
                 : redactSecrets(err.message || 'Request failed');
 
-        res.status(status).json({ error: message });
+        // Domain errors may carry extra fields the client acts on (a `code`
+        // such as "github_diverged", and what it needs to show).
+        const extra = status < 500 && err.details && typeof err.details === 'object' ? err.details : {};
+        res.status(status).json({ ...extra, error: message });
     });
 
     return app;

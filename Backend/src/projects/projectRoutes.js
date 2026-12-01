@@ -24,6 +24,7 @@ import {
   updateAsset,
   deleteAsset,
 } from "./projectService.js";
+import { createProjectGithubRouter } from "../github/githubRoutes.js";
 import { getComparison, getRunFiles, listComparisons, startComparison, useRun } from "../compare/compareService.js";
 
 const pass = (req, res, next) => next();
@@ -32,7 +33,7 @@ const pass = (req, res, next) => next();
  * Project routes. `limits` holds the stricter rate limits for the expensive
  * actions (see app.js); each defaults to no extra limit.
  */
-export function createProjectRouter({ generationLimit = pass, uploadLimit = pass, exportLimit = pass } = {}) {
+export function createProjectRouter({ generationLimit = pass, uploadLimit = pass, exportLimit = pass, githubLimit = pass } = {}) {
   const router = Router();
 
   // Save hand-edited code: { "baseVersionId": "...", "files": { "src/App.jsx": "..." } }
@@ -43,6 +44,9 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   });
 
   router.use(jsonBody());
+
+  // GitHub: link a repository, push, pull (src/github/).
+  router.use("/:projectId/github", createProjectGithubRouter({ githubLimit }));
 
   router.post("/", async (req, res) => {
     res.status(201).json({ data: await createProject(accessFrom(req), req.body) });

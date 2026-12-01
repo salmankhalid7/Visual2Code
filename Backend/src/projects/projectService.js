@@ -703,6 +703,18 @@ const MAX_PRERENDERED_PAGES = 10;
 
 export async function exportVersion(access, projectId, versionId) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EXPORT);
+  const version = await findVersionWithFiles(projectId, versionId);
+  const folder = `${slugify(project.name)}-v${version.number}`;
+  const entries = (await buildExportEntries(project, version)).map((entry) => ({ ...entry, path: `${folder}/${entry.path}` }));
+  const buffer = createZip(entries, { modifiedAt: version.createdAt });
+  await recordAudit(access, AuditAction.PROJECT_EXPORTED, {
+    projectId, targetType: "version", targetId: version.id, metadata: { number: version.number },
+  });
+  return { filename: `${folder}.zip`, buffer };
+}
+
+/** A version with its files ("latest" for the newest), or 404. */
+export async function findVersionWithFiles(projectId, versionId) {
   if (versionId !== "latest") requireId(versionId, "version");
   const version = await prisma.projectVersion.findFirst({
     where: versionId === "latest" ? { projectId } : { id: versionId, projectId },
@@ -710,8 +722,18 @@ export async function exportVersion(access, projectId, versionId) {
     include: { files: { orderBy: { path: "asc" } } },
   });
   if (!version) throw notFound("Version not found");
+  return version;
+}
 
-  const folder = `${slugify(project.name)}-v${version.number}`;
+/**
+ * Everything an export contains, as [{ path, content }] (content is text, or
+ * bytes for images and fonts): the version's files, the SEO files (with
+ * pre-rendered pages when a browser is available), uploaded site files in
+ * public/assets/, and a README. A ZIP download and a push to GitHub both
+ * use this, so a repository deploys exactly like the download.
+ */
+export async function buildExportEntries(project, version) {
+  const projectId = project.id;
   const files = Object.fromEntries(version.files.map((file) => [file.path, file.content]));
 
   // SEO: pre-rendered markup and a social image (when a browser is
@@ -759,17 +781,13 @@ export async function exportVersion(access, projectId, versionId) {
     files[`public/assets/${FONTS_CSS_FILE}`] = `${fontsCss}\n`;
   }
 
-  const entries = Object.entries(files).map(([filePath, content]) => ({ path: `${folder}/${filePath}`, content }));
-  for (const asset of assets) entries.push({ path: `${folder}/public/assets/${asset.fileName}`, content: asset.buffer });
-  if (socialImagePath) entries.push({ path: `${folder}/public/og-image.jpg`, content: prerendered.socialImage });
+  const entries = Object.entries(files).map(([filePath, content]) => ({ path: filePath, content }));
+  for (const asset of assets) entries.push({ path: `public/assets/${asset.fileName}`, content: asset.buffer });
+  if (socialImagePath) entries.push({ path: "public/og-image.jpg", content: prerendered.socialImage });
   if (!files["README.md"]) {
-    entries.push({ path: `${folder}/README.md`, content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings, stack, routes, assets }) });
+    entries.push({ path: "README.md", content: exportReadme(project, version, { prerendered: Boolean(prerendered.html), settings, stack, routes, assets }) });
   }
-  const buffer = createZip(entries, { modifiedAt: version.createdAt });
-  await recordAudit(access, AuditAction.PROJECT_EXPORTED, {
-    projectId, targetType: "version", targetId: version.id, metadata: { number: version.number },
-  });
-  return { filename: `${folder}.zip`, buffer };
+  return entries;
 }
 
 /** ASCII-only, so it is safe in file names and the Content-Disposition header. */

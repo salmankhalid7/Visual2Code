@@ -34,6 +34,7 @@ import { isEditableFile, type ProjectStack } from "@/lib/stacks";
 import { SeoPanel } from "./SeoPanel";
 import { ComparePanel } from "./ComparePanel";
 import { AssetsPanel } from "./AssetsPanel";
+import { GithubPanel } from "./GithubPanel";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -95,6 +96,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [seoOpen, setSeoOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [githubOpen, setGithubOpen] = useState(false);
   // The project's site files with their contents, for the preview.
   const [loadedAssets, setLoadedAssets] = useState<LoadedAsset[]>([]);
 
@@ -373,6 +375,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               Files{project.assets.some(isSiteAsset) ? ` (${project.assets.filter(isSiteAsset).length})` : ""}
             </button>
           )}
+          {project && (
+            <button
+              onClick={() => setGithubOpen(true)}
+              title="Keep this project's code in a GitHub repository"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              GitHub
+            </button>
+          )}
           {current && (
             <button
               onClick={() => setSeoOpen(true)}
@@ -512,6 +523,18 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           onChange={(assets) => setProject((p) => (p ? { ...p, assets } : p))}
           onAskAi={(prompt) => send(prompt, [], savedAiChoice())}
           onClose={() => setFilesOpen(false)}
+        />
+      )}
+
+      {githubOpen && project && (
+        <GithubPanel
+          projectId={projectId}
+          projectName={project.name}
+          hasCode={versions.length > 0}
+          unsavedEdits={dirty}
+          busyReason={job ? "The AI is working on this project: wait for it to finish." : null}
+          onPulled={async () => { await refresh(true); }}
+          onClose={() => setGithubOpen(false)}
         />
       )}
 

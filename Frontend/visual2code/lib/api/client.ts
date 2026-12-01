@@ -17,15 +17,21 @@ function buildUrl(path: string): string {
 
 export class ApiError extends Error {
   readonly status: number;
+  /** A short machine-readable reason some errors carry, e.g. "github_diverged". */
+  readonly code: string | null;
+  /** Extra fields the API sent with the error (the files in conflict, say). */
+  readonly details: Record<string, unknown>;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, details: Record<string, unknown> = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = typeof details.code === "string" ? details.code : null;
+    this.details = details;
   }
 }
 
-type ErrorBody = { error?: unknown };
+type ErrorBody = { error?: unknown; [key: string]: unknown };
 
 /**
  * Fetch JSON from the Express backend. In the browser this goes through the
@@ -84,17 +90,19 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
 
   if (!response.ok) {
     let message = `Request failed with status ${response.status}`;
+    let details: Record<string, unknown> = {};
 
     try {
-      const body = (await response.json()) as ErrorBody;
-      if (typeof body?.error === "string" && body.error) {
-        message = body.error;
+      const { error, ...rest } = (await response.json()) as ErrorBody;
+      if (typeof error === "string" && error) {
+        message = error;
       }
+      details = rest;
     } catch {
       // Non-JSON error bodies keep the status-based message.
     }
 
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, details);
   }
 
   return response;

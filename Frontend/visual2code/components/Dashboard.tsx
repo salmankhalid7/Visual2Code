@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { createProject, deleteProject, getMe, listProjects, listStacks, type BackendChoice, type Permission, type ProjectListItem, type StackChoice } from "@/lib/api";
 import { STACK_LABEL, type ProjectStack } from "@/lib/stacks";
+import { ImportFromGithub } from "./ImportFromGithub";
 import { AppHeader } from "./AppHeader";
 import { StatusBadge } from "./StatusBadge";
 
@@ -34,6 +35,7 @@ function ProjectList() {
   // follows the technology: a beginner who lets the AI choose lets it decide this too.
   const [backendPick, setBackendPick] = useState<BackendChoice | null>(null);
   const backend: BackendChoice = backendPick ?? (stack === "auto" ? "auto" : "none");
+  const [importing, setImporting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
   // What the caller may do in this workspace (null until loaded).
@@ -91,6 +93,9 @@ function ProjectList() {
         <h1 className="text-2xl font-semibold tracking-tight">{organization ? organization.name : "Your projects"}</h1>
         <Link href="/settings/ai" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
           AI settings
+        </Link>
+        <Link href="/settings/github" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
+          GitHub
         </Link>
         {canSeeUsage && (
           <Link href="/usage" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
@@ -162,6 +167,13 @@ function ProjectList() {
       {canCreate && stacks && (
         <p className="mt-2 text-xs text-zinc-500">{stacks.find((s) => s.id === stack)?.description}</p>
       )}
+      {canCreate && (
+        <p className="mt-2 text-xs text-zinc-500">
+          Already have the code on GitHub?{" "}
+          <button type="button" onClick={() => setImporting(true)} className="underline hover:text-zinc-900 dark:hover:text-zinc-100">Import a repository</button>
+        </p>
+      )}
+      {importing && <ImportFromGithub onClose={() => setImporting(false)} />}
       {error && <p className="mt-4 text-sm text-red-600" role="alert">{error}</p>}
 
       <ul className="mt-8 divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">

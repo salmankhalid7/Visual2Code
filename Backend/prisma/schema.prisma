@@ -30,6 +30,8 @@ model User {
   auditEvents        AuditEvent[]
   aiCredentials      AiCredential[]   @relation("PersonalAiCredentials")
   addedAiCredentials AiCredential[]   @relation("AiCredentialAddedBy")
+  githubConnection   GithubConnection?
+  linkedRepositories ProjectRepository[]
 }
 
 // A team (Clerk Organization). Membership and roles are managed by Clerk and
@@ -173,6 +175,7 @@ model Project {
   versions       ProjectVersion[]
   assets         Asset[]
   comparisons    AiComparison[]
+  repository     ProjectRepository?
 
   @@index([userId, createdAt])
   @@index([userId, archivedAt])
@@ -184,6 +187,10 @@ enum ProjectVersionSource {
   CHAT_EDIT
   MANUAL_EDIT
   ROLLBACK
+  // Code pulled from the project's GitHub branch.
+  GITHUB_PULL
+  // The first version of a project imported from a GitHub repository.
+  GITHUB_IMPORT
 }
 
 // An immutable snapshot of every file in a project. Edits never mutate a
@@ -268,6 +275,63 @@ model Asset {
 
   @@unique([projectId, fileName])
   @@index([projectId, createdAt])
+}
+
+// A user's GitHub account, connected through GitHub's OAuth flow or a
+// personal access token they pasted. The token is encrypted at rest (the same
+// master key as AI provider keys) and never leaves the server.
+model GithubConnection {
+  id     Int  @id @default(autoincrement())
+  userId Int  @unique
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  githubUserId String
+  login        String
+  avatarUrl    String?
+  // Space-separated OAuth scopes the token has ("repo read:org").
+  scopes       String   @default("")
+  // "oauth" or "token".
+  tokenKind    String
+  tokenCipher  String   @db.Text
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  lastUsedAt   DateTime?
+  // Set when GitHub refused the token (revoked or expired): reconnect to use it again.
+  revokedAt    DateTime?
+}
+
+// The GitHub repository and branch a project is kept in step with.
+// `manifest` and `syncedCommitSha` describe the last time the two were the
+// same (a push or a pull), so a later push or pull can tell who changed what.
+model ProjectRepository {
+  id        String  @id @default(uuid()) @db.Uuid
+  projectId String  @unique @db.Uuid
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  githubRepoId  String
+  owner         String
+  name          String
+  htmlUrl       String
+  isPrivate     Boolean
+  defaultBranch String
+  // The branch this project syncs with.
+  branch        String
+
+  linkedById Int?
+  linkedBy   User? @relation(fields: [linkedById], references: [id], onDelete: SetNull)
+
+  // The branch's commit at the last sync, and the project version that was
+  // current then. Empty until the first push or pull.
+  syncedCommitSha String?
+  syncedVersionId String? @db.Uuid
+  // { "src/App.jsx": "<git blob sha>", … } as of the last sync.
+  manifest        Json    @default("{}") @db.JsonB
+  lastSyncedAt    DateTime?
+  // Set while a push or pull runs, so two can't run at once.
+  syncingAt       DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model GenerationJob {
