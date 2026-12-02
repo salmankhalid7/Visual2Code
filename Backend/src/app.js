@@ -7,6 +7,7 @@ import generationRoutes from './jobs/generationRoutes.js';
 import { createProjectRouter } from './projects/projectRoutes.js';
 import { createUsageRouter } from './usage/usageRoutes.js';
 import { createGithubCallbackRouter, createGithubRouter } from './github/githubRoutes.js';
+import { createVercelRouter } from './deploy/deployRoutes.js';
 import { stackChoices } from './stacks/index.js';
 import { env } from './env.js';
 import { logger } from './lib/logger.js';
@@ -78,6 +79,9 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
         githubLimit: rateLimit(limiter, [
             { name: 'github', limit: limits.githubPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many GitHub syncs. Please try again later.' },
         ]),
+        publishLimit: rateLimit(limiter, [
+            { name: 'publish', limit: limits.publishPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many publishes. Please try again later.' },
+        ]),
     };
 
     // GitHub's redirect after "Connect GitHub": no session of ours (the signed
@@ -99,6 +103,7 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     app.use('/jobs', ...signedIn, jsonBody(), generationRoutes);
     app.use('/projects', ...signedIn, createProjectRouter(projectLimits));
     app.use('/github', ...signedIn, createGithubRouter({ githubLimit: projectLimits.githubLimit }));
+    app.use('/vercel', ...signedIn, createVercelRouter());
     app.use('/ai', ...signedIn, jsonBody(), createAiRouter({
         keyCheckLimit: rateLimit(limiter, [
             { name: 'key-check', limit: 20, windowSeconds: HOUR, key: byUser, message: 'Too many key checks. Please try again in an hour.' },

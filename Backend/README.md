@@ -815,6 +815,47 @@ parents, fast-forward-only branch updates), so the push, pull, conflict and
 import logic is tested without the real thing. GitHub Enterprise works by
 setting `GITHUB_API_URL` and `GITHUB_WEB_URL`.
 
+## Publishing (Vercel)
+
+"Publish" puts a project on the internet as a real website. The user connects
+their Vercel account once (they paste an access token from
+vercel.com/account/tokens; it is stored encrypted like AI keys and GitHub
+tokens), then clicks **Publish**. We upload the project's export (the same
+files as the ZIP download, `buildExportEntries`) to Vercel as a direct
+deployment with the Vite preset (`npm install`, `vite build`, `dist/`), so
+Vercel does the build and the project's ZIP and its live site always match.
+Re-publishing updates the same Vercel project (`<name>-<8 chars of the id>`),
+so the address stays the same.
+
+- **Progress.** `POST /projects/:id/deployments` returns at once (202) with the
+  new deployment; `GET /projects/:id/deployments` asks Vercel how it is going
+  and saves the answer (queued, building, ready, error), so the page just polls
+  it. A failed build keeps the last error lines, and `GET …/:deploymentId/log`
+  returns the build log. A build that outlives 20 minutes is marked failed.
+- **State.** `live` is the latest build that worked, `outOfDate` says the project
+  has a newer version than the live site, and `latest` may be a failed attempt
+  while the earlier site stays online.
+- **Not supported yet.** Projects with their own server and database (Express +
+  SQLite) can't run on Vercel (no persistent disk); the panel says so.
+- **Not built yet.** One-click "Connect with Vercel" (needs a Vercel
+  Integration and its short-lived tokens), custom domains, and publishing
+  automatically on every new version.
+
+| Method and path | What it does |
+| --- | --- |
+| `GET /vercel` | The connected account, if any |
+| `PUT /vercel/token` | Connect with `{ token, teamId? }` |
+| `DELETE /vercel` | Disconnect (sites stay online) |
+| `GET /projects/:id/deployments` | Publishing state and history |
+| `POST /projects/:id/deployments` | Publish the latest version |
+| `GET /projects/:id/deployments/:deploymentId/log` | Build log |
+
+Publishing needs permission to edit the project, is audited
+(`site.published`) and limited by `RATE_LIMIT_PUBLISH_PER_HOUR`.
+`VERCEL_API_URL` points at another Vercel API (tests use
+`test/helpers/fakeVercel.js`; `test/vercel-service.integration.test.js` runs the
+whole flow against the database with `RUN_INFRASTRUCTURE_INTEGRATION_TESTS=1`).
+
 ## Permissions, audit log and rate limits
 
 ### Permissions

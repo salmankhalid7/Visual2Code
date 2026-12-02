@@ -35,6 +35,7 @@ import { SeoPanel } from "./SeoPanel";
 import { ComparePanel } from "./ComparePanel";
 import { AssetsPanel } from "./AssetsPanel";
 import { GithubPanel } from "./GithubPanel";
+import { PublishPanel } from "./PublishPanel";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -97,6 +98,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [compareOpen, setCompareOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
   // Back from connecting GitHub after asking for a backup: the panel does it without another click.
   const [githubIntent, setGithubIntent] = useState<"backup" | null>(null);
   // The project's site files with their contents, for the preview.
@@ -403,6 +405,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               )}
             </button>
           )}
+          {project && versions.length > 0 && (
+            <button
+              onClick={() => setPublishOpen(true)}
+              title="Put this project on the internet with its own address"
+              className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
+            >
+              Publish
+            </button>
+          )}
           {current && (
             <button
               onClick={() => setSeoOpen(true)}
@@ -556,6 +567,14 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           onChanged={() => { void refresh(false); }}
           onPulled={async () => { await refresh(true); }}
           onClose={() => { setGithubOpen(false); setGithubIntent(null); }}
+        />
+      )}
+
+      {publishOpen && project && (
+        <PublishPanel
+          projectId={projectId}
+          busyReason={job ? "The AI is working on this project: wait for it to finish." : null}
+          onClose={() => setPublishOpen(false)}
         />
       )}
 

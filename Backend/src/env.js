@@ -248,6 +248,7 @@ export function readEnv(source = process.env) {
       exportsPerHour: int("RATE_LIMIT_EXPORTS_PER_HOUR", 60, { min: 1 }),
       // Pushing to, pulling from and importing from GitHub (each one is several GitHub API calls).
       githubPerHour: int("RATE_LIMIT_GITHUB_PER_HOUR", 120, { min: 1 }),
+      publishPerHour: int("RATE_LIMIT_PUBLISH_PER_HOUR", 30, { min: 1 }),
     }),
 
     // Visual check (src/generation/pipeline.js): render each result in a
@@ -275,6 +276,9 @@ export function readEnv(source = process.env) {
     githubClientId: readString(source, "GITHUB_CLIENT_ID", undefined),
     githubClientSecret: readString(source, "GITHUB_CLIENT_SECRET", undefined),
     githubApiUrl: readString(source, "GITHUB_API_URL", "https://api.github.com").replace(/\/+$/, ""),
+    // Vercel (src/deploy/): where the REST API is. Users connect with an access
+    // token they create at vercel.com/account/tokens.
+    vercelApiUrl: readString(source, "VERCEL_API_URL", "https://api.vercel.com").replace(/\/+$/, ""),
     githubWebUrl: readString(source, "GITHUB_WEB_URL", "https://github.com").replace(/\/+$/, ""),
     // The address people use for the app (the frontend): where GitHub sends
     // them back to after authorising.

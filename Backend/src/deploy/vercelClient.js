@@ -1,0 +1,154 @@
+import { createHash } from "node:crypto";
+import { env } from "../env.js";
+
+/**
+ * A small client for the parts of Vercel's REST API Visual2Code uses: who the
+ * token belongs to, uploading files, creating a deployment from them (a
+ * "direct" deploy, with no Git repository involved), reading its state and
+ * build log, and finding the project's stable address. The address is
+ * configurable so tests can use a fake Vercel.
+ */
+
+export class VercelError extends Error {
+  constructor(status, message, { code = "error" } = {}) {
+    super(message);
+    this.name = "VercelError";
+    this.status = status;
+    // "unauthorized", "forbidden", "rate_limited", "invalid", "payment",
+    // "unavailable" or "error".
+    this.code = code;
+  }
+}
+
+const TIMEOUT_MS = 60_000;
+const UPLOAD_PARALLEL = 5;
+
+export const sha1 = (content) => createHash("sha1").update(Buffer.isBuffer(content) ? content : Buffer.from(String(content), "utf8")).digest("hex");
+
+function classify(status, body) {
+  const detail = typeof body?.error?.message === "string" ? body.error.message.replace(/\.$/, "") : "";
+  if (status === 401) return new VercelError(401, "Vercel didn't accept the saved connection. Connect Vercel again.", { code: "unauthorized" });
+  if (status === 402) return new VercelError(402, "Vercel says this account needs attention (a limit or a payment) before it can publish.", { code: "payment" });
+  if (status === 403) return new VercelError(403, detail ? `Vercel refused: ${detail}` : "Vercel refused this: the token may not be allowed to publish.", { code: "forbidden" });
+  if (status === 429) return new VercelError(429, "Vercel is limiting requests right now. Try again in a few minutes.", { code: "rate_limited" });
+  if (status >= 500) return new VercelError(502, "Vercel is having problems. Try again in a moment.", { code: "unavailable" });
+  if (status === 400 || status === 404 || status === 409 || status === 422) return new VercelError(status === 404 ? 404 : 422, detail || "Vercel didn't accept that.", { code: "invalid" });
+  return new VercelError(status, detail || `Vercel answered with status ${status}.`, { code: "error" });
+}
+
+/** @param {{ token: string, teamId?: string|null, apiUrl?: string, fetchImpl?: typeof fetch }} options */
+export function createVercelApi({ token, teamId = null, apiUrl = env.vercelApiUrl, fetchImpl = fetch }) {
+  async function request(method, path, { body, query, headers = {}, raw = false, retry = method === "GET" } = {}) {
+    const url = new URL(`${apiUrl}${path}`);
+    if (teamId) url.searchParams.set("teamId", teamId);
+    for (const [key, value] of Object.entries(query ?? {})) if (value !== undefined) url.searchParams.set(key, String(value));
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, ...(body !== undefined && !raw ? { "Content-Type": "application/json" } : {}), ...headers },
+        body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch {
+      if (retry) return request(method, path, { body, query, headers, raw, retry: false });
+      throw new VercelError(502, "Couldn't reach Vercel. Try again in a moment.", { code: "unavailable" });
+    }
+    if (response.status >= 500 && retry) return request(method, path, { body, query, headers, raw, retry: false });
+    const text = await response.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    if (!response.ok) throw classify(response.status, json);
+    return json;
+  }
+
+  return {
+    /** The account the token belongs to: { id, username, name }. */
+    async getUser() {
+      const data = (await request("GET", "/v2/user"))?.user ?? {};
+      return { id: String(data.id ?? data.uid ?? ""), username: data.username ?? data.email ?? "", name: data.name ?? null };
+    },
+
+    /** Uploads one file so a deployment can refer to it by its SHA-1. */
+    uploadFile(content) {
+      const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content), "utf8");
+      return request("POST", "/v2/files", {
+        body: bytes,
+        raw: true,
+        headers: { "Content-Type": "application/octet-stream", "x-vercel-digest": sha1(bytes), "Content-Length": String(bytes.length) },
+      });
+    },
+
+    /** Uploads every file (a few at a time); returns the [{ file, sha, size }] a deployment takes. */
+    async uploadFiles(entries) {
+      const refs = entries.map(({ path, content }) => {
+        const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content), "utf8");
+        return { file: path, sha: sha1(bytes), size: bytes.length, bytes };
+      });
+      // Identical files are uploaded once.
+      const unique = [...new Map(refs.map((ref) => [ref.sha, ref])).values()];
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(UPLOAD_PARALLEL, unique.length) }, async () => {
+        while (next < unique.length) await this.uploadFile(unique[next++].bytes);
+      }));
+      return refs.map(({ file, sha, size }) => ({ file, sha, size }));
+    },
+
+    /**
+     * Starts a production deployment of `files` into the Vercel project
+     * `name` (created on first use). Vercel builds it with its Vite preset.
+     */
+    async createDeployment({ name, files, projectSettings }) {
+      const data = await request("POST", "/v13/deployments", {
+        query: { skipAutoDetectionConfirmation: 1 },
+        body: { name, project: name, target: "production", files, projectSettings },
+      });
+      return {
+        id: data.id,
+        url: data.url ? `https://${data.url}` : null,
+        status: data.readyState ?? "QUEUED",
+        inspectorUrl: data.inspectorUrl ?? null,
+      };
+    },
+
+    async getDeployment(id) {
+      const data = await request("GET", `/v13/deployments/${encodeURIComponent(id)}`);
+      return {
+        id: data.id,
+        url: data.url ? `https://${data.url}` : null,
+        status: data.readyState ?? "QUEUED",
+        errorMessage: data.errorMessage ?? null,
+        alias: Array.isArray(data.alias) ? data.alias : [],
+        inspectorUrl: data.inspectorUrl ?? null,
+      };
+    },
+
+    /** The last lines of the build log, newest last. */
+    async getBuildLog(id, { limit = 400 } = {}) {
+      const events = await request("GET", `/v3/deployments/${encodeURIComponent(id)}/events`, { query: { limit, direction: "forward" } });
+      return (Array.isArray(events) ? events : [])
+        .map((event) => ({ text: event.text ?? event.payload?.text ?? "", level: event.level ?? event.payload?.level ?? null, type: event.type }))
+        .filter((line) => line.text && ["stdout", "stderr", "command", "fatal"].includes(line.type));
+    },
+
+    /** The project's stable production address (name.vercel.app), if Vercel gives one. */
+    async getProjectDomain(name) {
+      try {
+        const data = await request("GET", `/v9/projects/${encodeURIComponent(name)}`);
+        const alias = (Array.isArray(data.alias) ? data.alias : []).find((a) => a.environment === "production")?.domain;
+        return alias ? `https://${alias}` : null;
+      } catch (error) {
+        if (error instanceof VercelError && error.code === "unauthorized") throw error;
+        return null;
+      }
+    },
+
+    async deleteProject(name) {
+      await request("DELETE", `/v9/projects/${encodeURIComponent(name)}`);
+    },
+  };
+}

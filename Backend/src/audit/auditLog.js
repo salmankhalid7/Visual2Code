@@ -31,6 +31,9 @@ export const AuditAction = Object.freeze({
   GITHUB_PUSHED: "github.pushed",
   GITHUB_PULLED: "github.pulled",
   GITHUB_IMPORTED: "github.imported",
+  VERCEL_CONNECTED: "vercel.connected",
+  VERCEL_DISCONNECTED: "vercel.disconnected",
+  SITE_PUBLISHED: "site.published",
 });
 
 /**

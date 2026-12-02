@@ -61,3 +61,14 @@ test("GitHub's redirect always ends back in the app, with the outcome in the add
   assert.equal(redirected.origin, app.origin);
   assert.equal(redirected.pathname, "/settings/github");
 });
+
+test("everything about publishing needs a signed-in user", async () => {
+  const project = "/projects/3f2b8c1e-0000-4000-8000-000000000000/deployments";
+  for (const [method, path] of [
+    ["GET", "/vercel"], ["PUT", "/vercel/token"], ["DELETE", "/vercel"],
+    ["GET", project], ["POST", project], ["GET", `${project}/3f2b8c1e-0000-4000-8000-000000000001/log`],
+  ]) {
+    const response = await call(path, { method, headers: { "Content-Type": "application/json" }, body: method === "GET" || method === "DELETE" ? undefined : "{}" });
+    assert.equal(response.status, 401, `${method} ${path}`);
+  }
+});

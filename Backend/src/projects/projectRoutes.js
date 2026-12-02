@@ -25,6 +25,7 @@ import {
   deleteAsset,
 } from "./projectService.js";
 import { createProjectGithubRouter } from "../github/githubRoutes.js";
+import { createProjectDeployRouter } from "../deploy/deployRoutes.js";
 import { getComparison, getRunFiles, listComparisons, startComparison, useRun } from "../compare/compareService.js";
 
 const pass = (req, res, next) => next();
@@ -33,7 +34,7 @@ const pass = (req, res, next) => next();
  * Project routes. `limits` holds the stricter rate limits for the expensive
  * actions (see app.js); each defaults to no extra limit.
  */
-export function createProjectRouter({ generationLimit = pass, uploadLimit = pass, exportLimit = pass, githubLimit = pass } = {}) {
+export function createProjectRouter({ generationLimit = pass, uploadLimit = pass, exportLimit = pass, githubLimit = pass, publishLimit = pass } = {}) {
   const router = Router();
 
   // Save hand-edited code: { "baseVersionId": "...", "files": { "src/App.jsx": "..." } }
@@ -47,6 +48,8 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
 
   // GitHub: link a repository, push, pull (src/github/).
   router.use("/:projectId/github", createProjectGithubRouter({ githubLimit }));
+  // Publishing as a live website on Vercel (src/deploy/).
+  router.use("/:projectId/deployments", createProjectDeployRouter({ publishLimit }));
 
   router.post("/", async (req, res) => {
     res.status(201).json({ data: await createProject(accessFrom(req), req.body) });

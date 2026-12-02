@@ -31,7 +31,9 @@ model User {
   aiCredentials      AiCredential[]   @relation("PersonalAiCredentials")
   addedAiCredentials AiCredential[]   @relation("AiCredentialAddedBy")
   githubConnection   GithubConnection?
+  vercelConnection   VercelConnection?
   linkedRepositories ProjectRepository[]
+  deployments        Deployment[]
 }
 
 // A team (Clerk Organization). Membership and roles are managed by Clerk and
@@ -176,6 +178,7 @@ model Project {
   assets         Asset[]
   comparisons    AiComparison[]
   repository     ProjectRepository?
+  deployments    Deployment[]
 
   @@index([userId, createdAt])
   @@index([userId, archivedAt])
@@ -427,4 +430,48 @@ model WorkspaceBudget {
   monthlyLimitMicros Int?
   updatedById        Int?
   updatedAt          DateTime @updatedAt
+}
+
+// A user's Vercel account, connected with an access token they created. The
+// token is encrypted at rest (the same master key as AI provider keys).
+model VercelConnection {
+  id     Int  @id @default(autoincrement())
+  userId Int  @unique
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  vercelUserId String
+  username     String
+  // Set when the token belongs to a team scope the user chose.
+  teamId       String?
+  tokenCipher  String   @db.Text
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  lastUsedAt   DateTime?
+  // Set when Vercel refused the token: connect again to publish.
+  revokedAt    DateTime?
+}
+
+// One publish of a project to Vercel. `status` follows Vercel's build:
+// queued, building, ready, error or canceled.
+model Deployment {
+  id        String  @id @default(uuid()) @db.Uuid
+  projectId String  @db.Uuid
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  versionId String? @db.Uuid
+
+  createdById Int?
+  createdBy   User? @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  vercelProject    String
+  vercelDeployment String
+  // This deployment's own address, and the project's stable one once known.
+  url              String
+  siteUrl          String?
+  inspectorUrl     String?
+  status           String   @default("queued")
+  errorMessage     String?  @db.Text
+  createdAt        DateTime @default(now())
+  finishedAt       DateTime?
+
+  @@index([projectId, createdAt])
 }

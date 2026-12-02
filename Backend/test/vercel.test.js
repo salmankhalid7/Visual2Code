@@ -1,0 +1,73 @@
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import { startFakeVercel } from "./helpers/fakeVercel.js";
+import { VercelError, createVercelApi, sha1 } from "../src/deploy/vercelClient.js";
+import { stateOf, vercelProjectName } from "../src/deploy/deployService.js";
+
+let vercel;
+const TOKEN = "vercel-token-ada-0123456789";
+before(async () => {
+  vercel = await startFakeVercel({ users: { [TOKEN]: { id: "u_1", username: "ada" } } });
+});
+after(() => vercel.close());
+const api = (token = TOKEN, teamId = null) => createVercelApi({ token, teamId, apiUrl: vercel.url });
+
+test("the client reads the account and explains a refused token", async () => {
+  assert.deepEqual(await api().getUser(), { id: "u_1", username: "ada", name: null });
+  await assert.rejects(api("nope").getUser(), (e) => e instanceof VercelError && e.code === "unauthorized" && /Connect Vercel again/.test(e.message));
+  await api(TOKEN, "team_abc12345").getUser();
+  assert.equal(vercel.requests.at(-1).query.teamId, "team_abc12345", "a team's requests carry its id");
+});
+
+test("files are uploaded once each by their SHA-1, then deployed with the Vite settings", async () => {
+  const entries = [
+    { path: "index.html", content: "<div id=root></div>" },
+    { path: "src/a.js", content: "same" },
+    { path: "src/b.js", content: "same" },
+    { path: "public/logo.png", content: Buffer.from([1, 2, 3, 255]) },
+  ];
+  const before = vercel.requests.filter((r) => r.path === "/v2/files").length;
+  const files = await api().uploadFiles(entries);
+  assert.equal(vercel.requests.filter((r) => r.path === "/v2/files").length - before, 3, "identical files go up once");
+  assert.deepEqual(files.map((f) => f.file), entries.map((e) => e.path));
+  assert.equal(files[3].sha, sha1(Buffer.from([1, 2, 3, 255])));
+  assert.equal(files[3].size, 4);
+
+  const created = await api().createDeployment({ name: "my-site-1a2b3c4d", files, projectSettings: { framework: "vite", outputDirectory: "dist" } });
+  assert.match(created.id, /^dpl_/);
+  assert.equal(created.status, "QUEUED");
+  assert.match(created.url, /^https:\/\/my-site-1a2b3c4d-/);
+  const deploy = vercel.requests.findLast((r) => r.path === "/v13/deployments");
+  assert.equal(deploy.query.skipAutoDetectionConfirmation, "1");
+  assert.equal(vercel.deployments.get(created.id).input.target, "production");
+
+  assert.equal((await api().getDeployment(created.id)).status, "BUILDING");
+  const ready = await api().getDeployment(created.id);
+  assert.equal(ready.status, "READY");
+  assert.equal(await api().getProjectDomain("my-site-1a2b3c4d"), "https://my-site-1a2b3c4d.vercel.app");
+  assert.equal(await api().getProjectDomain("unknown-project"), null, "no stable address is not an error");
+});
+
+test("a deployment that references a file that was never uploaded is refused with Vercel's reason", async () => {
+  await assert.rejects(
+    api().createDeployment({ name: "x", files: [{ file: "a.js", sha: "0".repeat(40), size: 1 }], projectSettings: { framework: "vite" } }),
+    (e) => e.code === "invalid" && /Missing files: a\.js/.test(e.message),
+  );
+});
+
+test("a failed build has a log without colours or noise", async () => {
+  const files = await api().uploadFiles([{ path: "package.json", content: "FAIL_BUILD" }]);
+  const { id } = await api().createDeployment({ name: "broken", files, projectSettings: { framework: "vite" } });
+  await api().getDeployment(id);
+  assert.equal((await api().getDeployment(id)).status, "ERROR");
+  const log = await api().getBuildLog(id);
+  assert.deepEqual(log.map((l) => l.type), ["command", "stdout", "stderr"], "only the build's own output");
+});
+
+test("Vercel's states become ours, and project names are stable and valid", () => {
+  assert.deepEqual(["QUEUED", "INITIALIZING", "BUILDING", "READY", "ERROR", "CANCELED", "BLOCKED", "SOMETHING_NEW"].map(stateOf), ["queued", "building", "building", "ready", "error", "canceled", "error", "building"]);
+  const id = "1a2b3c4d-0000-4000-8000-000000000000";
+  assert.equal(vercelProjectName({ id, name: "My Bakery Site!" }), "my-bakery-site-1a2b3c4d");
+  assert.equal(vercelProjectName({ id, name: "日本語" }), "site-1a2b3c4d", "a name with nothing usable still gives a valid one");
+  assert.match(vercelProjectName({ id, name: "x".repeat(200) }), /^[a-z0-9-]{1,100}$/);
+});
