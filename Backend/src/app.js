@@ -7,7 +7,7 @@ import generationRoutes from './jobs/generationRoutes.js';
 import { createProjectRouter } from './projects/projectRoutes.js';
 import { createUsageRouter } from './usage/usageRoutes.js';
 import { createGithubCallbackRouter, createGithubRouter } from './github/githubRoutes.js';
-import { createVercelRouter } from './deploy/deployRoutes.js';
+import { createVercelCallbackRouter, createVercelRouter } from './deploy/deployRoutes.js';
 import { stackChoices } from './stacks/index.js';
 import { env } from './env.js';
 import { logger } from './lib/logger.js';
@@ -87,6 +87,8 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     // GitHub's redirect after "Connect GitHub": no session of ours (the signed
     // state names the user), so it comes before the signed-in routes.
     app.use('/github/callback', createGithubCallbackRouter());
+
+    app.use('/vercel/callback', createVercelCallbackRouter());
 
     // Everything below needs a signed-in Clerk user.
     // Token checks always use the real Clerk client (tests pass a local

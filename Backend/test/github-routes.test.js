@@ -65,10 +65,20 @@ test("GitHub's redirect always ends back in the app, with the outcome in the add
 test("everything about publishing needs a signed-in user", async () => {
   const project = "/projects/3f2b8c1e-0000-4000-8000-000000000000/deployments";
   for (const [method, path] of [
-    ["GET", "/vercel"], ["PUT", "/vercel/token"], ["DELETE", "/vercel"],
+    ["GET", "/vercel"], ["POST", "/vercel/connect"], ["PUT", "/vercel/token"], ["DELETE", "/vercel"],
     ["GET", project], ["POST", project], ["GET", `${project}/3f2b8c1e-0000-4000-8000-000000000001/log`],
   ]) {
     const response = await call(path, { method, headers: { "Content-Type": "application/json" }, body: method === "GET" || method === "DELETE" ? undefined : "{}" });
     assert.equal(response.status, 401, `${method} ${path}`);
   }
+});
+
+test("Vercel's redirect always ends back in the app, with the outcome in the address", async () => {
+  const response = await call("/vercel/callback?code=x&state=forged.value");
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const location = new URL(response.headers.get("location"));
+  assert.equal(location.origin, new URL(env.appUrl).origin);
+  assert.equal(location.searchParams.get("vercel"), "invalid_state");
+  assert.equal((await call("/vercel/callback")).status, 302, "even with nothing at all");
 });

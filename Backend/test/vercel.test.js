@@ -1,7 +1,8 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { startFakeVercel } from "./helpers/fakeVercel.js";
-import { VercelError, createVercelApi, sha1 } from "../src/deploy/vercelClient.js";
+import { VercelError, createVercelApi, createVercelOAuth, sha1 } from "../src/deploy/vercelClient.js";
+import { signState, verifyState } from "../src/github/oauthState.js";
 import { stateOf, vercelProjectName } from "../src/deploy/deployService.js";
 
 let vercel;
@@ -70,4 +71,42 @@ test("Vercel's states become ours, and project names are stable and valid", () =
   assert.equal(vercelProjectName({ id, name: "My Bakery Site!" }), "my-bakery-site-1a2b3c4d");
   assert.equal(vercelProjectName({ id, name: "日本語" }), "site-1a2b3c4d", "a name with nothing usable still gives a valid one");
   assert.match(vercelProjectName({ id, name: "x".repeat(200) }), /^[a-z0-9-]{1,100}$/);
+});
+
+test("Connect with Vercel: the install address, the code exchange and fresh short-lived tokens", async () => {
+  const server = await startFakeVercel({
+    users: {},
+    oauth: { clientId: "cid", clientSecret: "secret", redirectUri: "http://app.test/api/vercel/callback", codes: { good: { user: { id: "u_5", username: "lin" }, teamId: "team_abc12345", installationId: "icfg_1" } }, expiresInSeconds: 3600 },
+  });
+  try {
+    const oauth = createVercelOAuth({ clientId: "cid", clientSecret: "secret", slug: "visual2code", webUrl: "https://vercel.test", apiUrl: server.url });
+    assert.equal(oauth.enabled, true);
+    assert.equal(createVercelOAuth({ clientId: "cid", clientSecret: "secret", slug: "" }).enabled, false, "all three are needed");
+    const install = new URL(oauth.installUrl({ state: "abc" }));
+    assert.deepEqual([install.origin, install.pathname, install.searchParams.get("state")], ["https://vercel.test", "/integrations/visual2code/new", "abc"]);
+
+    const grant = await oauth.exchangeCode({ code: "good", redirectUri: "http://app.test/api/vercel/callback" });
+    assert.deepEqual([grant.installationId, grant.userId, grant.teamId], ["icfg_1", "u_5", "team_abc12345"]);
+    assert.ok(grant.expiresAt.getTime() > Date.now() + 3000 * 1000, "about an hour");
+    assert.equal((await createVercelApi({ token: grant.token, apiUrl: server.url }).getUser()).username, "lin", "the token works");
+    await assert.rejects(oauth.exchangeCode({ code: "good", redirectUri: "http://app.test/api/vercel/callback" }), (e) => e.code === "grant_invalid", "a code works once");
+    await assert.rejects(oauth.exchangeCode({ code: "good", redirectUri: "http://elsewhere" }), (e) => e.code === "grant_invalid");
+
+    const again = await oauth.clientCredentials({ installationId: "icfg_1" });
+    assert.notEqual(again.token, grant.token, "a new token for the installation");
+    assert.equal(server.exchanges.at(-1).grant, "client_credentials");
+    await assert.rejects(oauth.clientCredentials({ installationId: "icfg_gone" }), (e) => e.code === "grant_invalid");
+    const wrong = createVercelOAuth({ clientId: "cid", clientSecret: "wrong", slug: "x", apiUrl: server.url });
+    await assert.rejects(wrong.clientCredentials({ installationId: "icfg_1" }), (e) => /doesn't recognise/.test(e.message));
+  } finally {
+    await server.close();
+  }
+});
+
+test("a login state made for GitHub is not accepted for Vercel, or the other way round", () => {
+  const key = Buffer.alloc(32, 3);
+  const forVercel = signState({ userId: 4, returnTo: "/projects/x" }, key, Date.now(), "vercel-oauth");
+  assert.deepEqual(verifyState(forVercel, key, Date.now(), "vercel-oauth"), { userId: 4, returnTo: "/projects/x" });
+  assert.equal(verifyState(forVercel, key), null);
+  assert.equal(verifyState(signState({ userId: 4, returnTo: "/" }, key), key, Date.now(), "vercel-oauth"), null);
 });

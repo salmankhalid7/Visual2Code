@@ -1,6 +1,9 @@
 // Publishing through the real service and database, with a fake Vercel.
 // Opt in with RUN_INFRASTRUCTURE_INTEGRATION_TESTS=1 (it uses the database in .env).
 process.env.VERCEL_API_URL = "http://127.0.0.1:48711";
+process.env.VERCEL_CLIENT_ID = "test-client";
+process.env.VERCEL_CLIENT_SECRET = "test-secret";
+process.env.VERCEL_INTEGRATION_SLUG = "visual2code-test";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -21,7 +24,14 @@ let project;
 
 before(async () => {
   if (skip) return;
-  vercel = await startFakeVercel({ users: { [TOKEN]: { id: "u_9", username: "grace" } }, port: 48711 });
+  const { env } = await import("../src/env.js");
+  vercel = await startFakeVercel({
+    users: { [TOKEN]: { id: "u_9", username: "grace" } }, port: 48711,
+    oauth: {
+      clientId: "test-client", clientSecret: "test-secret", redirectUri: `${env.appUrl}/api/vercel/callback`, userLookup: false,
+      codes: { "code-1": { user: { id: "u_9", username: "grace" }, teamId: null, installationId: "icfg_9" }, "code-2": { user: { id: "u_9", username: "grace" }, teamId: null, installationId: "icfg_9" } },
+    },
+  });
   ({ prisma } = await import("../src/prisma.js"));
   service = await import("../src/deploy/deployService.js");
   versions = await import("../src/projects/versionStore.js");
@@ -109,4 +119,66 @@ test("disconnecting forgets the token but keeps the history", { skip }, async ()
   await service.disconnectVercel(access);
   assert.equal((await service.getVercelStatus(access)).connection, null);
   assert.ok((await service.getProjectDeployments(access, project.id)).history.length >= 2);
+});
+
+const callback = async (query, headers = {}) => {
+  const { createVercelCallbackRouter } = await import("../src/deploy/deployRoutes.js");
+  const { default: express } = await import("express");
+  const app = express().use("/vercel/callback", createVercelCallbackRouter());
+  const server = app.listen(0);
+  await new Promise((resolve) => server.once("listening", resolve));
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/vercel/callback${query}`, { redirect: "manual", headers });
+    return { status: response.status, location: new URL(response.headers.get("location")), cookie: response.headers.get("set-cookie") };
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+};
+
+test("Connect with Vercel: install, publish with a short-lived token, refresh it, and notice an uninstall", { skip }, async () => {
+  assert.equal((await service.getVercelStatus(access)).oauth, true, "the button is offered");
+  const { url, state } = service.startVercelOAuth(access, { returnTo: `/projects/${project.id}?then=publish` });
+  assert.equal(new URL(url).pathname, "/integrations/visual2code-test/new");
+  assert.equal(new URL(url).searchParams.get("state"), state);
+
+  // Vercel brings the state back in the address or, if it doesn't, the cookie set when we started.
+  const forged = await callback("?code=code-1&state=forged.value");
+  assert.equal(forged.location.searchParams.get("vercel"), "invalid_state");
+  const denied = await callback(`?error=access_denied&state=${encodeURIComponent(state)}`);
+  assert.deepEqual([denied.location.pathname, denied.location.searchParams.get("vercel")], [`/projects/${project.id}`, "denied"]);
+  assert.match(denied.cookie, /Max-Age=0/, "the cookie is cleared");
+  const done = await callback("?code=code-1&configurationId=icfg_9", { Cookie: `v2c_vercel_state=${state}` });
+  assert.equal(done.status, 302);
+  assert.equal(done.location.searchParams.get("vercel"), "connected");
+  assert.equal(done.location.searchParams.get("then"), "publish");
+
+  const status = (await service.getVercelStatus(access)).connection;
+  assert.deepEqual([status.method, status.username], ["oauth", "Vercel account"], "no name when the token can't ask for it");
+  const stored = await prisma.vercelConnection.findUnique({ where: { userId: user.id } });
+  assert.deepEqual([stored.authKind, stored.installationId], ["oauth", "icfg_9"]);
+  assert.ok(!stored.tokenCipher.includes("oauth-"), "stored encrypted");
+
+  const before = vercel.exchanges.length;
+  await service.publishProject(access, project.id).catch((e) => assert.equal(e.details?.code, "vercel_busy"));
+  assert.equal(vercel.exchanges.length, before, "the token from the install is used while it lasts");
+
+  // An hour later: the saved token has run out, so a new one is requested.
+  await prisma.deployment.updateMany({ where: { projectId: project.id }, data: { status: "ready", finishedAt: new Date() } });
+  await prisma.vercelConnection.update({ where: { userId: user.id }, data: { accessExpiresAt: new Date(Date.now() - 1000) } });
+  const published = await service.publishProject(access, project.id);
+  assert.equal(published.status, "queued");
+  assert.equal(vercel.exchanges.at(-1).grant, "client_credentials");
+
+  // The token is refused early (revoked on Vercel's side): one new token, and it goes through.
+  await prisma.deployment.updateMany({ where: { projectId: project.id }, data: { status: "ready", finishedAt: new Date() } });
+  vercel.expire(vercel.issued.at(-1));
+  await service.publishProject(access, project.id);
+  assert.equal(vercel.exchanges.at(-1).grant, "client_credentials");
+
+  // Uninstalled in Vercel: the saved token is taken back (a 403) and no new one can be had, so ask to connect again.
+  await prisma.deployment.updateMany({ where: { projectId: project.id }, data: { status: "ready", finishedAt: new Date() } });
+  vercel.revoke(vercel.issued.at(-1));
+  Object.values(vercel.oauthConfig.codes).forEach((grant) => { grant.uninstalled = true; });
+  await assert.rejects(service.publishProject(access, project.id), (e) => e.status === 409 && e.details?.code === "vercel_reconnect");
+  assert.equal((await service.getVercelStatus(access)).connection.needsReconnect, true);
 });

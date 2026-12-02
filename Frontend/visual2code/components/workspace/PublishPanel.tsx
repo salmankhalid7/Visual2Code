@@ -9,6 +9,7 @@ import {
   getProjectDeployments,
   getVercelStatus,
   publishProject,
+  startVercelConnect,
   type Deployment,
   type ProjectDeployments,
   type VercelStatus,
@@ -45,18 +46,23 @@ function ago(iso: string): string {
  * "Publish": put the project on the internet as a real website (on Vercel),
  * see the build run, get the address, and publish again after changes.
  */
-export function PublishPanel({ projectId, busyReason, onClose }: {
+export function PublishPanel({ projectId, busyReason, intent = null, notice = null, onClose }: {
   projectId: string;
+  /** Set when the user came back from connecting Vercel to publish ("publish"): it's started for them. */
+  intent?: "publish" | null;
+  /** What happened on the way back from Vercel, when it didn't work. */
+  notice?: string | null;
   /** Why nothing should change the project right now (an AI run), if so. */
   busyReason: string | null;
   onClose: () => void;
 }) {
   const [vercel, setVercel] = useState<VercelStatus | null>(null);
   const [state, setState] = useState<ProjectDeployments | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(notice);
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState("");
   const [teamId, setTeamId] = useState("");
+  const [showToken, setShowToken] = useState(false);
   const [showLog, setShowLog] = useState<string[] | null>(null);
 
   useEffect(() => {
@@ -66,10 +72,14 @@ export function PublishPanel({ projectId, busyReason, onClose }: {
         if (!active) return;
         setVercel(status);
         setState(deployments);
+        // They connected Vercel to publish: carry on and do it.
+        const ready = Boolean(status.connection && !status.connection.needsReconnect);
+        if (intent === "publish" && ready && deployments.supported && deployments.hasCode && !deployments.building && !busyReason) void publish();
       },
       (err) => active && setError(err instanceof Error ? err.message : "Couldn't load publishing"),
     );
     return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per project; the intent and publish() only matter on arrival
   }, [projectId]);
 
   // While a build runs, ask how it's going until it's done.
@@ -111,6 +121,17 @@ export function PublishPanel({ projectId, busyReason, onClose }: {
     } catch (err) {
       fail(err, "Couldn't connect to Vercel");
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function continueWithVercel() {
+    setBusy(true);
+    setError(null);
+    try {
+      window.location.assign(await startVercelConnect(`/projects/${projectId}?then=publish`));
+    } catch (err) {
+      fail(err, "Couldn't start connecting to Vercel");
       setBusy(false);
     }
   }
@@ -181,7 +202,18 @@ export function PublishPanel({ projectId, busyReason, onClose }: {
               Put this project on the internet with its own address, free to start. We build it and give you the link. After you change it, publish again to update the live site.
             </p>
 
-            {vercel && !ready && (
+            {vercel?.oauth && !ready && (
+              <div className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
+                <p className="font-medium">{connection ? "Connect Vercel again" : "Connect your Vercel account"}</p>
+                {connection && <p role="alert" className="text-amber-800 dark:text-amber-300">Vercel no longer accepts the saved connection.</p>}
+                <button type="button" onClick={() => void continueWithVercel()} disabled={busy} className={primary}>
+                  {busy ? "Opening Vercel…" : "Continue with Vercel"}
+                </button>
+                <p className="text-xs text-zinc-500">Vercel asks you to sign in (or sign up, it&apos;s free) and allow Visual2Code to publish sites for you. You come straight back here and your site starts publishing.</p>
+              </div>
+            )}
+
+            {vercel && !ready && (!vercel.oauth || showToken) && (
               <form onSubmit={connect} className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
                 <p className="font-medium">{connection ? "Connect Vercel again" : "Connect your Vercel account"}</p>
                 {connection && <p role="alert" className="text-amber-800 dark:text-amber-300">Vercel no longer accepts the saved token (it may have expired or been removed).</p>}
@@ -210,6 +242,12 @@ export function PublishPanel({ projectId, busyReason, onClose }: {
                   </>
                 )}
               </form>
+            )}
+
+            {vercel?.oauth && !ready && !showToken && (
+              <p className="text-xs text-zinc-500">
+                <button type="button" onClick={() => setShowToken(true)} className="underline">Advanced: use an access token instead</button>
+              </p>
             )}
 
             {ready && (
@@ -251,7 +289,7 @@ export function PublishPanel({ projectId, busyReason, onClose }: {
                 </div>
 
                 <p className="flex flex-wrap items-center gap-2 border-t border-zinc-200 pt-3 text-xs text-zinc-500 dark:border-zinc-800">
-                  Connected to Vercel as {connection?.username}.
+                  Connected to Vercel{connection?.method === "token" ? ` as ${connection.username}` : ""}.
                   <button type="button" onClick={() => void disconnect()} disabled={busy} className="underline disabled:opacity-40">Disconnect</button>
                 </p>
               </>

@@ -7,7 +7,12 @@ import { createHash } from "node:crypto";
  * BUILDING to READY as they're asked about (or to ERROR when a file contains
  * the text FAIL_BUILD). `requests` records every call.
  */
-export async function startFakeVercel({ users = {}, port = 0 } = {}) {
+export async function startFakeVercel({ users = {}, port = 0, oauth = null } = {}) {
+  // oauth: { clientId, clientSecret, codes: { code: { user, teamId, installationId } }, expiresInSeconds, userLookup: false }
+  const expiries = new Map();
+  const issued = [];
+  const revoked = new Set();
+  const exchanges = [];
   const uploaded = new Map();
   const deployments = new Map();
   const projects = new Map();
@@ -25,11 +30,41 @@ export async function startFakeVercel({ users = {}, port = 0 } = {}) {
         res.writeHead(status, { "Content-Type": "application/json" });
         res.end(json === undefined ? "" : JSON.stringify(json));
       };
-      const user = users[(req.headers.authorization ?? "").replace(/^Bearer /, "")];
+      if (req.method === "POST" && url.pathname === "/v2/oauth/access_token" && oauth) {
+        const form = new URLSearchParams(body.toString("utf8"));
+        const basic = /^Basic (.+)$/.exec(req.headers.authorization ?? "");
+        const [basicId, basicSecret] = basic ? Buffer.from(basic[1], "base64").toString().split(":") : [];
+        const clientId = form.get("client_id") ?? basicId;
+        const clientSecret = form.get("client_secret") ?? basicSecret;
+        exchanges.push({ grant: form.get("grant_type") ?? "authorization_code", clientId });
+        if (clientId !== oauth.clientId || clientSecret !== oauth.clientSecret) return send(401, { error: { code: "invalid_client", message: "bad client" } });
+        let grant;
+        if (form.get("grant_type") === "client_credentials") {
+          grant = Object.values(oauth.codes).find((g) => g.installationId === form.get("installation_id") && !g.uninstalled);
+          if (!grant) return send(400, { error: { code: "invalid_grant", message: "no such installation" } });
+        } else {
+          grant = oauth.codes[form.get("code")];
+          if (!grant || grant.used || form.get("redirect_uri") !== oauth.redirectUri) return send(400, { error: { code: "invalid_grant", message: "bad code" } });
+          grant.used = true;
+        }
+        const token = `oauth-${issued.length + 1}-${grant.installationId}`;
+        issued.push(token);
+        users[token] = grant.user;
+        const seconds = oauth.expiresInSeconds ?? 3600;
+        expiries.set(token, Date.now() + seconds * 1000);
+        return send(200, { token_type: "Bearer", access_token: token, installation_id: grant.installationId, user_id: grant.user.id, team_id: grant.teamId ?? null, expires_in: seconds });
+      }
+      const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+      // A token taken back (the integration was removed): Vercel says 403, not 401.
+      if (revoked.has(bearer)) return send(403, { error: { code: "forbidden", message: "Not authorized" } });
+      const user = expiries.has(bearer) && expiries.get(bearer) < Date.now() ? null : users[bearer];
       if (!user) return send(401, { error: { code: "forbidden", message: "Not authorized" } });
       const parts = url.pathname.split("/").filter(Boolean);
 
-      if (req.method === "GET" && url.pathname === "/v2/user") return send(200, { user: { id: user.id, username: user.username, name: user.name ?? null } });
+      if (req.method === "GET" && url.pathname === "/v2/user") {
+        if (oauth && bearer.startsWith("oauth-") && oauth.userLookup === false) return send(403, { error: { code: "forbidden", message: "not allowed for integrations" } });
+        return send(200, { user: { id: user.id, username: user.username, name: user.name ?? null } });
+      }
 
       if (req.method === "POST" && url.pathname === "/v2/files") {
         const digest = req.headers["x-vercel-digest"];
@@ -84,7 +119,7 @@ export async function startFakeVercel({ users = {}, port = 0 } = {}) {
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
   return {
     url: `http://127.0.0.1:${server.address().port}`,
-    requests, uploaded, deployments, projects,
+    requests, uploaded, deployments, projects, issued, exchanges, oauthConfig: oauth, expire: (token) => expiries.set(token, 0), revoke: (token) => revoked.add(token),
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

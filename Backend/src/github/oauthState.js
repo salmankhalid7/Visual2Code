@@ -12,23 +12,24 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 const MAX_AGE_MS = 10 * 60 * 1000;
 const ALLOWED_RETURN = /^\/(?!\/)[A-Za-z0-9/_\-.?=&%]*$/;
 
-const sign = (payload, key) => createHmac("sha256", key).update(`visual2code:github-oauth:${payload}`).digest("base64url");
+const sign = (payload, key, purpose = "github-oauth") => createHmac("sha256", key).update(`visual2code:${purpose}:${payload}`).digest("base64url");
 
 /** A path on this app ("/projects/abc"), never another site. */
 export function safeReturnPath(value, fallback = "/settings/github") {
   return typeof value === "string" && value.length <= 200 && ALLOWED_RETURN.test(value) ? value : fallback;
 }
 
-export function signState({ userId, returnTo }, key, now = Date.now()) {
+/** `purpose` keeps a state made for one service from being accepted by another. */
+export function signState({ userId, returnTo }, key, now = Date.now(), purpose = "github-oauth") {
   const payload = Buffer.from(JSON.stringify({ u: userId, r: safeReturnPath(returnTo), e: now + MAX_AGE_MS, n: randomBytes(8).toString("base64url") })).toString("base64url");
-  return `${payload}.${sign(payload, key)}`;
+  return `${payload}.${sign(payload, key, purpose)}`;
 }
 
 /** The state's contents ({ userId, returnTo }), or null when it isn't ours, was altered, or has expired. */
-export function verifyState(state, key, now = Date.now()) {
+export function verifyState(state, key, now = Date.now(), purpose = "github-oauth") {
   const [payload, signature] = String(state ?? "").split(".");
   if (!payload || !signature) return null;
-  const expected = Buffer.from(sign(payload, key));
+  const expected = Buffer.from(sign(payload, key, purpose));
   const given = Buffer.from(signature);
   if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
   try {

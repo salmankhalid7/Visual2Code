@@ -99,6 +99,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [filesOpen, setFilesOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [publishIntent, setPublishIntent] = useState<"publish" | null>(null);
+  const [publishNotice, setPublishNotice] = useState<string | null>(null);
   // Back from connecting GitHub after asking for a backup: the panel does it without another click.
   const [githubIntent, setGithubIntent] = useState<"backup" | null>(null);
   // The project's site files with their contents, for the preview.
@@ -152,6 +154,14 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           setGithubOpen(true);
           if (back.get("then") === "backup") setGithubIntent("backup");
           // So a reload doesn't do it again.
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+        // Back from Vercel (the one-click connect): carry on publishing, or say what happened.
+        const vercelResult = back.get("vercel");
+        if (vercelResult) {
+          setPublishOpen(true);
+          if (vercelResult === "connected") setPublishIntent(back.get("then") === "publish" ? "publish" : null);
+          else setPublishNotice(vercelResult === "denied" ? "You didn't allow Visual2Code on Vercel, so nothing was connected." : vercelResult === "invalid_state" ? "That sign-in link expired. Start again." : "Vercel didn't complete the connection. Try again.");
           window.history.replaceState(null, "", window.location.pathname);
         }
         // A generation started earlier, in another tab, or by a teammate.
@@ -574,7 +584,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         <PublishPanel
           projectId={projectId}
           busyReason={job ? "The AI is working on this project: wait for it to finish." : null}
-          onClose={() => setPublishOpen(false)}
+          intent={publishIntent}
+          notice={publishNotice}
+          onClose={() => { setPublishOpen(false); setPublishIntent(null); setPublishNotice(null); }}
         />
       )}
 

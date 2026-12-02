@@ -278,6 +278,12 @@ export function readEnv(source = process.env) {
     githubApiUrl: readString(source, "GITHUB_API_URL", "https://api.github.com").replace(/\/+$/, ""),
     // Vercel (src/deploy/): where the REST API is. Users connect with an access
     // token they create at vercel.com/account/tokens.
+    // "Connect with Vercel" uses a Vercel Integration (vercel.com > your team >
+    // Integrations > Create Integration): its slug, client id and secret.
+    vercelIntegrationSlug: readString(source, "VERCEL_INTEGRATION_SLUG", undefined),
+    vercelClientId: readString(source, "VERCEL_CLIENT_ID", undefined),
+    vercelClientSecret: readString(source, "VERCEL_CLIENT_SECRET", undefined),
+    vercelWebUrl: readString(source, "VERCEL_WEB_URL", "https://vercel.com").replace(/\/+$/, ""),
     vercelApiUrl: readString(source, "VERCEL_API_URL", "https://api.vercel.com").replace(/\/+$/, ""),
     githubWebUrl: readString(source, "GITHUB_WEB_URL", "https://github.com").replace(/\/+$/, ""),
     // The address people use for the app (the frontend): where GitHub sends

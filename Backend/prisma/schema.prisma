@@ -443,6 +443,12 @@ model VercelConnection {
   username     String
   // Set when the token belongs to a team scope the user chose.
   teamId       String?
+  // "token" (an access token the user pasted) or "oauth" (Connect with Vercel).
+  authKind     String   @default("token")
+  // For "oauth": the integration installation, from which short-lived tokens
+  // are requested; tokenCipher then holds the latest one until accessExpiresAt.
+  installationId  String?
+  accessExpiresAt DateTime?
   tokenCipher  String   @db.Text
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt

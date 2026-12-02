@@ -1,9 +1,44 @@
 import { Router } from "express";
 import { accessFrom } from "../auth/currentUser.js";
 import { jsonBody } from "../lib/jsonBody.js";
-import { connectVercel, disconnectVercel, getDeploymentLog, getProjectDeployments, getVercelStatus, publishProject } from "./deployService.js";
+import { env } from "../env.js";
+import { completeVercelOAuth, connectVercel, disconnectVercel, getDeploymentLog, getProjectDeployments, getVercelStatus, publishProject, startVercelOAuth } from "./deployService.js";
 
 const pass = (req, res, next) => next();
+
+const STATE_COOKIE = "v2c_vercel_state";
+
+function cookieValue(req, name) {
+  for (const part of String(req.headers.cookie ?? "").split(";")) {
+    const [key, ...rest] = part.trim().split("=");
+    if (key === name) return rest.join("=");
+  }
+  return null;
+}
+
+/**
+ * Where Vercel sends the browser after the user installs the integration. It
+ * has no session of ours, so it's public: the signed state (from the address,
+ * or from the cookie set when the flow started) says who began it. It always
+ * ends by sending the browser back to the app with the outcome in the address.
+ */
+export function createVercelCallbackRouter() {
+  const router = Router();
+  router.get("/", async (req, res) => {
+    const query = (name) => (typeof req.query[name] === "string" ? req.query[name] : null);
+    const { returnTo, result } = await completeVercelOAuth({
+      code: query("code"),
+      state: query("state") ?? cookieValue(req, STATE_COOKIE),
+      error: query("error"),
+    });
+    const separator = returnTo.includes("?") ? "&" : "?";
+    res
+      .set("Cache-Control", "no-store")
+      .append("Set-Cookie", `${STATE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`)
+      .redirect(302, `${env.appUrl}${returnTo}${separator}vercel=${result}`);
+  });
+  return router;
+}
 
 /** The connected Vercel account: /vercel/… */
 export function createVercelRouter() {
@@ -12,6 +47,14 @@ export function createVercelRouter() {
 
   router.get("/", async (req, res) => {
     res.json({ data: await getVercelStatus(accessFrom(req)) });
+  });
+
+  // { "returnTo": "/projects/…" }: the Vercel address to send the user to, to install the integration.
+  router.post("/connect", async (req, res) => {
+    const { url, state } = startVercelOAuth(accessFrom(req), { returnTo: req.body?.returnTo });
+    const secure = env.appUrl.startsWith("https:") ? "; Secure" : "";
+    res.append("Set-Cookie", `${STATE_COOKIE}=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600${secure}`);
+    res.json({ data: { url } });
   });
 
   // { "token": "…", "teamId": "team_…" (optional) }

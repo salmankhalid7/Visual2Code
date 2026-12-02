@@ -4,6 +4,7 @@ type Data<T> = { data: T };
 
 export type VercelConnection = {
   username: string;
+  method: "oauth" | "token";
   team: boolean;
   connectedAt: string;
   lastUsedAt: string | null;
@@ -12,6 +13,8 @@ export type VercelConnection = {
 };
 
 export type VercelStatus = {
+  /** Whether "Continue with Vercel" is set up on this server (else only a token works). */
+  oauth: boolean;
   /** False until the server has its encryption key; nothing can be connected before. */
   canStoreToken: boolean;
   connection: VercelConnection | null;
@@ -47,6 +50,10 @@ export type ProjectDeployments = {
 };
 
 export const getVercelStatus = async () => (await apiFetch<Data<VercelStatus>>("/vercel")).data;
+
+/** The Vercel address to send the browser to, to connect the account. */
+export const startVercelConnect = async (returnTo: string) =>
+  (await apiFetch<Data<{ url: string }>>("/vercel/connect", { method: "POST", body: JSON.stringify({ returnTo }) })).data.url;
 
 export const connectVercel = async (token: string, teamId?: string) =>
   (await apiFetch<Data<VercelConnection>>("/vercel/token", { method: "PUT", body: JSON.stringify({ token, teamId: teamId || undefined }) })).data;

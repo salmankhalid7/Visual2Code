@@ -1,12 +1,15 @@
 import { prisma } from "../prisma.js";
+import { env } from "../env.js";
 import { badRequest, conflict, httpError } from "../lib/httpError.js";
 import { logger } from "../lib/logger.js";
 import { Permission } from "../auth/permissions.js";
 import { AuditAction, recordAudit } from "../audit/auditLog.js";
 import { getCredentialCrypto } from "../ai/credentials.js";
+import { parseMasterKey } from "../ai/credentialCrypto.js";
+import { signState, verifyState } from "../github/oauthState.js";
 import { stackOfProject } from "../stacks/index.js";
 import { buildExportEntries, findAccessibleProject, findVersionWithFiles, rejectWhileGenerating } from "../projects/projectService.js";
-import { VercelError, createVercelApi } from "./vercelClient.js";
+import { VercelError, createVercelApi, createVercelOAuth } from "./vercelClient.js";
 
 const log = logger.child({ component: "deploy" });
 
@@ -43,6 +46,7 @@ const tokenContext = (userId) => ({ workspace: `u:${userId}`, provider: "vercel"
 
 const publicConnection = (row) => ({
   username: row.username,
+  method: row.authKind === "oauth" ? "oauth" : "token",
   team: Boolean(row.teamId),
   connectedAt: row.createdAt,
   lastUsedAt: row.lastUsedAt,
@@ -51,7 +55,8 @@ const publicConnection = (row) => ({
 
 export async function getVercelStatus(access) {
   const row = await prisma.vercelConnection.findUnique({ where: { userId: access.user.id } });
-  return { canStoreToken: getCredentialCrypto().enabled, connection: row ? publicConnection(row) : null };
+  const crypto = getCredentialCrypto();
+  return { oauth: createVercelOAuth().enabled && crypto.enabled, canStoreToken: crypto.enabled, connection: row ? publicConnection(row) : null };
 }
 
 function asHttpError(error) {
@@ -78,6 +83,7 @@ export async function connectVercel(access, body) {
   }
   const data = {
     vercelUserId: account.id, username: account.username, teamId, revokedAt: null,
+    authKind: "token", installationId: null, accessExpiresAt: null,
     tokenCipher: storage().encrypt(token, tokenContext(access.user.id)),
   };
   const row = await prisma.vercelConnection.upsert({ where: { userId: access.user.id }, create: { userId: access.user.id, ...data }, update: data });
@@ -92,21 +98,107 @@ export async function disconnectVercel(access) {
   await recordAudit(access, AuditAction.VERCEL_DISCONNECTED, { targetType: "vercel", targetId: row.username });
 }
 
+/* ------------------------------------------------------------------ */
+/* Connect with Vercel (an integration)                                */
+/* ------------------------------------------------------------------ */
+
+const STATE_PURPOSE = "vercel-oauth";
+const oauthRedirectUri = () => `${env.appUrl}/api/vercel/callback`;
+const masterKey = () => {
+  try {
+    return parseMasterKey(env.aiKeysEncryptionKey);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Where to send the user to install the integration, and the signed state
+ * that says who started it. The state is also kept in a short cookie by the
+ * route, in case Vercel doesn't send it back.
+ */
+export function startVercelOAuth(access, { returnTo } = {}) {
+  storage();
+  const oauth = createVercelOAuth();
+  if (!oauth.enabled) throw httpError(503, "Connect with Vercel isn't set up on this server. Use an access token instead.", { code: "vercel_unavailable" });
+  const state = signState({ userId: access.user.id, returnTo }, masterKey(), Date.now(), STATE_PURPOSE);
+  return { url: oauth.installUrl({ state }), state };
+}
+
+/**
+ * Vercel's redirect back to us: swaps the code for a token, saves the
+ * connection, and says where to send the browser. Never throws: a failure
+ * becomes a short reason for the page to explain.
+ */
+export async function completeVercelOAuth({ code, state, error }) {
+  const key = masterKey();
+  const verified = key ? verifyState(state, key, Date.now(), STATE_PURPOSE) : null;
+  const returnTo = verified?.returnTo ?? "/";
+  if (!verified) return { returnTo, result: "invalid_state" };
+  if (error || !code) return { returnTo, result: error === "access_denied" ? "denied" : "failed" };
+  try {
+    const grant = await createVercelOAuth().exchangeCode({ code, redirectUri: oauthRedirectUri() });
+    if (!grant.installationId) throw new VercelError(400, "No installation", { code: "invalid" });
+    // The account's name, when this kind of token may ask for it.
+    const account = await createVercelApi({ token: grant.token, teamId: grant.teamId }).getUser().catch(() => null);
+    const data = {
+      vercelUserId: String(grant.userId ?? account?.id ?? ""),
+      username: account?.username || "Vercel account",
+      teamId: grant.teamId, authKind: "oauth", installationId: grant.installationId,
+      accessExpiresAt: grant.expiresAt, revokedAt: null,
+      tokenCipher: storage().encrypt(grant.token, tokenContext(verified.userId)),
+    };
+    await prisma.vercelConnection.upsert({ where: { userId: verified.userId }, create: { userId: verified.userId, ...data }, update: data });
+    await recordAudit({ user: { id: verified.userId }, organizationId: null, request: {} }, AuditAction.VERCEL_CONNECTED, {
+      targetType: "vercel", targetId: data.username, metadata: { method: "oauth" },
+    });
+    return { returnTo, result: "connected" };
+  } catch (failure) {
+    log.warn("Vercel sign-in failed", { error: failure?.message });
+    return { returnTo, result: "failed" };
+  }
+}
+
+/** The token to use now: the saved one, or for an integration a fresh short-lived one when it's about to expire. */
+async function usableToken(row, { refresh = false } = {}) {
+  if (row.authKind !== "oauth") return storage().decrypt(row.tokenCipher, tokenContext(row.userId));
+  const fresh = row.accessExpiresAt && row.accessExpiresAt.getTime() - Date.now() > 60_000;
+  if (fresh && !refresh) return storage().decrypt(row.tokenCipher, tokenContext(row.userId));
+  const grant = await createVercelOAuth().clientCredentials({ installationId: row.installationId });
+  await prisma.vercelConnection.update({
+    where: { userId: row.userId },
+    data: { tokenCipher: storage().encrypt(grant.token, tokenContext(row.userId)), accessExpiresAt: grant.expiresAt },
+  });
+  return grant.token;
+}
+
 /** Runs `fn` with a Vercel client for the caller; a refused token is remembered so the UI asks to reconnect. */
 async function withVercel(access, fn) {
   const row = await prisma.vercelConnection.findUnique({ where: { userId: access.user.id } });
   if (!row) throw httpError(409, "Connect your Vercel account first.", { code: "vercel_not_connected" });
   if (row.revokedAt) throw httpError(409, "Vercel no longer accepts the saved connection. Connect Vercel again.", { code: "vercel_reconnect" });
-  const token = storage().decrypt(row.tokenCipher, tokenContext(access.user.id));
+  const reconnect = async () => {
+    await prisma.vercelConnection.update({ where: { userId: access.user.id }, data: { revokedAt: new Date() } }).catch(() => {});
+    return httpError(409, "Vercel no longer accepts the saved connection. Connect Vercel again.", { code: "vercel_reconnect" });
+  };
+  const run = async (refresh) => fn(createVercelApi({ token: await usableToken(row, { refresh }), teamId: row.teamId }), row);
   try {
-    const result = await fn(createVercelApi({ token, teamId: row.teamId }), row);
+    let result;
+    try {
+      result = await run(false);
+    } catch (error) {
+      // An integration's short-lived token can run out, or be taken back (Vercel
+      // answers "not authorized" with a 403 once the integration is removed):
+      // ask for a new one and try once more. If none can be had, the user
+      // is asked to connect again.
+      if (!(error instanceof VercelError && (error.code === "unauthorized" || error.code === "forbidden") && row.authKind === "oauth")) throw error;
+      result = await run(true);
+    }
     prisma.vercelConnection.update({ where: { userId: access.user.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
     return result;
   } catch (error) {
-    if (error instanceof VercelError && error.code === "unauthorized") {
-      await prisma.vercelConnection.update({ where: { userId: access.user.id }, data: { revokedAt: new Date() } }).catch(() => {});
-      throw httpError(409, "Vercel no longer accepts the saved connection. Connect Vercel again.", { code: "vercel_reconnect" });
-    }
+    // Refused, or the integration was uninstalled (no new token can be had).
+    if (error instanceof VercelError && (error.code === "unauthorized" || error.code === "grant_invalid")) throw await reconnect();
     throw asHttpError(error);
   }
 }

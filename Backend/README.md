@@ -837,13 +837,31 @@ so the address stays the same.
   while the earlier site stays online.
 - **Not supported yet.** Projects with their own server and database (Express +
   SQLite) can't run on Vercel (no persistent disk); the panel says so.
-- **Not built yet.** One-click "Connect with Vercel" (needs a Vercel
-  Integration and its short-lived tokens), custom domains, and publishing
-  automatically on every new version.
+- **Not built yet.** Custom domains and publishing automatically on every new
+  version.
+
+**One-click "Continue with Vercel".** Vercel only gives API access to
+*Integrations*, so create one (vercel.com > your team > Integrations > Create
+Integration): redirect URL `<APP_URL>/api/vercel/callback` (locally
+`http://localhost:3001/api/vercel/callback`), "Issue only short-lived access
+tokens" on, and the scopes Deployments (read and write) and Projects (read and
+write). Put its slug, client id and secret in `VERCEL_INTEGRATION_SLUG`,
+`VERCEL_CLIENT_ID` and `VERCEL_CLIENT_SECRET`. The user installs it from the
+Publish panel, Vercel sends the browser to the callback with a one-time code,
+and the code becomes an access token that lasts about an hour. We keep the
+installation id and ask Vercel for a new token whenever the saved one is about
+to run out (or is refused early); if the integration was uninstalled the user
+is asked to connect again. The signed state (purpose-bound, so a GitHub state
+can't be used here) travels in the address and in a short cookie in case Vercel
+doesn't send it back. After connecting, the user returns to their project and
+the publish starts by itself. Without these settings only the access-token
+connection is offered.
 
 | Method and path | What it does |
 | --- | --- |
 | `GET /vercel` | The connected account, if any |
+| `POST /vercel/connect` | `{ returnTo }`: the Vercel address to install the integration |
+| `GET /vercel/callback` | Vercel's redirect back (public; ends in the app with `?vercel=connected\|denied\|failed\|invalid_state`) |
 | `PUT /vercel/token` | Connect with `{ token, teamId? }` |
 | `DELETE /vercel` | Disconnect (sites stay online) |
 | `GET /projects/:id/deployments` | Publishing state and history |

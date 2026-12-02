@@ -152,3 +152,63 @@ export function createVercelApi({ token, teamId = null, apiUrl = env.vercelApiUr
     },
   };
 }
+
+/**
+ * "Connect with Vercel": a Vercel Integration. The user installs it from a
+ * Vercel page, Vercel sends the browser back with a one-time code, and the
+ * code is exchanged for an access token. The integration issues only
+ * short-lived tokens (about an hour) and no refresh token: a new one is asked
+ * for with the installation id (`clientCredentials`) whenever one is needed.
+ */
+export function createVercelOAuth({
+  clientId = env.vercelClientId, clientSecret = env.vercelClientSecret, slug = env.vercelIntegrationSlug,
+  webUrl = env.vercelWebUrl, apiUrl = env.vercelApiUrl, fetchImpl = fetch,
+} = {}) {
+  async function tokenRequest(form, { basic = false } = {}) {
+    let response;
+    try {
+      response = await fetchImpl(`${apiUrl}/v2/oauth/access_token`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          ...(basic ? { Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}` } : {}),
+        },
+        body: new URLSearchParams(form).toString(),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch {
+      throw new VercelError(502, "Couldn't reach Vercel. Try again in a moment.", { code: "unavailable" });
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.access_token) {
+      const code = data?.error?.code ?? data?.error;
+      const invalidClient = code === "invalid_client" || code === "unauthorized_client";
+      throw new VercelError(invalidClient ? 502 : 400, invalidClient
+        ? "Vercel doesn't recognise this site's integration. The site owner needs to check its settings."
+        : "Vercel didn't accept the sign-in. Try connecting again.", { code: "grant_invalid" });
+    }
+    return {
+      token: data.access_token,
+      installationId: data.installation_id ?? null,
+      userId: data.user_id ?? null,
+      teamId: data.team_id ?? null,
+      expiresAt: Number.isFinite(data.expires_in) ? new Date(Date.now() + data.expires_in * 1000) : null,
+    };
+  }
+
+  return {
+    enabled: Boolean(clientId && clientSecret && slug),
+
+    /** Where to send the user to install the integration; Vercel sends them back with `state`. */
+    installUrl({ state }) {
+      const url = new URL(`${webUrl}/integrations/${encodeURIComponent(slug)}/new`);
+      url.searchParams.set("state", state);
+      return url.toString();
+    },
+
+    exchangeCode: ({ code, redirectUri }) => tokenRequest({ client_id: clientId, client_secret: clientSecret, code, redirect_uri: redirectUri }),
+
+    /** A fresh short-lived token for an installation. */
+    clientCredentials: ({ installationId }) => tokenRequest({ grant_type: "client_credentials", installation_id: installationId }, { basic: true }),
+  };
+}
