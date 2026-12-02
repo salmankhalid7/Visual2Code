@@ -730,6 +730,32 @@ commit is made on top of the branch (`src/github/`).
   token GitHub stops accepting is remembered, and the UI asks to reconnect.
   Disconnecting revokes an OAuth token at GitHub (best effort) and deletes ours.
 
+**Made for people who don't know what GitHub is.** The panel (the **GitHub**
+button in a project) says "Back up to GitHub", and the whole thing is two clicks:
+
+1. **Continue with GitHub**: GitHub asks them to sign in (or create a free
+   account) and to allow Visual2Code, then sends them back. They stay signed in
+   to Visual2Code however they signed in before (Google, email…); the GitHub
+   connection is separate. The click is remembered (`?then=backup` in the
+   return address), so the backup starts by itself on return.
+2. **Back up this project** (`POST /projects/:id/github/backup`): makes a
+   private repository named after the project (`bakery-site`, then
+   `bakery-site-2`… if taken), pushes the code and turns on automatic backup.
+
+From then on **every new version is pushed automatically**: AI generations
+and edits (by the worker), hand saves, restores and comparison results. Versions
+made close together become one push (a few seconds' delay). It is built on a
+small hook (`versionHooks.js`): the version store announces each new version,
+and `githubService.js` (loaded by the API and the worker) listens. The push
+uses the connection of the person who turned automatic backup on, and **never
+overwrites GitHub's own changes**: if GitHub has code the project doesn't, it
+stops, keeps the reason in plain words on the link, and the project's GitHub
+button shows a warning until they choose which version to keep. A token GitHub
+stops accepting is reported the same way. The project itself carries a small
+summary (`github.state`: backed up, pending or needs attention) so the button
+can show it without asking GitHub. Technical choices (repository, branch,
+unlinking) sit under "More options".
+
 **What a project's repository contains.** A push sends the same files as the
 ZIP download (the version's files, the SEO files with pre-rendered pages,
 uploaded images and fonts in `public/assets/`, and a README), so the
@@ -869,6 +895,7 @@ current workspace: personal, or the team selected in Clerk.
 | `GET /projects/:id/github` | The linked repository, and whether the project and the branch are in step |
 | `POST /projects/:id/github/create` | Create a GitHub repository for the project and push (`{ name, description?, private?, owner? }`) |
 | `POST /projects/:id/github/link` / `PUT …/branch` / `DELETE …/github` | Link an existing repository (`{ owner, repo, branch?, createBranch? }`), change the branch, unlink |
+| `POST /projects/:id/github/backup`, `PUT …/github/auto` | One click: create a private repository, push, and turn on automatic backup; switch automatic backup on or off (`{ enabled }`) |
 | `POST /projects/:id/github/push` / `…/pull` | Push the newest version / pull GitHub's code as a new version (`{ resolution }`: `overwrite` or `github`, when both changed) |
 | `GET /github`, `POST /github/connect`, `PUT /github/token`, `DELETE /github` | The caller's GitHub connection: status, start OAuth, connect with a token, disconnect |
 | `GET /github/repos`, `…/owners`, `…/repos/:owner/:repo/branches`, `POST /github/import` | Browse repositories and import one as a new project |

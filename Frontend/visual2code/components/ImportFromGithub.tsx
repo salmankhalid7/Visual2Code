@@ -102,15 +102,15 @@ export function ImportFromGithub({ onClose }: { onClose: () => void }) {
         className="mt-12 w-full max-w-lg space-y-4 rounded-lg bg-white p-5 text-sm shadow-xl dark:bg-zinc-950"
       >
         <div className="flex items-center gap-3">
-          <h2 id="import-github-title" className="text-lg font-semibold">Import from GitHub</h2>
+          <h2 id="import-github-title" className="text-lg font-semibold">Open a project from GitHub</h2>
           <button onClick={onClose} disabled={importing} aria-label="Close" className="ml-auto rounded-md px-2 py-1 text-lg leading-none hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">×</button>
         </div>
         <p className="text-zinc-600 dark:text-zinc-400">
-          Open a repository as a project here. It works with React, Vue, Angular and plain HTML projects (like the ones Visual2Code makes), and stays linked so you can push and pull.
+          Pick a project from your GitHub account and it opens here, ready to edit. It stays connected to GitHub, so changes can go back there. This works with the kinds of projects Visual2Code makes (React, Vue, Angular and plain HTML).
         </p>
 
         {!status && !error && <p className="text-zinc-500">Loading…</p>}
-        {status && !ready && <ConnectGithub status={status} returnTo="/" onConnected={(connection) => setStatus({ ...status, connection })} />}
+        {status && !ready && <ConnectGithub status={status} returnTo="/?then=import" label="Continue with GitHub" onConnected={(connection) => setStatus({ ...status, connection })} />}
 
         {ready && !picked && (
           <div className="space-y-3">
@@ -157,7 +157,7 @@ export function ImportFromGithub({ onClose }: { onClose: () => void }) {
               onClick={() => void runImport()}
               className="rounded-md bg-zinc-900 px-4 py-2 font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
             >
-              {importing ? "Importing…" : "Import as a new project"}
+              {importing ? "Opening…" : "Open as a new project"}
             </button>
           </div>
         )}

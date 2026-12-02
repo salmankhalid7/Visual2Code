@@ -64,6 +64,22 @@ function toPublicAsset(asset) {
   };
 }
 
+/**
+ * How the project's GitHub copy stands, from what's stored (no call to
+ * GitHub): "attention" when the last automatic backup couldn't happen,
+ * "pending" when the newest version isn't on GitHub yet, else "backed_up".
+ */
+function githubSummary(repository, latestVersion) {
+  const pending = latestVersion ? latestVersion.id !== repository.syncedVersionId : false;
+  return {
+    repository: `${repository.owner}/${repository.name}`,
+    autoPush: repository.autoPush,
+    lastSyncedAt: repository.lastSyncedAt,
+    problem: repository.lastError ?? null,
+    state: repository.lastError ? "attention" : pending ? "pending" : "backed_up",
+  };
+}
+
 // A PDF's storage keys and text stay on the server.
 function publicPdfDetails(details) {
   return {
@@ -249,16 +265,19 @@ function findRunningJob(projectId, { exceptIdempotencyKey } = {}) {
 
 export async function getProject(access, projectId) {
   const project = await findAccessibleProject(access, projectId);
-  const [assets, latestVersion, runningJob] = await Promise.all([
+  const [assets, latestVersion, runningJob, repository] = await Promise.all([
     prisma.asset.findMany({ where: { projectId }, orderBy: { createdAt: "asc" } }),
     prisma.projectVersion.findFirst({ where: { projectId }, orderBy: { number: "desc" } }),
     findRunningJob(projectId),
+    prisma.projectRepository.findUnique({ where: { projectId } }),
   ]);
   return {
     ...project,
     ...projectStackInfo(project),
     assets: assets.map(toPublicAsset),
     latestVersion: latestVersion ? toPublicVersion(latestVersion) : null,
+    // A glance at GitHub for the workspace's button; no call to GitHub (the panel makes those).
+    github: repository ? githubSummary(repository, latestVersion) : null,
     // Lets every team member, not only whoever started it, follow progress.
     activeJob: runningJob ? toPublicJob(runningJob) : null,
     // What the caller may do here, for the UI; the API checks each action.

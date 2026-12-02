@@ -47,7 +47,14 @@ function ProjectList() {
   useEffect(() => {
     let active = true;
     listProjects().then(
-      (list) => active && setProjects(list),
+      (list) => {
+        if (!active) return;
+        setProjects(list);
+        // Back from connecting GitHub after choosing "import": carry on where they were.
+        const back = new URLSearchParams(window.location.search);
+        if (back.get("github") === "connected" && back.get("then") === "import") setImporting(true);
+        if (back.get("github")) window.history.replaceState(null, "", window.location.pathname);
+      },
       (err) => active && setError(err instanceof Error ? err.message : "Could not load projects"),
     );
     listStacks().then((list) => active && setStacks(list), () => {});
@@ -169,8 +176,8 @@ function ProjectList() {
       )}
       {canCreate && (
         <p className="mt-2 text-xs text-zinc-500">
-          Already have the code on GitHub?{" "}
-          <button type="button" onClick={() => setImporting(true)} className="underline hover:text-zinc-900 dark:hover:text-zinc-100">Import a repository</button>
+          Already have a project on GitHub?{" "}
+          <button type="button" onClick={() => setImporting(true)} className="underline hover:text-zinc-900 dark:hover:text-zinc-100">Open it here</button>
         </p>
       )}
       {importing && <ImportFromGithub onClose={() => setImporting(false)} />}

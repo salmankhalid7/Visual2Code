@@ -1,5 +1,6 @@
 import { ProjectStatus } from "../generated/prisma/client.ts";
 import { prisma } from "../prisma.js";
+import { notifyVersionCreated } from "./versionHooks.js";
 
 /**
  * Saves a complete file set as the project's next version and marks the
@@ -24,7 +25,7 @@ export async function createProjectVersion({
 }) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await prisma.$transaction(async (tx) => {
+      const version = await prisma.$transaction(async (tx) => {
         if (generationJobId) {
           const existing = await tx.projectVersion.findUnique({ where: { generationJobId } });
           if (existing) return existing;
@@ -60,6 +61,8 @@ export async function createProjectVersion({
         });
         return version;
       });
+      notifyVersionCreated({ projectId, versionId: version.id, source });
+      return version;
     } catch (error) {
       if (error?.code === "P2002" && attempt < 3) continue;
       throw error;

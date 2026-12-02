@@ -97,6 +97,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [compareOpen, setCompareOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
+  // Back from connecting GitHub after asking for a backup: the panel does it without another click.
+  const [githubIntent, setGithubIntent] = useState<"backup" | null>(null);
   // The project's site files with their contents, for the preview.
   const [loadedAssets, setLoadedAssets] = useState<LoadedAsset[]>([]);
 
@@ -143,6 +145,13 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         if (!active) return;
         setProject(detail);
         setVersions(list);
+        const back = new URLSearchParams(window.location.search);
+        if (back.get("github") === "connected") {
+          setGithubOpen(true);
+          if (back.get("then") === "backup") setGithubIntent("backup");
+          // So a reload doesn't do it again.
+          window.history.replaceState(null, "", window.location.pathname);
+        }
         // A generation started earlier, in another tab, or by a teammate.
         if (detail.activeJob) {
           setJob(detail.activeJob);
@@ -378,10 +387,20 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           {project && (
             <button
               onClick={() => setGithubOpen(true)}
-              title="Keep this project's code in a GitHub repository"
+              title={project.github?.problem ?? (project.github
+                ? project.github.state === "backed_up" ? `Backed up to ${project.github.repository}` : `Backing up to ${project.github.repository}`
+                : "Keep a safe copy of this project on GitHub")}
               className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
               GitHub
+              {project.github && (
+                <span
+                  aria-label={project.github.state === "backed_up" ? "backed up" : project.github.state === "attention" ? "needs attention" : "backing up"}
+                  className={`ml-1.5 ${project.github.state === "backed_up" ? "text-emerald-600" : project.github.state === "attention" ? "text-amber-600" : "text-zinc-400"}`}
+                >
+                  {project.github.state === "backed_up" ? "✓" : project.github.state === "attention" ? "!" : "…"}
+                </span>
+              )}
             </button>
           )}
           {current && (
@@ -533,8 +552,10 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           hasCode={versions.length > 0}
           unsavedEdits={dirty}
           busyReason={job ? "The AI is working on this project: wait for it to finish." : null}
+          intent={githubIntent}
+          onChanged={() => { void refresh(false); }}
           onPulled={async () => { await refresh(true); }}
-          onClose={() => setGithubOpen(false)}
+          onClose={() => { setGithubOpen(false); setGithubIntent(null); }}
         />
       )}
 

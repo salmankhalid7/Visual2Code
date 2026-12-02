@@ -3,6 +3,7 @@ import { env } from "../env.js";
 import { accessFrom } from "../auth/currentUser.js";
 import { jsonBody } from "../lib/jsonBody.js";
 import {
+  backupProject,
   changeBranch,
   completeOAuth,
   connectWithToken,
@@ -17,6 +18,7 @@ import {
   listRepositories,
   pullProject,
   pushProject,
+  setAutoPush,
   startOAuth,
   unlinkRepository,
 } from "./githubService.js";
@@ -113,6 +115,16 @@ export function createProjectGithubRouter({ githubLimit = pass } = {}) {
   router.delete("/", async (req, res) => {
     await unlinkRepository(accessFrom(req), req.params.projectId);
     res.status(204).end();
+  });
+
+  // One click: a private repository named after the project, pushed, and kept up to date.
+  router.post("/backup", githubLimit, async (req, res) => {
+    res.json({ data: await backupProject(accessFrom(req), req.params.projectId, req.body) });
+  });
+
+  // { "enabled": true }: push every new version automatically.
+  router.put("/auto", async (req, res) => {
+    res.json({ data: await setAutoPush(accessFrom(req), req.params.projectId, req.body) });
   });
 
   // { "message": "…", "resolution": "overwrite" }

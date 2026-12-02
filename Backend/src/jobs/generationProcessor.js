@@ -21,6 +21,8 @@ import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
 import { readStoredFile } from "../storage/assetStorage.js";
 import { loadSiteAssets, REFERENCE_KINDS } from "../assets/assetStore.js";
+// Loaded so this process backs up the versions it makes (see versionHooks.js).
+import "../github/githubService.js";
 
 const log = logger.child({ component: "generation-processor" });
 const LEGACY_PROGRESS_STEPS = [10, 35, 65, 90];

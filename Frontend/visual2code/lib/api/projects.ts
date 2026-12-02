@@ -1,5 +1,6 @@
 import { apiDownload, apiFetch } from "./client";
 import type { ProjectStack, StackId } from "../stacks";
+import type { GithubSummary } from "./github";
 
 export type ProjectStatus = "DRAFT" | "GENERATING" | "READY" | "FAILED";
 
@@ -109,6 +110,8 @@ export type VersionWithFiles = Version & { files: { path: string; content: strin
 export type ProjectDetail = Project & {
   assets: Asset[];
   latestVersion: Version | null;
+  /** How its GitHub copy stands; null when it has none. */
+  github: GithubSummary | null;
   /** The generation running for this project right now, whoever started it. */
   activeJob: Job | null;
   /** What the caller may do here. The API still checks every action. */

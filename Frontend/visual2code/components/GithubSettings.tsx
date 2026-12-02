@@ -59,8 +59,8 @@ export function GithubSettings() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">GitHub</h1>
           <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-            Keep a project&apos;s code in a GitHub repository: push what you build here, pull changes made on GitHub, and import an existing project.
-            Your code stays yours, and the repository works with any host.
+            Connect your GitHub account to keep a safe, private copy of each project there. It updates by itself, your code stays yours,
+            and you can open projects you already have on GitHub.
           </p>
         </div>
 
@@ -106,7 +106,7 @@ export function GithubSettings() {
         {status && !connection && (
           <section aria-label="Connect GitHub" className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
             <h2 className="font-medium">Connect your account</h2>
-            <ConnectGithub status={status} returnTo="/settings/github" onConnected={(next) => setStatus({ ...status, connection: next })} />
+            <ConnectGithub status={status} returnTo="/settings/github" label="Continue with GitHub" onConnected={(next) => setStatus({ ...status, connection: next })} />
           </section>
         )}
       </main>

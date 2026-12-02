@@ -10,12 +10,14 @@ const TOKEN_PAGE = "https://github.com/settings/tokens/new?scopes=repo,read:org&
  * allow Visual2Code, then sends them back to `returnTo`), or, where that
  * isn't set up on the server or the user prefers it, a personal access token.
  */
-export function ConnectGithub({ status, returnTo, onConnected, compact = false }: {
+export function ConnectGithub({ status, returnTo, onConnected, compact = false, label = "Connect with GitHub" }: {
   status: Pick<GithubStatus, "oauth" | "canStoreToken">;
   /** Where GitHub sends the browser back to, a path in this app. */
   returnTo: string;
   onConnected: (connection: GithubConnection) => void;
   compact?: boolean;
+  /** The button's words. */
+  label?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,14 +66,21 @@ export function ConnectGithub({ status, returnTo, onConnected, compact = false }
           disabled={busy}
           className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
         >
-          {busy ? "Opening GitHub…" : "Connect with GitHub"}
+          {busy ? "Opening GitHub…" : label}
         </button>
+      )}
+      {status.oauth && (
+        <p className="text-xs text-zinc-500">
+          GitHub will ask you to sign in (if you aren&apos;t already) and allow Visual2Code to save your projects to your account. You can stop that any time.
+        </p>
       )}
       {status.oauth && !showToken && (
         <p className="text-xs text-zinc-500">
-          GitHub will ask you to allow Visual2Code to read and write your repositories.{" "}
-          <button type="button" onClick={() => setShowToken(true)} className="underline">Use a personal access token instead</button>
+          <button type="button" onClick={() => setShowToken(true)} className="underline">Advanced: use an access token instead</button>
         </p>
+      )}
+      {!status.oauth && (
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">Signing in with GitHub isn&apos;t switched on for this site yet, so connect with an access token instead. (The site owner can switch it on in the settings.)</p>
       )}
       {showToken && (
         <form onSubmit={saveToken} className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">

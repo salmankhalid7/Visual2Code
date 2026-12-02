@@ -329,6 +329,12 @@ model ProjectRepository {
   lastSyncedAt    DateTime?
   // Set while a push or pull runs, so two can't run at once.
   syncingAt       DateTime?
+  // Keep GitHub up to date automatically: every new version is pushed (by
+  // the person who turned this on, with their connection). It never
+  // overwrites GitHub's own changes: it stops and says so in `lastError`.
+  autoPush        Boolean   @default(false)
+  lastError       String?
+  lastErrorAt     DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

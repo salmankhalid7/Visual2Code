@@ -293,3 +293,33 @@ test("import: which repositories are projects Visual2Code can open", async () =>
   const code = await readCode({ api: api(), link, rules: detected.stack.rules, files: tree.files });
   assert.deepEqual(code.files, source);
 });
+
+test("a repository is named after the project, in a form GitHub accepts", async () => {
+  const { repoNameFromProject } = await import("../src/github/githubService.js");
+  const cases = [
+    ["Bakery Site!", "bakery-site"],
+    ["  My  Café — Menu  ", "my-cafe-menu"],
+    ["Landing page v2", "landing-page-v2"],
+    ["...hidden", "hidden"],
+    ["trailing---", "trailing"],
+    ["日本語のサイト", "my-site"],
+    ["", "my-site"],
+    ["x".repeat(300), "x".repeat(90)],
+    ["site.git", "my-site"],
+  ];
+  for (const [name, expected] of cases) assert.equal(repoNameFromProject(name), expected, JSON.stringify(name));
+  for (const [name] of cases) assert.match(repoNameFromProject(name), /^[A-Za-z0-9._-]{1,100}$/);
+});
+
+test("saving a version tells whoever is listening, and a listener can't break the save", async () => {
+  const { notifyVersionCreated, onVersionCreated } = await import("../src/projects/versionHooks.js");
+  const seen = [];
+  const stop = onVersionCreated((event) => seen.push(event));
+  const stopBroken = onVersionCreated(() => { throw new Error("listener bug"); });
+  notifyVersionCreated({ projectId: "p", versionId: "v", source: "CHAT_EDIT" });
+  assert.deepEqual(seen, [{ projectId: "p", versionId: "v", source: "CHAT_EDIT" }]);
+  stop();
+  stopBroken();
+  notifyVersionCreated({ projectId: "p", versionId: "w", source: "MANUAL_EDIT" });
+  assert.equal(seen.length, 1, "after unsubscribing nothing arrives");
+});

@@ -52,7 +52,20 @@ export type ProjectRepository = {
   defaultBranch: string;
   lastSyncedAt: string | null;
   syncedCommit: string | null;
+  /** Whether every new version is pushed automatically. */
+  autoPush: boolean;
+  /** Why the last automatic backup couldn't happen, in plain words (null when all is well). */
+  problem: string | null;
   syncing: boolean;
+};
+
+/** A glance at the project's GitHub copy, without asking GitHub (on the project itself). */
+export type GithubSummary = {
+  repository: string;
+  autoPush: boolean;
+  lastSyncedAt: string | null;
+  problem: string | null;
+  state: "backed_up" | "pending" | "attention";
 };
 
 export type ProjectGithub = {
@@ -127,6 +140,12 @@ export const changeGithubBranch = async (projectId: string, input: { branch: str
   (await apiFetch<Data<ProjectGithub>>(`${base(projectId)}/branch`, { method: "PUT", body: JSON.stringify(input) })).data;
 
 export const unlinkGithubRepo = (projectId: string) => apiFetch<void>(base(projectId), { method: "DELETE" });
+
+/** One click: a private repository named after the project, pushed, and kept up to date. */
+export const backupToGithub = (projectId: string) => post<PushResult>(`${base(projectId)}/backup`, {});
+
+export const setGithubAutoPush = async (projectId: string, enabled: boolean) =>
+  (await apiFetch<Data<ProjectRepository>>(`${base(projectId)}/auto`, { method: "PUT", body: JSON.stringify({ enabled }) })).data;
 
 export const pushToGithub = (projectId: string, input: { message?: string; resolution?: "overwrite" } = {}) =>
   post<PushResult>(`${base(projectId)}/push`, input);

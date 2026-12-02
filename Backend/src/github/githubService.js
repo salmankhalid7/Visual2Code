@@ -19,6 +19,7 @@ import {
   rejectWhileGenerating,
 } from "../projects/projectService.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
+import { onVersionCreated } from "../projects/versionHooks.js";
 import { GeneratedOutputError, splitSourceFiles, validateSourceFiles } from "../generation/parseFiles.js";
 
 const log = logger.child({ component: "github" });
@@ -210,6 +211,33 @@ export function listRepositories(access, { page = 1 } = {}) {
   });
 }
 
+/** A repository name made from a project's name: "My Bakery Site!" -> "my-bakery-site". */
+export function repoNameFromProject(name) {
+  const slug = String(name ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "")
+    .slice(0, 90)
+    .replace(/[-._]+$/, "");
+  return slug && !slug.endsWith(".git") ? slug : "my-site";
+}
+
+/** The first of name, name-2, name-3… that isn't taken by `owner` on GitHub. */
+async function freeRepoName(api, owner, base) {
+  for (let n = 1; n <= 20; n += 1) {
+    const candidate = n === 1 ? base : `${base}-${n}`;
+    try {
+      await api.getRepository(owner, candidate);
+    } catch (error) {
+      if (error instanceof GitHubError && error.code === "not_found") return candidate;
+      throw error;
+    }
+  }
+  throw httpError(409, "Couldn't find a free repository name. Choose a name yourself.", { code: "github_name_taken" });
+}
+
 function requireRepoName(owner, repo) {
   if (!OWNER_NAME.test(String(owner ?? ""))) throw badRequest("owner isn't a valid GitHub account name");
   if (!REPO_NAME.test(String(repo ?? ""))) throw badRequest("repo isn't a valid repository name");
@@ -241,6 +269,9 @@ function publicRepository(link) {
     defaultBranch: link.defaultBranch,
     lastSyncedAt: link.lastSyncedAt,
     syncedCommit: shortSha(link.syncedCommitSha),
+    autoPush: link.autoPush,
+    // Why the last automatic backup couldn't happen, in plain words (null when fine).
+    problem: link.lastError ?? null,
     syncing: Boolean(link.syncingAt && Date.now() - link.syncingAt.getTime() < LOCK_MS),
   };
 }
@@ -416,7 +447,7 @@ async function runPush({ access, project, link, version, entries, overwrite, mes
   }));
   const updated = await prisma.projectRepository.update({
     where: { id: link.id },
-    data: { syncedCommitSha: result.headSha, syncedVersionId: version.id, manifest: result.manifest, lastSyncedAt: new Date() },
+    data: { syncedCommitSha: result.headSha, syncedVersionId: version.id, manifest: result.manifest, lastSyncedAt: new Date(), lastError: null, lastErrorAt: null },
   });
   await recordAudit(access, AuditAction.GITHUB_PUSHED, {
     projectId: project.id, targetType: "repository", targetId: `${link.owner}/${link.name}`,
@@ -437,7 +468,9 @@ export async function createRepositoryForProject(access, projectId, body) {
   rejectWhileGenerating(project, "creating a repository");
   if (body === null || typeof body !== "object" || Array.isArray(body)) throw badRequest("Request body must be a JSON object");
   if (await prisma.projectRepository.findUnique({ where: { projectId } })) throw conflict("This project is already linked to a repository.");
-  const name = typeof body.name === "string" ? body.name.trim() : "";
+  // With autoName the name comes from the project's, made unique below.
+  const autoName = body.autoName === true;
+  const name = autoName ? repoNameFromProject(project.name) : typeof body.name === "string" ? body.name.trim() : "";
   if (!REPO_NAME.test(name) || name.endsWith(".git")) throw badRequest("The repository name can use letters, numbers, dots, dashes and underscores (up to 100 characters).");
   const description = cleanText(body.description, 350, "description");
   const owner = body.owner === undefined || body.owner === null || body.owner === "" ? null : String(body.owner);
@@ -446,10 +479,11 @@ export async function createRepositoryForProject(access, projectId, body) {
 
   const { version, entries } = await exportEntries(project, projectId);
   const link = await withGithub(access, async (api, row) => {
-    const repo = await api.createRepository({ owner, login: row.login, name, description, isPrivate });
+    const finalName = autoName ? await freeRepoName(api, owner ?? row.login, name) : name;
+    const repo = await api.createRepository({ owner, login: row.login, name: finalName, description, isPrivate });
     const initial = await initialiseEmptyRepository(api, repo, entries);
     const created = await prisma.projectRepository.create({
-      data: { projectId, ...linkData(repo, repo.defaultBranch, access.user.id), syncedCommitSha: initial.commitSha, manifest: initial.manifest },
+      data: { projectId, ...linkData(repo, repo.defaultBranch, access.user.id), syncedCommitSha: initial.commitSha, manifest: initial.manifest, autoPush: body.autoPush === true },
     });
     await recordAudit(access, AuditAction.GITHUB_REPO_CREATED, {
       projectId, targetType: "repository", targetId: repo.fullName, metadata: { private: repo.isPrivate },
@@ -601,6 +635,110 @@ export async function pullProject(access, projectId, body) {
     };
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Backing up without thinking about it                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * "Back up this project": for someone who doesn't know what a repository is.
+ * Makes a private repository named after the project (made unique if the name
+ * is taken), pushes the code, and turns on automatic backup so every new
+ * version follows. A project that's already linked is just pushed, and
+ * backed up automatically from now on.
+ */
+export async function backupProject(access, projectId, body) {
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const existing = await prisma.projectRepository.findUnique({ where: { projectId } });
+  if (existing) {
+    await prisma.projectRepository.update({ where: { id: existing.id }, data: { autoPush: true } });
+    return pushProject(access, projectId, {});
+  }
+  const result = await createRepositoryForProject(access, projectId, {
+    autoName: true,
+    autoPush: true,
+    private: body?.private !== false,
+    description: (project.description || `${project.name}, made with Visual2Code`).replace(/\s+/g, " ").slice(0, 300),
+  });
+  return result;
+}
+
+/** Turns automatic backup on or off. Turning it on also backs up anything not yet pushed. */
+export async function setAutoPush(access, projectId, body) {
+  await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const link = await requireLink(projectId);
+  if (typeof body?.enabled !== "boolean") throw badRequest("enabled must be true or false");
+  // Whoever turns it on is the one whose GitHub connection does the pushing.
+  const updated = await prisma.projectRepository.update({
+    where: { id: link.id },
+    data: { autoPush: body.enabled, ...(body.enabled ? { linkedById: access.user.id, lastError: null, lastErrorAt: null } : {}) },
+  });
+  if (body.enabled) scheduleAutoPush(projectId, { delayMs: 0 });
+  return publicRepository(updated);
+}
+
+/** What went wrong with an automatic push, in words for someone who doesn't know git. */
+function plainProblem(error) {
+  const code = error?.details?.code;
+  if (code === "github_behind" || code === "github_diverged") {
+    return "GitHub has changes that aren't in this project, so automatic backup is paused to keep them safe. Open GitHub to choose which version to keep.";
+  }
+  if (code === "github_reconnect" || code === "github_not_connected") return "GitHub needs to be connected again before backups can continue.";
+  if (code === "github_branch_missing") return "The branch this project backs up to is gone from GitHub. Open GitHub to choose another.";
+  return `The last backup to GitHub didn't work: ${error?.message ?? "unknown problem"}`;
+}
+
+/**
+ * Pushes the project's newest version when automatic backup is on and the
+ * version isn't on GitHub yet. Never overwrites GitHub's own changes: it
+ * stops and records why. Safe to call any time, and from any process.
+ */
+export async function autoPushProject(projectId) {
+  const link = await prisma.projectRepository.findUnique({ where: { projectId } });
+  if (!link?.autoPush || !link.linkedById) return;
+  const latest = await latestVersionOf(projectId);
+  if (!latest || latest.id === link.syncedVersionId) return;
+  const project = await prisma.project.findUnique({ where: { id: projectId } });
+  if (!project || project.archivedAt || project.status === "GENERATING") return;
+  const access = { user: { id: link.linkedById }, organizationId: project.organizationId ?? null, request: {} };
+  try {
+    await withSyncLock(link, async () => {
+      const { version, entries } = await exportEntries(project, projectId);
+      await runPush({ access, project, link, version, entries, overwrite: false, message: defaultMessage(version) });
+    });
+  } catch (error) {
+    // Another push is already running: it will carry the newest version.
+    if (error?.details?.code === "github_busy") return;
+    log.warn("Automatic backup to GitHub didn't work", { projectId, error: error?.message });
+    await prisma.projectRepository.update({ where: { id: link.id }, data: { lastError: plainProblem(error).slice(0, 500), lastErrorAt: new Date() } }).catch(() => {});
+  }
+}
+
+const pendingBackups = new Map();
+
+/**
+ * Backs the project up shortly from now, once: versions made in quick
+ * succession (a generation, then a fix) become one push. Does nothing for a
+ * project without automatic backup.
+ */
+export function scheduleAutoPush(projectId, { delayMs = 4000 } = {}) {
+  prisma.projectRepository.findUnique({ where: { projectId }, select: { autoPush: true } }).then((link) => {
+    if (!link?.autoPush) return;
+    clearTimeout(pendingBackups.get(projectId));
+    const timer = setTimeout(() => {
+      pendingBackups.delete(projectId);
+      autoPushProject(projectId).catch((error) => log.warn("Automatic backup failed", { projectId, error: error?.message }));
+    }, delayMs);
+    timer.unref?.();
+    pendingBackups.set(projectId, timer);
+  }).catch(() => {});
+}
+
+// Every process that makes versions (the API for hand saves, the worker for
+// generations) loads this module, so each one backs up its own versions.
+onVersionCreated(({ projectId, source }) => {
+  if (source !== "GITHUB_PULL" && source !== "GITHUB_IMPORT") scheduleAutoPush(projectId);
+});
 
 /* ------------------------------------------------------------------ */
 /* Import                                                              */
