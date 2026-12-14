@@ -9,6 +9,23 @@ import { env } from "../env.js";
  * configurable so tests can use a fake Vercel.
  */
 
+/**
+ * The address to give people for a project, from Vercel's production
+ * addresses: the owner's own domain if they added one, else
+ * "<project>.vercel.app", else the shortest one. Never the long address of a
+ * single build ("<project>-a1b2c3-team.vercel.app"): with Vercel's default
+ * Deployment Protection only the production addresses are public, and the
+ * "-<team>" one isn't either.
+ */
+export function siteAddress(domains, projectName) {
+  const list = (domains ?? []).filter((d) => typeof d === "string" && d).map((d) => d.toLowerCase());
+  if (!list.length) return null;
+  const custom = list.find((d) => !d.endsWith(".vercel.app"));
+  const own = list.find((d) => d === `${String(projectName).toLowerCase()}.vercel.app`);
+  const shortest = [...list].sort((a, b) => a.length - b.length)[0];
+  return `https://${custom ?? own ?? shortest}`;
+}
+
 export class VercelError extends Error {
   constructor(status, message, { code = "error" } = {}) {
     super(message);
@@ -135,16 +152,18 @@ export function createVercelApi({ token, teamId = null, apiUrl = env.vercelApiUr
         .filter((line) => line.text && ["stdout", "stderr", "command", "fatal"].includes(line.type));
     },
 
-    /** The project's stable production address (name.vercel.app), if Vercel gives one. */
-    async getProjectDomain(name) {
+    /** A Vercel project's production addresses; null when there is no such project. */
+    async getProject(name) {
+      let data;
       try {
-        const data = await request("GET", `/v9/projects/${encodeURIComponent(name)}`);
-        const alias = (Array.isArray(data.alias) ? data.alias : []).find((a) => a.environment === "production")?.domain;
-        return alias ? `https://${alias}` : null;
+        data = await request("GET", `/v9/projects/${encodeURIComponent(name)}`);
       } catch (error) {
-        if (error instanceof VercelError && error.code === "unauthorized") throw error;
-        return null;
+        if (error instanceof VercelError && error.code === "invalid" && error.status === 404) return null;
+        throw error;
       }
+      const production = Array.isArray(data.targets?.production?.alias) ? data.targets.production.alias : [];
+      const listed = (Array.isArray(data.alias) ? data.alias : []).filter((a) => a?.environment === "production").map((a) => a.domain);
+      return { domains: [...new Set([...production, ...listed].filter((d) => typeof d === "string" && d))] };
     },
 
     async deleteProject(name) {

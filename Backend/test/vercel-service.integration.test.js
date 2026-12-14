@@ -87,6 +87,14 @@ test("publish, follow the build to a live address, then notice a newer version",
   assert.equal(state.live.status, "ready");
   assert.equal(state.live.url, `https://${service.vercelProjectName(project)}.vercel.app`, "the stable address, not the build's own");
   assert.equal(state.outOfDate, false);
+  const name = service.vercelProjectName(project);
+
+  // A site published before clean addresses were handled shows a single build's address (private to the team). Repaired on the next look.
+  const liveRow = await prisma.deployment.findFirst({ where: { projectId: project.id, status: "ready" } });
+  await prisma.deployment.update({ where: { id: liveRow.id }, data: { siteUrl: liveRow.url } });
+  state = await service.getProjectDeployments(access, project.id);
+  assert.equal(state.live.url, `https://${name}.vercel.app`, "the clean address again");
+  assert.notEqual(state.live.url, liveRow.url);
 
   await save({ ...files, "src/App.jsx": `${files["src/App.jsx"]}\n// changed\n` });
   state = await service.getProjectDeployments(access, project.id);

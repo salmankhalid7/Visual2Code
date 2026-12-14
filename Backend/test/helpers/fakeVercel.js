@@ -5,7 +5,9 @@ import { createHash } from "node:crypto";
  * A small stand-in for Vercel's REST API: accounts by token, file uploads
  * checked against their SHA-1, and deployments that move from QUEUED to
  * BUILDING to READY as they're asked about (or to ERROR when a file contains
- * the text FAIL_BUILD). `requests` records every call.
+ * the text FAIL_BUILD). Like Vercel, a project's clean addresses are listed in
+ * `targets.production.alias` and on the ready deployment, not in the
+ * project's `alias`. `requests` records every call.
  */
 export async function startFakeVercel({ users = {}, port = 0, oauth = null } = {}) {
   // oauth: { clientId, clientSecret, codes: { code: { user, teamId, installationId } }, expiresInSeconds, userLookup: false }
@@ -82,8 +84,10 @@ export async function startFakeVercel({ users = {}, port = 0, oauth = null } = {
         const fails = input.files.some((file) => uploaded.get(file.sha).toString("utf8").includes("FAIL_BUILD"));
         const deployment = { id, name: input.name, input, polls: 0, fails, state: "QUEUED" };
         deployments.set(id, deployment);
-        projects.set(input.name, { name: input.name, alias: [] });
-        return send(200, { id, url: `${input.name}-${counter}.vercel.app`, readyState: "QUEUED", inspectorUrl: `https://vercel.com/inspect/${id}`, alias: [] });
+        if (!projects.has(input.name)) {
+          projects.set(input.name, { name: input.name, alias: [], targets: { production: { alias: [] } } });
+        }
+        return send(200, { id, url: `${input.name}-h${counter}-team.vercel.app`, readyState: "QUEUED", inspectorUrl: `https://vercel.com/inspect/${id}`, alias: [] });
       }
 
       if (parts[0] === "v13" && parts[1] === "deployments" && parts[2] && req.method === "GET") {
@@ -91,10 +95,11 @@ export async function startFakeVercel({ users = {}, port = 0, oauth = null } = {
         if (!deployment) return send(404, { error: { code: "not_found", message: "Deployment not found" } });
         deployment.polls += 1;
         deployment.state = deployment.polls < 2 ? "BUILDING" : deployment.fails ? "ERROR" : "READY";
-        if (deployment.state === "READY") projects.get(deployment.name).alias = [{ domain: `${deployment.name}.vercel.app`, environment: "production" }];
+        const clean = [`${deployment.name}.vercel.app`, `${deployment.name}-team.vercel.app`];
+        if (deployment.state === "READY") projects.get(deployment.name).targets.production.alias = clean;
         return send(200, {
-          id: deployment.id, url: `${deployment.name}-1.vercel.app`, readyState: deployment.state, inspectorUrl: `https://vercel.com/inspect/${deployment.id}`,
-          errorMessage: deployment.state === "ERROR" ? "Command \"npm run build\" exited with 1" : null, alias: [],
+          id: deployment.id, url: `${deployment.name}-h${deployment.id.slice(4)}-team.vercel.app`, readyState: deployment.state, inspectorUrl: `https://vercel.com/inspect/${deployment.id}`,
+          errorMessage: deployment.state === "ERROR" ? "Command \"npm run build\" exited with 1" : null, alias: deployment.state === "READY" ? clean : [],
         });
       }
 
@@ -113,6 +118,7 @@ export async function startFakeVercel({ users = {}, port = 0, oauth = null } = {
         const project = projects.get(decodeURIComponent(parts[2]));
         return project ? send(200, project) : send(404, { error: { code: "not_found", message: "Project not found" } });
       }
+
       return send(404, { error: { code: "not_found", message: "Unknown route" } });
     });
   });

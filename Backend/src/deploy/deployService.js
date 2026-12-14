@@ -2,14 +2,14 @@ import { prisma } from "../prisma.js";
 import { env } from "../env.js";
 import { badRequest, conflict, httpError } from "../lib/httpError.js";
 import { logger } from "../lib/logger.js";
-import { Permission } from "../auth/permissions.js";
+import { Permission, can } from "../auth/permissions.js";
 import { AuditAction, recordAudit } from "../audit/auditLog.js";
 import { getCredentialCrypto } from "../ai/credentials.js";
 import { parseMasterKey } from "../ai/credentialCrypto.js";
 import { signState, verifyState } from "../github/oauthState.js";
 import { stackOfProject } from "../stacks/index.js";
 import { buildExportEntries, findAccessibleProject, findVersionWithFiles, rejectWhileGenerating } from "../projects/projectService.js";
-import { VercelError, createVercelApi, createVercelOAuth } from "./vercelClient.js";
+import { VercelError, createVercelApi, createVercelOAuth, siteAddress } from "./vercelClient.js";
 
 const log = logger.child({ component: "deploy" });
 
@@ -225,6 +225,21 @@ const publicDeployment = (row) => ({
   version: row.versionNumber ?? null,
 });
 
+/**
+ * The project's production addresses, as Vercel lists them. The clean one
+ * ("<project>.vercel.app") is what visitors get: on many accounts every other
+ * address (a single build's, or the "-<team>" one) asks for a Vercel sign-in.
+ * Never throws: without them the build's own address is shown.
+ */
+async function productionDomains(api, project, name) {
+  try {
+    return (await api.getProject(name))?.domains ?? [];
+  } catch (error) {
+    log.warn("Couldn't read a site's addresses", { projectId: project.id, vercelProject: name, error: error?.message });
+    return [];
+  }
+}
+
 /** The last few lines that say why a build failed. */
 function failureFrom(lines, fallback) {
   const text = lines.map((line) => line.text.replace(/\u001b\[[0-9;]*m/g, "").trimEnd()).filter(Boolean);
@@ -246,7 +261,9 @@ async function refreshDeployment(access, row, project) {
       const data = { status, inspectorUrl: state.inspectorUrl ?? row.inspectorUrl };
       if (status === "ready") {
         data.finishedAt = new Date();
-        data.siteUrl = (await api.getProjectDomain(row.vercelProject)) ?? row.url;
+        data.siteUrl = siteAddress(state.alias, row.vercelProject)
+          ?? siteAddress(await productionDomains(api, project, row.vercelProject), row.vercelProject)
+          ?? row.url;
       } else if (status === "error" || status === "canceled") {
         data.finishedAt = new Date();
         const lines = await api.getBuildLog(row.vercelDeployment).catch(() => []);
@@ -258,6 +275,27 @@ async function refreshDeployment(access, row, project) {
     // Vercel couldn't be asked just now; the next look tries again.
     log.warn("Couldn't read a deployment's state", { projectId: project.id, error: error?.message });
     return row;
+  }
+}
+
+/**
+ * Sites published before clean addresses were handled show the long address
+ * of a single build, which asks visitors to sign in to Vercel. Fixed the
+ * first time someone who can publish the project looks.
+ */
+async function repairLiveSite(access, project, rows) {
+  const live = rows.find((row) => row.status === "ready");
+  if (!live || (live.siteUrl && live.siteUrl !== live.url) || !can(access, Permission.PROJECT_EDIT, project)) return rows;
+  try {
+    const domains = await withVercel(access, (api) => productionDomains(api, project, live.vercelProject));
+    const address = siteAddress(domains, live.vercelProject);
+    if (!address) return rows;
+    await prisma.deployment.updateMany({ where: { projectId: project.id, vercelProject: live.vercelProject, status: "ready" }, data: { siteUrl: address } });
+    return rows.map((row) => (row.vercelProject === live.vercelProject && row.status === "ready" ? { ...row, siteUrl: address } : row));
+  } catch (error) {
+    // Not connected (a teammate), or Vercel couldn't be asked: nothing to fix right now.
+    log.info("Live site not checked", { projectId: project.id, error: error?.message });
+    return rows;
   }
 }
 
@@ -273,6 +311,7 @@ export async function getProjectDeployments(access, projectId) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_READ);
   let rows = await prisma.deployment.findMany({ where: { projectId }, orderBy: { createdAt: "desc" }, take: HISTORY });
   if (rows[0] && !FINAL.has(rows[0].status)) rows[0] = await refreshDeployment(access, rows[0], project);
+  rows = await repairLiveSite(access, project, rows);
   const [latestVersion, listed] = await Promise.all([
     prisma.projectVersion.findFirst({ where: { projectId }, orderBy: { number: "desc" }, select: { id: true, number: true } }),
     withVersionNumbers(rows),

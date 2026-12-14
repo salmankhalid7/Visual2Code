@@ -827,6 +827,16 @@ Vercel does the build and the project's ZIP and its live site always match.
 Re-publishing updates the same Vercel project (`<name>-<8 chars of the id>`),
 so the address stays the same.
 
+**The address people get.** We always show the project's clean production
+address, `<project>.vercel.app` (or the owner's own domain if they added one),
+read from the ready deployment's `alias` or the project's
+`targets.production.alias`. Never the build's own address
+(`<project>-a1b2c3-<team>.vercel.app`) or the `-<team>` one: with Vercel's
+default Deployment Protection those ask visitors to sign in to Vercel, and
+integrations aren't allowed to change that setting. Sites published before this
+was handled get their clean address the first time someone who can publish the
+project opens the Publish panel.
+
 - **Progress.** `POST /projects/:id/deployments` returns at once (202) with the
   new deployment; `GET /projects/:id/deployments` asks Vercel how it is going
   and saves the answer (queued, building, ready, error), so the page just polls

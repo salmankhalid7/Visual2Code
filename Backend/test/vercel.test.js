@@ -1,7 +1,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { startFakeVercel } from "./helpers/fakeVercel.js";
-import { VercelError, createVercelApi, createVercelOAuth, sha1 } from "../src/deploy/vercelClient.js";
+import { VercelError, createVercelApi, createVercelOAuth, sha1, siteAddress } from "../src/deploy/vercelClient.js";
 import { signState, verifyState } from "../src/github/oauthState.js";
 import { stateOf, vercelProjectName } from "../src/deploy/deployService.js";
 
@@ -45,8 +45,11 @@ test("files are uploaded once each by their SHA-1, then deployed with the Vite s
   assert.equal((await api().getDeployment(created.id)).status, "BUILDING");
   const ready = await api().getDeployment(created.id);
   assert.equal(ready.status, "READY");
-  assert.equal(await api().getProjectDomain("my-site-1a2b3c4d"), "https://my-site-1a2b3c4d.vercel.app");
-  assert.equal(await api().getProjectDomain("unknown-project"), null, "no stable address is not an error");
+  assert.deepEqual(ready.alias, ["my-site-1a2b3c4d.vercel.app", "my-site-1a2b3c4d-team.vercel.app"], "the clean addresses come with the ready deployment");
+
+  const remote = await api().getProject("my-site-1a2b3c4d");
+  assert.deepEqual(remote, { domains: ["my-site-1a2b3c4d.vercel.app", "my-site-1a2b3c4d-team.vercel.app"] }, "read from targets.production.alias, like Vercel");
+  assert.equal(await api().getProject("unknown-project"), null, "no such project is not an error");
 });
 
 test("a deployment that references a file that was never uploaded is refused with Vercel's reason", async () => {
@@ -109,4 +112,14 @@ test("a login state made for GitHub is not accepted for Vercel, or the other way
   assert.deepEqual(verifyState(forVercel, key, Date.now(), "vercel-oauth"), { userId: 4, returnTo: "/projects/x" });
   assert.equal(verifyState(forVercel, key), null);
   assert.equal(verifyState(signState({ userId: 4, returnTo: "/" }, key), key, Date.now(), "vercel-oauth"), null);
+});
+
+test("the address people get is the clean one, never a single build's", () => {
+  const vercelOnly = ["my-site-team.vercel.app", "my-site.vercel.app"];
+  assert.equal(siteAddress(vercelOnly, "my-site"), "https://my-site.vercel.app");
+  assert.equal(siteAddress([...vercelOnly, "www.bakery.example"], "my-site"), "https://www.bakery.example", "the owner's own domain first");
+  assert.equal(siteAddress(["my-site-acme.vercel.app", "my-site-acme-team.vercel.app"], "my-site"), "https://my-site-acme.vercel.app", "the shortest when the name was taken");
+  assert.equal(siteAddress(["My-Site.vercel.app"], "my-site"), "https://my-site.vercel.app");
+  assert.equal(siteAddress([], "my-site"), null);
+  assert.equal(siteAddress(undefined, "my-site"), null);
 });
