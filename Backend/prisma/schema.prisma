@@ -181,6 +181,7 @@ model Project {
   repository     ProjectRepository?
   deployments    Deployment[]
   shares         ProjectShare[]
+  comments       ProjectComment[]
 
   @@index([userId, createdAt])
   @@index([userId, archivedAt])
@@ -503,6 +504,37 @@ model ProjectShare {
   revokedAt    DateTime?
   viewCount    Int       @default(0)
   lastViewedAt DateTime?
+  // Whether people with the link can leave feedback on the preview.
+  allowComments Boolean   @default(true)
+  comments      ProjectComment[]
 
   @@index([projectId, revokedAt])
+}
+
+// Feedback left on a shared preview by someone with the link: a note pinned
+// to a spot on a page. The owner sees them in the project, can hand one to
+// the AI, and marks them done.
+model ProjectComment {
+  id        String        @id @default(uuid()) @db.Uuid
+  projectId String        @db.Uuid
+  project   Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  shareId   String?       @db.Uuid
+  share     ProjectShare? @relation(fields: [shareId], references: [id], onDelete: SetNull)
+
+  authorName String
+  body       String
+  // Where: the page ("/", "/about"), the spot (x: 0-1 of the page's width,
+  // y: pixels from the top at that width) and what was clicked.
+  route         String  @default("/")
+  x             Float?
+  y             Float?
+  viewportWidth Int?
+  element       String?
+  versionNumber Int?
+
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
+  resolvedById Int?
+
+  @@index([projectId, resolvedAt, createdAt])
 }

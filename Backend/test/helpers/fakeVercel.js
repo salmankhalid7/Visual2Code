@@ -20,6 +20,10 @@ export async function startFakeVercel({ users = {}, port = 0, oauth = null } = {
   const projects = new Map();
   const requests = [];
   let counter = 0;
+  // Own domains: which are used by someone else on Vercel (need a TXT proof),
+  // which have their TXT proof in place, and which have DNS pointing at Vercel.
+  const domainControls = { taken: new Set(), provable: new Set(), configured: new Set() };
+  const apexOf = (name) => name.split(".").slice(-2).join(".");
 
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -114,6 +118,48 @@ export async function startFakeVercel({ users = {}, port = 0, oauth = null } = {
         ]);
       }
 
+      if (parts[1] === "projects" && parts[2] && parts[3] === "domains") {
+        const project = projects.get(decodeURIComponent(parts[2]));
+        if (!project) return send(404, { error: { code: "not_found", message: "Project not found" } });
+        project.domains ??= [];
+        const domainName = parts[4] ? decodeURIComponent(parts[4]) : null;
+        if (req.method === "GET" && !domainName) return send(200, { domains: project.domains, pagination: {} });
+        if (req.method === "POST" && !domainName) {
+          const { name } = JSON.parse(body.toString("utf8"));
+          if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(name ?? "")) return send(400, { error: { code: "invalid_domain", message: "Invalid domain name" } });
+          if (project.domains.some((d) => d.name === name)) return send(409, { error: { code: "domain_already_in_use", message: "Domain already in use by this project" } });
+          const taken = domainControls.taken.has(name);
+          const domain = {
+            name, apexName: apexOf(name), projectId: project.name, verified: !taken, redirect: null,
+            ...(taken ? { verification: [{ type: "TXT", domain: `_vercel.${apexOf(name)}`, value: `vc-domain-verify=${name},abc123`, reason: "pending_domain_verification" }] } : {}),
+          };
+          project.domains.push(domain);
+          return send(200, domain);
+        }
+        const domain = project.domains.find((d) => d.name === domainName);
+        if (!domain) return send(404, { error: { code: "not_found", message: "Domain not found" } });
+        if (req.method === "POST" && parts[5] === "verify") {
+          if (!domainControls.provable.has(domainName)) return send(400, { error: { code: "missing_txt_record", message: "Domain _vercel TXT record not found" } });
+          domain.verified = true;
+          delete domain.verification;
+          return send(200, domain);
+        }
+        if (req.method === "DELETE") {
+          project.domains = project.domains.filter((d) => d !== domain);
+          return send(200, {});
+        }
+      }
+
+      if (req.method === "GET" && parts[0] === "v6" && parts[1] === "domains" && parts[3] === "config") {
+        const domainName = decodeURIComponent(parts[2]);
+        return send(200, {
+          configuredBy: domainControls.configured.has(domainName) ? "CNAME" : null,
+          misconfigured: !domainControls.configured.has(domainName),
+          recommendedIPv4: [{ rank: 1, value: ["76.76.21.21"] }],
+          recommendedCNAME: [{ rank: 2, value: "cname.vercel-dns.com." }, { rank: 1, value: "d1e2f3.vercel-dns-017.com." }],
+        });
+      }
+
       if (req.method === "GET" && parts[0] === "v9" && parts[1] === "projects" && parts[2]) {
         const project = projects.get(decodeURIComponent(parts[2]));
         return project ? send(200, project) : send(404, { error: { code: "not_found", message: "Project not found" } });
@@ -125,7 +171,7 @@ export async function startFakeVercel({ users = {}, port = 0, oauth = null } = {
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
   return {
     url: `http://127.0.0.1:${server.address().port}`,
-    requests, uploaded, deployments, projects, issued, exchanges, oauthConfig: oauth, expire: (token) => expiries.set(token, 0), revoke: (token) => revoked.add(token),
+    requests, uploaded, deployments, projects, issued, domainControls, exchanges, oauthConfig: oauth, expire: (token) => expiries.set(token, 0), revoke: (token) => revoked.add(token),
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

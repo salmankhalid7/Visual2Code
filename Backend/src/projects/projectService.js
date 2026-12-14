@@ -19,6 +19,7 @@ import {
 } from "../assets/siteAssets.js";
 import { loadSiteAssets, referenceProblem, SITE_KINDS } from "../assets/assetStore.js";
 import { PdfError, renderPdf } from "../assets/pdfPages.js";
+import { CaptureError, captureWebsite } from "../assets/websiteCapture.js";
 import { validateAssetLabel, validateCreateProject, validateOriginalName } from "./projectValidation.js";
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
 import { createZip } from "./zip.js";
@@ -59,7 +60,9 @@ export function toPublicAsset(asset) {
     // Site files: the address the site uses, and image size or font details.
     fileName: asset.fileName ?? null,
     url: asset.fileName ? assetUrl(asset.fileName) : null,
-    details: asset.kind === "REFERENCE_PDF" ? publicPdfDetails(asset.details) : asset.details ?? {},
+    details: asset.kind === "REFERENCE_PDF"
+      ? publicPdfDetails(asset.details)
+      : asset.details?.source === "website" ? publicWebsiteDetails(asset.details) : asset.details ?? {},
     createdAt: asset.createdAt,
   };
 }
@@ -81,6 +84,12 @@ function githubSummary(repository, latestVersion) {
 }
 
 // A PDF's storage keys and text stay on the server.
+// A captured website's picture: where it came from, not the page's whole text.
+function publicWebsiteDetails(details) {
+  const { source, url, finalUrl, title, viewport, width, height, cut, capturedAt } = details;
+  return { source, url, finalUrl, title, viewport, width, height, cut, capturedAt };
+}
+
 function publicPdfDetails(details) {
   return {
     pageCount: details?.pageCount ?? 0,
@@ -359,6 +368,73 @@ export async function uploadAsset(access, projectId, { buffer, originalName, lab
     await Promise.all([stored.storageKey, ...extraKeys].map((key) => deleteStoredFile(key).catch(() => {})));
     // Two uploads with the same name at once: the other one got the name.
     if (error?.code === "P2002") throw conflict("Another file with this name was just uploaded. Try again.");
+    throw error;
+  }
+}
+
+/**
+ * "Start from a website's address": screenshots of a public web page at
+ * desktop and phone widths become two reference pictures ("desktop",
+ * "mobile"), and the page's text comes along for the AI. Then generate as
+ * with uploaded screenshots.
+ */
+export async function captureWebsiteReferences(access, projectId, body) {
+  await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const count = await prisma.asset.count({ where: { projectId } });
+  if (count + 2 > MAX_ASSETS_PER_PROJECT) {
+    throw conflict(`A project can hold at most ${MAX_ASSETS_PER_PROJECT} files. Delete some you no longer need first.`);
+  }
+  const browser = findBrowser(env.chromiumPath);
+  if (!browser) throw httpError(503, "Starting from a website needs Chromium on the server (see the README). Upload screenshots instead.");
+  let captured;
+  try {
+    captured = await captureWebsite(body?.url, { executablePath: browser });
+  } catch (error) {
+    if (error instanceof CaptureError) throw httpError(422, error.message, { code: "website_capture_failed" });
+    log.warn("A website couldn't be captured", { projectId, error: error?.message });
+    throw httpError(422, "The website couldn't be captured. Try again, or upload screenshots instead.", { code: "website_capture_failed" });
+  }
+  const capturedAt = new Date().toISOString();
+  const host = new URL(captured.finalUrl || captured.url).hostname.replace(/^www\./, "");
+  const saved = [];
+  try {
+    const created = [];
+    for (const shot of captured.shots) {
+      const stored = await saveFile({ projectId, buffer: shot.jpeg, ext: "jpg" });
+      saved.push(stored.storageKey);
+      const asset = await prisma.asset.create({
+        data: {
+          ...stored,
+          mimeType: "image/jpeg",
+          kind: "REFERENCE_IMAGE",
+          projectId,
+          userId: access.user.id,
+          originalName: `${host}-${shot.viewport}.jpg`,
+          label: shot.viewport,
+          details: {
+            source: "website",
+            url: captured.url,
+            finalUrl: captured.finalUrl,
+            title: captured.title,
+            viewport: shot.viewport,
+            width: shot.width,
+            height: shot.height,
+            cut: shot.cut,
+            capturedAt,
+            // The page's words travel once, with the desktop picture.
+            ...(shot.viewport === "desktop" ? { text: captured.text, textTruncated: captured.textTruncated } : {}),
+          },
+        },
+      });
+      created.push(asset);
+    }
+    await recordAudit(access, AuditAction.ASSET_UPLOADED, {
+      projectId, targetType: "asset", targetId: created[0]?.id, metadata: { kind: "WEBSITE", url: captured.url, pictures: created.length },
+    });
+    return { url: captured.url, title: captured.title, assets: created.map(toPublicAsset) };
+  } catch (error) {
+    await prisma.asset.deleteMany({ where: { storageKey: { in: saved } } }).catch(() => {});
+    await Promise.all(saved.map((key) => deleteStoredFile(key).catch(() => {})));
     throw error;
   }
 }

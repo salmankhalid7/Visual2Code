@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { DomainSection } from "./DomainSection";
 import {
   ApiError,
   connectVercel,
@@ -287,6 +288,14 @@ export function PublishPanel({ projectId, busyReason, intent = null, notice = nu
                   </button>
                   {busyReason && <span className="text-xs text-zinc-500">{busyReason}</span>}
                 </div>
+
+                {live && (
+                  <DomainSection
+                    projectId={projectId}
+                    canEdit
+                    onLiveUrl={(url) => setState((current) => (current?.live && current.live.url !== url ? { ...current, live: { ...current.live, url } } : current))}
+                  />
+                )}
 
                 <p className="flex flex-wrap items-center gap-2 border-t border-zinc-200 pt-3 text-xs text-zinc-500 dark:border-zinc-800">
                   Connected to Vercel{connection?.method === "token" ? ` as ${connection.username}` : ""}.

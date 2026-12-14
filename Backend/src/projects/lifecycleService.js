@@ -10,6 +10,7 @@ import { projectStackInfo } from "../stacks/index.js";
 import { createProjectVersion, loadVersionFiles } from "./versionStore.js";
 import { findAccessibleProject, requireId, toPublicAsset, workspaceFilter } from "./projectService.js";
 import { SITE_KINDS } from "../assets/assetStore.js";
+import { linkComments } from "./feedbackService.js";
 
 const log = logger.child({ component: "project-lifecycle" });
 
@@ -162,7 +163,7 @@ const TOKEN_FORMAT = /^[A-Za-z0-9_-]{32}$/;
 const newToken = () => randomBytes(24).toString("base64url");
 
 const publicShare = (row) => (row
-  ? { token: row.token, path: `/s/${row.token}`, createdAt: row.createdAt, viewCount: row.viewCount, lastViewedAt: row.lastViewedAt }
+  ? { token: row.token, path: `/s/${row.token}`, createdAt: row.createdAt, viewCount: row.viewCount, lastViewedAt: row.lastViewedAt, allowComments: row.allowComments }
   : null);
 
 const activeShare = (projectId) => prisma.projectShare.findFirst({ where: { projectId, revokedAt: null }, orderBy: { createdAt: "desc" } });
@@ -183,7 +184,7 @@ export async function createShareLink(access, projectId, body = {}) {
   if (current && body?.renew !== true) return { link: publicShare(current) };
   const row = await prisma.$transaction(async (tx) => {
     await tx.projectShare.updateMany({ where: { projectId, revokedAt: null }, data: { revokedAt: new Date() } });
-    return tx.projectShare.create({ data: { projectId, token: newToken(), createdById: access.user.id } });
+    return tx.projectShare.create({ data: { projectId, token: newToken(), createdById: access.user.id, allowComments: current?.allowComments ?? true } });
   });
   await recordAudit(access, AuditAction.SHARE_LINK_CREATED, { projectId, targetType: "share_link", targetId: row.id, metadata: { renewed: Boolean(current) } });
   return { link: publicShare(row) };
@@ -197,7 +198,7 @@ export async function revokeShareLink(access, projectId) {
 }
 
 /** The link's project, if the link still works (not turned off, project not deleted). */
-async function sharedProject(token) {
+export async function sharedProject(token) {
   if (typeof token !== "string" || !TOKEN_FORMAT.test(token)) throw notFound("This link doesn't work. It may have been turned off.");
   const share = await prisma.projectShare.findUnique({ where: { token }, include: { project: true } });
   if (!share || share.revokedAt || share.project.archivedAt) throw notFound("This link doesn't work. It may have been turned off.");
@@ -230,6 +231,8 @@ export async function viewSharedProject(token) {
       const { id, kind, mimeType, sizeBytes, label, fileName, url, details } = toPublicAsset(asset);
       return { id, kind, mimeType, sizeBytes, label, fileName, url, details };
     }),
+    // Open feedback, shown as pins (null: feedback is off for this link).
+    comments: await linkComments(share),
   };
 }
 

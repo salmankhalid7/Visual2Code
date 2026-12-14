@@ -13,6 +13,7 @@ import {
 import { DEFAULT_STACK } from "../stacks/index.js";
 import { assetReferenceProblems, assetsPromptText } from "../assets/siteAssets.js";
 import { pdfTextNote } from "../assets/pdfPages.js";
+import { websiteTextNote } from "../assets/websiteCapture.js";
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -49,8 +50,9 @@ export async function runGeneration({
   // The project's site files ({ kind, fileName, label, details, mimeType }):
   // the AI is told about them, and code using missing ones is repaired.
   assets = [],
-  // Reference PDFs' text ({ name, pageCount, shownPages, text }); their
-  // pages are among `images`.
+  // Reference PDFs' text ({ name, pageCount, shownPages, text }), and
+  // captured websites' text ({ kind: "website", url, title, text }); their
+  // pictures are among `images`.
   documents = [],
   maxContinuations = 2,
   maxRepairs = 1,
@@ -62,7 +64,11 @@ export async function runGeneration({
   const { rules } = stack;
   const SYSTEM = systemPromptFor(stack.prompt);
   const EDIT_SYSTEM = editSystemPromptFor(stack.prompt);
-  const notes = [pdfTextNote(documents), assetsPromptText(assets)].filter(Boolean);
+  const notes = [
+    pdfTextNote(documents.filter((doc) => doc.kind !== "website")),
+    websiteTextNote(documents.filter((doc) => doc.kind === "website")),
+    assetsPromptText(assets),
+  ].filter(Boolean);
   const checkProject = async (files) => {
     const check = await stack.check(files);
     const missing = assetReferenceProblems(files, assets);

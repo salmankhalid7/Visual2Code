@@ -3,6 +3,7 @@ import { accessFrom } from "../auth/currentUser.js";
 import { jsonBody } from "../lib/jsonBody.js";
 import { env } from "../env.js";
 import { completeVercelOAuth, connectVercel, disconnectVercel, getDeploymentLog, getProjectDeployments, getVercelStatus, publishProject, startVercelOAuth } from "./deployService.js";
+import { addDomain, checkDomain, listDomains, removeDomain } from "./domainService.js";
 
 const pass = (req, res, next) => next();
 
@@ -81,6 +82,21 @@ export function createProjectDeployRouter({ publishLimit = pass } = {}) {
   // Publish the latest version; returns the new deployment, which is then followed with GET /.
   router.post("/", publishLimit, async (req, res) => {
     res.status(202).json({ data: await publishProject(accessFrom(req), req.params.projectId) });
+  });
+
+  // The site's own domains (www.mybakery.com).
+  router.get("/domains", async (req, res) => {
+    res.json({ data: await listDomains(accessFrom(req), req.params.projectId) });
+  });
+  router.post("/domains", async (req, res) => {
+    res.status(201).json({ data: await addDomain(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.post("/domains/:domain/check", async (req, res) => {
+    res.json({ data: await checkDomain(accessFrom(req), req.params.projectId, req.params.domain) });
+  });
+  router.delete("/domains/:domain", async (req, res) => {
+    await removeDomain(accessFrom(req), req.params.projectId, req.params.domain);
+    res.status(204).end();
   });
 
   router.get("/:deploymentId/log", async (req, res) => {

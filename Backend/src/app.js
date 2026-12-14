@@ -94,7 +94,11 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     // A project's read-only share link: public (the token is the secret), limited per address.
     app.use('/share', rateLimit(limiter, [
         { name: 'share', limit: limits.shareViewsPerMinute, windowSeconds: 60, key: (req) => `ip:${req.ip}`, message: 'Too many requests. Please wait a moment.' },
-    ]), createShareRouter());
+    ]), createShareRouter({
+        commentLimit: rateLimit(limiter, [
+            { name: 'share-comment', limit: limits.shareCommentsPerHour, windowSeconds: 3600, key: (req) => `ip:${req.ip}`, message: 'Too much feedback from here. Please wait a while.' },
+        ]),
+    }));
 
     // Everything below needs a signed-in Clerk user.
     // Token checks always use the real Clerk client (tests pass a local

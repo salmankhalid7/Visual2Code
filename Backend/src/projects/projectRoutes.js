@@ -1,9 +1,12 @@
 import express, { Router } from "express";
+import { checkDesign } from "../compare/designCheckService.js";
+import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
 import { env } from "../env.js";
 import { accessFrom } from "../auth/currentUser.js";
 import { jsonBody } from "../lib/jsonBody.js";
 import {
   archiveProject,
+  captureWebsiteReferences,
   cancelProjectGeneration,
   createProject,
   exportVersion,
@@ -123,6 +126,27 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
     },
   );
 
+  // Feedback left on the share link.
+  router.get("/:projectId/comments", async (req, res) => {
+    res.json({ data: await listComments(accessFrom(req), req.params.projectId, { status: req.query.status }) });
+  });
+  router.patch("/:projectId/comments/:commentId", async (req, res) => {
+    res.json({ data: await setCommentResolved(accessFrom(req), req.params.projectId, req.params.commentId, req.body) });
+  });
+  router.delete("/:projectId/comments/:commentId", async (req, res) => {
+    await deleteComment(accessFrom(req), req.params.projectId, req.params.commentId);
+    res.status(204).end();
+  });
+  router.patch("/:projectId/share", async (req, res) => {
+    await setLinkComments(accessFrom(req), req.params.projectId, req.body);
+    res.status(204).end();
+  });
+
+  // Start from a website: { "url": "example.com" } -> screenshots (desktop, mobile) as references.
+  router.post("/:projectId/assets/from-website", uploadLimit, async (req, res) => {
+    res.status(201).json({ data: await captureWebsiteReferences(accessFrom(req), req.params.projectId, req.body) });
+  });
+
   // Change a file's description, or a font's family, weight and style:
   //   { "label": "Brand Sans", "weight": 700, "style": "normal" }
   router.patch("/:projectId/assets/:assetId", async (req, res) => {
@@ -216,6 +240,11 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
 
   // SEO / accessibility / speed score of a version (or `latest`). May render
   // the page once, so it shares the export limit.
+  // "Does it match?": the version next to its design, a score and where they differ.
+  router.post("/:projectId/versions/:versionId/design-check", exportLimit, async (req, res) => {
+    res.json({ data: await checkDesign(accessFrom(req), req.params.projectId, req.params.versionId, req.body) });
+  });
+
   router.get("/:projectId/versions/:versionId/audit", exportLimit, async (req, res) => {
     res.json({ data: await getVersionAudit(accessFrom(req), req.params.projectId, req.params.versionId) });
   });

@@ -250,6 +250,7 @@ export function readEnv(source = process.env) {
       githubPerHour: int("RATE_LIMIT_GITHUB_PER_HOUR", 120, { min: 1 }),
       publishPerHour: int("RATE_LIMIT_PUBLISH_PER_HOUR", 30, { min: 1 }),
       shareViewsPerMinute: int("RATE_LIMIT_SHARE_VIEWS_PER_MINUTE", 120, { min: 1 }),
+      shareCommentsPerHour: int("RATE_LIMIT_SHARE_COMMENTS_PER_HOUR", 30, { min: 1 }),
     }),
 
     // Visual check (src/generation/pipeline.js): render each result in a

@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type { AiChoice, Job, Version } from "@/lib/api";
 import { AiPicker } from "./AiPicker";
 
-export type Attachment = { file: File; label: string; url: string };
+/** A picture or PDF for the next request. `assetId`: already saved (a captured website). */
+export type Attachment = { file: File; label: string; url: string; assetId?: string; source?: string };
 
 const isPdfFile = (file: File) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 
@@ -69,6 +70,7 @@ export function ChatPanel({
   onSend,
   onSelectVersion,
   onCancel,
+  onCaptureWebsite,
 }: {
   versions: Version[];
   currentVersionId: string | null;
@@ -79,10 +81,16 @@ export function ChatPanel({
   onSelectVersion: (id: string) => void;
   /** Stops the running generation; absent for people who can't edit. */
   onCancel?: () => Promise<void>;
+  /** "Start from a website": captures the page and returns its pictures. */
+  onCaptureWebsite?: (url: string) => Promise<Attachment[]>;
 }) {
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
+  // "From a website": the address box, while open.
+  const [siteUrl, setSiteUrl] = useState<string | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
   // Which AI runs the next generation (null: the server default).
   const [ai, setAi] = useState<AiChoice | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -116,7 +124,23 @@ export function ChatPanel({
     ].slice(0, MAX_ATTACHMENTS));
   }
 
-  const canSend = !sending && !job && !blockedReason &&
+  async function capture(event?: React.SyntheticEvent) {
+    event?.preventDefault();
+    if (!onCaptureWebsite || !siteUrl?.trim() || capturing) return;
+    setCapturing(true);
+    setCaptureError(null);
+    try {
+      const pictures = await onCaptureWebsite(siteUrl.trim());
+      setAttachments((current) => [...current, ...pictures].slice(0, MAX_ATTACHMENTS));
+      setSiteUrl(null);
+    } catch (err) {
+      setCaptureError(err instanceof Error ? err.message : "Couldn't get that website");
+    } finally {
+      setCapturing(false);
+    }
+  }
+
+  const canSend = !sending && !capturing && !job && !blockedReason &&
     (isEdit ? prompt.trim().length > 0 : prompt.trim().length > 0 || attachments.length > 0);
 
   async function submit(event: React.FormEvent) {
@@ -228,7 +252,8 @@ export function ChatPanel({
                     ×
                   </button>
                 </div>
-                {!isPdfFile(attachment.file) && <select
+                {attachment.source && <p className="truncate text-[10px] text-zinc-500" title={attachment.source}>{attachment.label === "mobile" ? "Phone" : "Desktop"} · {attachment.source}</p>}
+                {!isPdfFile(attachment.file) && !attachment.assetId && <select
                   aria-label={`What ${attachment.file.name} shows`}
                   value={attachment.label}
                   onChange={(e) => setAttachments((all) => all.map((a, i) => (i === index ? { ...a, label: e.target.value } : a)))}
@@ -242,6 +267,34 @@ export function ChatPanel({
               </li>
             ))}
           </ul>
+        )}
+        {siteUrl !== null && (
+          <div className="space-y-1 rounded-md border border-zinc-200 p-2 dark:border-zinc-800">
+            <label htmlFor="site-url" className="block text-xs font-medium">Website address</label>
+            <div className="flex gap-2">
+              <input
+                id="site-url"
+                autoFocus
+                value={siteUrl}
+                onChange={(e) => setSiteUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void capture(e);
+                  if (e.key === "Escape") setSiteUrl(null);
+                }}
+                placeholder="example.com"
+                inputMode="url"
+                className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              />
+              <button type="button" onClick={() => void capture()} disabled={capturing || !siteUrl.trim()} className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">
+                {capturing ? "Taking pictures…" : "Get it"}
+              </button>
+              <button type="button" onClick={() => setSiteUrl(null)} aria-label="Cancel" className="rounded-md px-2 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">×</button>
+            </div>
+            <p className="text-xs text-zinc-500">
+              {capturing ? "Opening the site and taking pictures on a computer and a phone. This takes up to a minute." : "We take pictures of the page on a computer and a phone, and read its text, then build it like from screenshots. Only use sites you have the right to copy."}
+            </p>
+            {captureError && <p role="alert" className="text-xs text-red-600">{captureError}</p>}
+          </div>
         )}
         <label htmlFor="chat-prompt" className="sr-only">Message</label>
         <textarea
@@ -276,6 +329,16 @@ export function ChatPanel({
           >
             Attach images or PDF
           </button>
+          {onCaptureWebsite && siteUrl === null && (
+            <button
+              type="button"
+              onClick={() => { setSiteUrl(""); setCaptureError(null); }}
+              title="Paste a website's address to start from how it looks"
+              className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              From a website
+            </button>
+          )}
           <button
             type="submit"
             disabled={!canSend}

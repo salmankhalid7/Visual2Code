@@ -583,6 +583,42 @@ body). On upload (`src/assets/pdfPages.js`):
 
 `GET /projects/:id/assets/:assetId/pages/:n` returns a page's picture.
 
+## Starting from a website's address
+
+"From a website" in the chat (`POST /projects/:id/assets/from-website`,
+`{ "url": "example.com" }`) opens a public web page in headless Chromium
+(`src/assets/websiteCapture.js`) and saves two reference pictures, the whole
+page at 1440px ("desktop") and 390px ("mobile"), cut at 6000px tall. The
+page's title and text (up to 20,000 characters) are kept with the desktop
+picture and given to the AI to use word for word. Then it's generated like
+from uploaded screenshots.
+
+The address comes from a user, so the server must not become a way into
+private networks: only http(s) on the usual ports, no user name or password,
+no local names (`localhost`, `.local`, `.internal`…), and the host must
+resolve only to public addresses (no private, loopback, link-local or cloud
+metadata ranges, also when written as IPv4-in-IPv6). Every request the page
+makes, redirects included, is checked the same way and blocked otherwise. A
+site that fails to load, answers with an error or takes over 30 seconds gets
+a message saying so. It needs Chromium on the server and is limited by
+`RATE_LIMIT_UPLOADS_PER_HOUR`.
+
+## "Does it match?"
+
+`POST /projects/:id/versions/:versionId/design-check` (`versionId` may be
+`latest`; `{ "assetId"? }`) renders the version at the design's width (1280px,
+390px for a "mobile" picture), cut to the picture's shape, and compares the
+two (`src/compare/designCheck.js`): a score of 0-100 (the same rough measure
+as AI comparisons: layout, colours and big shapes, not small text), and an
+8-column grid of where they differ, given back as boxes and in words ("the
+upper part of the page, on the right"). The design is the picture asked for,
+else the one the version (or the generation it was edited from) was made
+from, preferring a desktop one, else the newest desktop reference. The
+answer includes the page as rendered and `fixPrompt`: the workspace's "Fix
+the differences" sends it as an AI edit with the design picture attached. The
+score is kept on the version (`meta.designCheck`). Limited by
+`RATE_LIMIT_EXPORTS_PER_HOUR`; needs Chromium.
+
 ## Files: images, fonts and other files for the site
 
 Besides reference screenshots (which the AI copies), a project can hold
@@ -842,6 +878,18 @@ setting `GITHUB_API_URL` and `GITHUB_WEB_URL`.
   `GET /share/:token/assets/:assetId/content` serves those site files. Both are
   public, marked `noindex`, and limited per address
   (`RATE_LIMIT_SHARE_VIEWS_PER_MINUTE`). Views are counted for the owner.
+- **Feedback on the link** (`src/projects/feedbackService.js`): unless the
+  owner turns it off (`PATCH /projects/:id/share`, `{ "allowComments": false }`,
+  kept for a new link), anyone with the link can click a spot on the preview and
+  leave a note with their name (`POST /share/:token/comments`, `{ name, body,
+  route, x, y, width, element }`, at most 1000 characters, 300 open notes per
+  project, `RATE_LIMIT_SHARE_COMMENTS_PER_HOUR` per address). The link shows
+  the open notes as numbered pins (name, text, where). The project's people see
+  them with what was clicked and the version (`GET /projects/:id/comments`,
+  `?status=all` for done ones too), mark them done (`PATCH
+  /projects/:id/comments/:commentId`, `{ "resolved": true }`) or delete them
+  (`DELETE`, audited). "Ask AI to fix" in the workspace sends a note to the AI
+  as an edit and marks it done.
 
 Copying, restoring and changing a link are in the audit log.
 
@@ -877,8 +925,18 @@ project opens the Publish panel.
   while the earlier site stays online.
 - **Not supported yet.** Projects with their own server and database (Express +
   SQLite) can't run on Vercel (no persistent disk); the panel says so.
-- **Not built yet.** Custom domains and publishing automatically on every new
-  version.
+- **Own domains** (`src/deploy/domainService.js`): once a site is live, the
+  owner can add up to 5 domains they own (`www.mybakery.com`) and is told the
+  one DNS record to add where they bought it: a CNAME for a subdomain, an A
+  record for the domain itself, using the values Vercel recommends (else
+  `cname.vercel-dns.com` / `76.76.21.21`), plus a TXT record when the domain is
+  used by another Vercel account and must be proven. "Check again" asks Vercel
+  to verify it and whether the DNS points there; if Vercel won't say (the
+  integration may not read domains), the DNS is looked up directly. Once a
+  domain works, the site is shown under it (also after the next publish);
+  removing it goes back to `<project>.vercel.app`. Adding and removing are
+  audited (`domain.added`, `domain.removed`).
+- **Not built yet.** Publishing automatically on every new version.
 
 **One-click "Continue with Vercel".** Vercel only gives API access to
 *Integrations*, so create one (vercel.com > your team > Integrations > Create
@@ -907,6 +965,10 @@ connection is offered.
 | `GET /projects/:id/deployments` | Publishing state and history |
 | `POST /projects/:id/deployments` | Publish the latest version |
 | `GET /projects/:id/deployments/:deploymentId/log` | Build log |
+| `GET /projects/:id/deployments/domains` | The site's own domains, each with its status (`ready`, `dns`, `verify`) and the DNS records to add |
+| `POST /projects/:id/deployments/domains` | Add `{ domain }` |
+| `POST /projects/:id/deployments/domains/:domain/check` | Check it again after changing DNS |
+| `DELETE /projects/:id/deployments/domains/:domain` | Remove it |
 
 Publishing needs permission to edit the project, is audited
 (`site.published`) and limited by `RATE_LIMIT_PUBLISH_PER_HOUR`.

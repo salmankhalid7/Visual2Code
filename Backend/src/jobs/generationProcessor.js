@@ -92,6 +92,10 @@ async function loadReferences(record) {
     } else {
       const buffer = await readStoredFile(asset.storageKey);
       images.push({ mimeType: asset.mimeType, label: asset.label, base64: buffer.toString("base64") });
+      // A captured website: its words come along once (with the desktop picture).
+      if (asset.details?.source === "website" && asset.details.text) {
+        documents.push({ kind: "website", url: asset.details.url, title: asset.details.title ?? "", text: asset.details.text, textTruncated: Boolean(asset.details.textTruncated) });
+      }
     }
   }
   return { images, documents };
@@ -372,7 +376,8 @@ async function processProjectJob(job, record, provider) {
     model: result.model,
     usage: result.usage,
     imageCount: images.length,
-    ...(documents.length ? { pdfCount: documents.length } : {}),
+    ...(documents.some((doc) => doc.kind !== "website") ? { pdfCount: documents.filter((doc) => doc.kind !== "website").length } : {}),
+    ...(documents.some((doc) => doc.kind === "website") ? { websiteCount: documents.filter((doc) => doc.kind === "website").length } : {}),
     ...changes,
     // How many AI calls it took, and whether answers were continued or repaired.
     pipeline: result.pipeline,

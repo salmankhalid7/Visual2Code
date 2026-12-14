@@ -154,3 +154,71 @@ test("a deleted project's link stops working, and works again when it's brought 
   const seen = await lifecycle.viewSharedProject(link.token);
   assert.equal(seen.files, null, "no code yet");
 });
+
+test("feedback on a share link: pinned notes, shown on the link, handled by the project's people", { skip }, async () => {
+  const feedback = await import("../src/projects/feedbackService.js");
+  const project = await projects.createProject(access, { name: "Feedback", stack: "react" });
+  await versions.createProjectVersion({ projectId: project.id, source: "MANUAL_EDIT", files: { "src/App.jsx": "export default () => <h1>Hi</h1>;\n", "src/index.css": "" } });
+  const { link } = await lifecycle.createShareLink(access, project.id);
+  assert.equal(link.allowComments, true);
+
+  const note = await feedback.addLinkComment(link.token, { name: " Ana ", body: "Make the button bigger", route: "/", x: 0.42, y: 310, width: 1280, element: 'button "Order now"' });
+  assert.equal(note.authorName, "Ana");
+  assert.deepEqual([note.x, note.y, note.viewportWidth], [0.42, 310, 1280]);
+  assert.equal("element" in note, false, "the link only shows what's needed for the pins");
+  // Bad input is refused or tidied.
+  await assert.rejects(feedback.addLinkComment(link.token, { name: "", body: "x" }), /Add your name/);
+  await assert.rejects(feedback.addLinkComment(link.token, { name: "Bo", body: "  " }), /Write your feedback/);
+  await assert.rejects(feedback.addLinkComment(link.token, { name: "Bo", body: "x".repeat(1001) }), /at most 1000/);
+  const odd = await feedback.addLinkComment(link.token, { name: "Bo", body: "hi", route: "javascript:alert(1)", x: 7, y: -1, width: "wide" });
+  assert.deepEqual([odd.route, odd.x, odd.y, odd.viewportWidth], ["/", null, null, null]);
+  await assert.rejects(feedback.addLinkComment("A".repeat(32), { name: "Bo", body: "hi" }), /turned off/);
+
+  // Anyone with the link sees the open notes as pins.
+  assert.equal((await lifecycle.viewSharedProject(link.token)).comments.length, 2);
+
+  // The project's people see them (with what was clicked), handle them; strangers can't.
+  const list = await feedback.listComments(access, project.id);
+  assert.equal(list.length, 2);
+  const ana = list.find((c) => c.authorName === "Ana");
+  assert.equal(ana.element, 'button "Order now"');
+  assert.equal(ana.versionNumber, 1);
+  await assert.rejects(feedback.listComments(stranger, project.id), { status: 404 });
+  await assert.rejects(feedback.setCommentResolved(stranger, project.id, ana.id, { resolved: true }), { status: 404 });
+
+  const done = await feedback.setCommentResolved(access, project.id, ana.id, { resolved: true });
+  assert.ok(done.resolvedAt);
+  assert.equal((await feedback.listComments(access, project.id)).length, 1, "done ones leave the open list");
+  assert.equal((await feedback.listComments(access, project.id, { status: "all" })).length, 2);
+  assert.equal((await lifecycle.viewSharedProject(link.token)).comments.length, 1);
+  await feedback.deleteComment(access, project.id, odd.id);
+  assert.equal((await feedback.listComments(access, project.id, { status: "all" })).length, 1);
+
+  // Feedback can be turned off (and stays off for a new link).
+  await feedback.setLinkComments(access, project.id, { allowComments: false });
+  assert.equal((await lifecycle.viewSharedProject(link.token)).comments, null);
+  await assert.rejects(feedback.addLinkComment(link.token, { name: "Ana", body: "again" }), { status: 403 });
+  const renewed = (await lifecycle.createShareLink(access, project.id, { renew: true })).link;
+  assert.equal(renewed.allowComments, false);
+});
+
+test("does it match: a version against its design picture", { skip }, async () => {
+  const { findBrowser } = await import("../src/generation/renderPreview.js");
+  if (!findBrowser()) return;
+  const { checkDesign } = await import("../src/compare/designCheckService.js");
+  const project = await projects.createProject(access, { name: "Match", stack: "react" });
+  const version = await versions.createProjectVersion({ projectId: project.id, source: "MANUAL_EDIT", files: { "src/App.jsx": "export default () => <h1>Hi</h1>;\n", "src/index.css": "" } });
+  await assert.rejects(checkDesign(access, project.id, version.id), (e) => e.status === 409 && e.details?.code === "no_reference");
+
+  const picture = await projects.uploadAsset(access, project.id, { buffer: PNG, originalName: "design.png", label: "desktop", purpose: "reference" });
+  const result = await checkDesign(access, project.id, "latest");
+  assert.equal(result.reference.id, picture.id);
+  assert.equal(result.versionNumber, 1);
+  assert.ok(result.score >= 0 && result.score <= 100);
+  assert.match(result.rendered, /^data:image\/jpeg;base64,/);
+  assert.match(result.fixPrompt, /reference design/);
+  const stored = await prisma.projectVersion.findUnique({ where: { id: version.id } });
+  assert.equal(stored.meta.designCheck.score, result.score);
+  await assert.rejects(checkDesign(stranger, project.id, version.id), { status: 404 });
+  await assert.rejects(checkDesign(access, project.id, version.id, { assetId: "00000000-0000-4000-8000-000000000000" }), { status: 404 });
+});

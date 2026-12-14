@@ -30,6 +30,8 @@ export type ShareLink = {
   createdAt: string;
   viewCount: number;
   lastViewedAt: string | null;
+  /** Whether people with the link can leave feedback. */
+  allowComments: boolean;
 };
 
 export const getShareLink = async (projectId: string) =>
@@ -49,7 +51,46 @@ export type SharedProject = {
   version: { number: number; createdAt: string } | null;
   files: Record<string, string> | null;
   assets: Asset[];
+  /** Open feedback, shown as pins; null when feedback is off for the link. */
+  comments: LinkComment[] | null;
 };
+
+/** Feedback pinned to a spot: x is 0-1 of the page's width, y pixels from the top. */
+export type LinkComment = {
+  id: string;
+  authorName: string;
+  body: string;
+  route: string;
+  x: number | null;
+  y: number | null;
+  viewportWidth: number | null;
+  createdAt: string;
+};
+
+export type NewLinkComment = { name: string; body: string; route: string; x?: number; y?: number; width?: number; element?: string };
+
+export const addSharedComment = async (token: string, comment: NewLinkComment) =>
+  (await apiFetch<Data<LinkComment>>(`/share/${encodeURIComponent(token)}/comments`, { method: "POST", body: JSON.stringify(comment) })).data;
+
+/** Feedback as the project's people see it. */
+export type ProjectComment = LinkComment & {
+  element: string | null;
+  versionNumber: number | null;
+  resolvedAt: string | null;
+  fromLink: boolean;
+};
+
+export const listComments = async (projectId: string, all = false) =>
+  (await apiFetch<Data<ProjectComment[]>>(`/projects/${projectId}/comments${all ? "?status=all" : ""}`)).data;
+
+export const setCommentResolved = async (projectId: string, commentId: string, resolved: boolean) =>
+  (await apiFetch<Data<ProjectComment>>(`/projects/${projectId}/comments/${commentId}`, { method: "PATCH", body: JSON.stringify({ resolved }) })).data;
+
+export const deleteComment = (projectId: string, commentId: string) =>
+  apiFetch<void>(`/projects/${projectId}/comments/${commentId}`, { method: "DELETE" });
+
+export const setLinkComments = (projectId: string, allowComments: boolean) =>
+  apiFetch<void>(`/projects/${projectId}/share`, { method: "PATCH", body: JSON.stringify({ allowComments }) });
 
 export const getSharedProject = async (token: string) =>
   (await apiFetch<Data<SharedProject>>(`/share/${encodeURIComponent(token)}`)).data;

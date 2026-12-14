@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { createShareLink, getShareLink, revokeShareLink, type ShareLink } from "@/lib/api";
+import { createShareLink, getShareLink, revokeShareLink, setLinkComments, type ShareLink } from "@/lib/api";
 
 const button = "rounded-md border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800";
 const primary = "rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900";
@@ -94,6 +94,24 @@ export function SharePanel({ projectId, canEdit, onClose }: { projectId: string;
               {link.lastViewedAt ? `, last on ${new Date(link.lastViewedAt).toLocaleString()}` : ""}.
               {" "}<a href={address} target="_blank" rel="noreferrer" className="underline">Open it</a>
             </p>
+            {canEdit && (
+              <label className="flex items-start gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={link.allowComments}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const allow = e.target.checked;
+                    void run(async () => { await setLinkComments(projectId, allow); return { ...link, allowComments: allow }; }, "Couldn't change it");
+                  }}
+                />
+                <span>
+                  Let people leave feedback
+                  <span className="block text-xs text-zinc-500">They click a spot on the page and type a note, with their name. You see it under Feedback.</span>
+                </span>
+              </label>
+            )}
             {canEdit && (
               <div className="flex flex-wrap gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
                 <button

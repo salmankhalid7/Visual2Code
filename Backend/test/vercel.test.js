@@ -123,3 +123,13 @@ test("the address people get is the clean one, never a single build's", () => {
   assert.equal(siteAddress([], "my-site"), null);
   assert.equal(siteAddress(undefined, "my-site"), null);
 });
+
+test("a domain points at Vercel through its address or a Vercel CNAME", async () => {
+  const { pointsAtVercel } = await import("../src/deploy/domainService.js");
+  const resolver = (a, c) => ({ resolve4: async () => a, resolveCname: async () => c });
+  assert.equal(await pointsAtVercel("x", resolver(["76.76.21.21"], [])), true);
+  assert.equal(await pointsAtVercel("x", resolver([], ["d1e2.vercel-dns-017.com"])), true);
+  assert.equal(await pointsAtVercel("x", resolver([], ["cname.vercel-dns.com."])), true);
+  assert.equal(await pointsAtVercel("x", resolver(["93.184.215.14"], ["shop.example.net"])), false);
+  assert.equal(await pointsAtVercel("x", { resolve4: async () => { throw new Error("ENOTFOUND"); }, resolveCname: async () => { throw new Error("ENODATA"); } }), false);
+});

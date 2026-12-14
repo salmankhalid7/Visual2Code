@@ -7,6 +7,9 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiError,
+  listComments,
+  captureWebsite,
+  downloadAsset,
   duplicateProject,
   cancelGeneration,
   getJob,
@@ -39,6 +42,8 @@ import { AssetsPanel } from "./AssetsPanel";
 import { GithubPanel } from "./GithubPanel";
 import { PublishPanel } from "./PublishPanel";
 import { SharePanel } from "./SharePanel";
+import { FeedbackPanel } from "./FeedbackPanel";
+import { DesignCheckPanel } from "./DesignCheckPanel";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -98,11 +103,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<"restoring" | "downloading" | null>(null);
   const [seoOpen, setSeoOpen] = useState(false);
+  const [matchOpen, setMatchOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  // Feedback left on the share link: how many are waiting, and the panel.
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackCount, setFeedbackCount] = useState(0);
   const [copying, setCopying] = useState(false);
   const router = useRouter();
   const [publishIntent, setPublishIntent] = useState<"publish" | null>(null);
@@ -140,6 +149,12 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   }, [projectId, openVersion]);
 
   const projectAssets = project?.assets;
+  useEffect(() => {
+    let active = true;
+    listComments(projectId).then((list) => active && setFeedbackCount(list.length), () => undefined);
+    return () => { active = false; };
+  }, [projectId]);
+
   useEffect(() => {
     if (!projectAssets) return;
     let active = true;
@@ -310,10 +325,16 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }
   }
 
-  async function send(prompt: string, attachments: Attachment[], ai: AiChoice | null): Promise<boolean> {
+  /** An AI edit of the current version that also shows the AI these saved pictures. */
+  function startEdit(prompt: string, assetIds: string[]): Promise<boolean> {
+    return send(prompt, [], savedAiChoice(), assetIds);
+  }
+
+  async function send(prompt: string, attachments: Attachment[], ai: AiChoice | null, savedAssetIds: string[] = []): Promise<boolean> {
     setError(null);
     try {
-      const assets = await Promise.all(attachments.map((a) => uploadAsset(projectId, a.file, a.label || undefined)));
+      const uploaded = await Promise.all(attachments.map((a) => (a.assetId ? { id: a.assetId } : uploadAsset(projectId, a.file, a.label || undefined))));
+      const assets = [...savedAssetIds.map((id) => ({ id })), ...uploaded];
       const started = await startGeneration(projectId, {
         ...(prompt ? { prompt } : {}),
         ...(assets.length ? { assetIds: assets.map((a) => a.id) } : {}),
@@ -333,6 +354,17 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   // View-only team members (and anyone else without edit rights) can look,
   // preview and download, but not change anything. The API enforces the same.
   const canEdit = project?.permissions.includes("project:edit") ?? false;
+
+  /** "From a website": the server takes the pictures; they come back as attachments. */
+  async function captureSite(url: string): Promise<Attachment[]> {
+    const captured = await captureWebsite(projectId, url);
+    const host = new URL(captured.url).hostname.replace(/^www\./, "");
+    return Promise.all(captured.assets.map(async (asset) => {
+      const blob = await downloadAsset(projectId, asset.id);
+      const file = new File([blob], asset.originalName ?? `${host}.jpg`, { type: asset.mimeType });
+      return { file, label: asset.label ?? "", url: URL.createObjectURL(file), assetId: asset.id, source: host };
+    }));
+  }
 
   /** Copies the project (its saved code, settings and files) and opens the copy. */
   async function makeCopy() {
@@ -435,6 +467,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               )}
             </button>
           )}
+          {project && (feedbackCount > 0 || feedbackOpen) && (
+            <button
+              onClick={() => setFeedbackOpen(true)}
+              title="Notes people left on your share link"
+              className="rounded-md border border-violet-300 px-3 py-1 text-sm text-violet-800 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950"
+            >
+              Feedback <span className="ml-0.5 rounded-full bg-violet-600 px-1.5 text-xs text-white">{feedbackCount}</span>
+            </button>
+          )}
           {project && versions.length > 0 && (
             <button
               onClick={() => setShareOpen(true)}
@@ -461,6 +502,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
             >
               Publish
+            </button>
+          )}
+          {current && project?.assets.some((asset) => asset.kind === "REFERENCE_IMAGE") && (
+            <button
+              onClick={() => setMatchOpen(true)}
+              title="Compare the page with the design it was made from"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Does it match?
             </button>
           )}
           {current && (
@@ -521,6 +571,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             onSend={send}
             onSelectVersion={(id) => void selectVersion(id)}
             onCancel={canEdit ? cancel : undefined}
+            onCaptureWebsite={canEdit ? captureSite : undefined}
           />
         </div>
 
@@ -591,6 +642,17 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         />
       )}
 
+      {feedbackOpen && project && (
+        <FeedbackPanel
+          projectId={projectId}
+          canEdit={canEdit}
+          askBlockedReason={job ? "Wait for the AI to finish first." : blockedReason}
+          onAskAi={(prompt) => send(prompt, [], savedAiChoice())}
+          onCountChange={setFeedbackCount}
+          onClose={() => setFeedbackOpen(false)}
+        />
+      )}
+
       {filesOpen && project && (
         <AssetsPanel
           projectId={projectId}
@@ -630,6 +692,17 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           intent={publishIntent}
           notice={publishNotice}
           onClose={() => { setPublishOpen(false); setPublishIntent(null); setPublishNotice(null); }}
+        />
+      )}
+
+      {matchOpen && current && (
+        <DesignCheckPanel
+          projectId={projectId}
+          versionId={current.id}
+          canEdit={canEdit}
+          fixBlockedReason={job ? "Wait for the AI to finish first." : blockedReason}
+          onFix={(prompt, referenceId) => startEdit(prompt, [referenceId])}
+          onClose={() => setMatchOpen(false)}
         />
       )}
 

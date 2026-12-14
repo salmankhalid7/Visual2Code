@@ -173,7 +173,7 @@ async function usableToken(row, { refresh = false } = {}) {
 }
 
 /** Runs `fn` with a Vercel client for the caller; a refused token is remembered so the UI asks to reconnect. */
-async function withVercel(access, fn) {
+export async function withVercel(access, fn) {
   const row = await prisma.vercelConnection.findUnique({ where: { userId: access.user.id } });
   if (!row) throw httpError(409, "Connect your Vercel account first.", { code: "vercel_not_connected" });
   if (row.revokedAt) throw httpError(409, "Vercel no longer accepts the saved connection. Connect Vercel again.", { code: "vercel_reconnect" });
@@ -233,7 +233,8 @@ const publicDeployment = (row) => ({
  */
 async function productionDomains(api, project, name) {
   try {
-    return (await api.getProject(name))?.domains ?? [];
+    // Own domains are shown only once they work (domainService.js).
+    return ((await api.getProject(name))?.domains ?? []).filter((d) => d.endsWith(".vercel.app"));
   } catch (error) {
     log.warn("Couldn't read a site's addresses", { projectId: project.id, vercelProject: name, error: error?.message });
     return [];
@@ -261,7 +262,17 @@ async function refreshDeployment(access, row, project) {
       const data = { status, inspectorUrl: state.inspectorUrl ?? row.inspectorUrl };
       if (status === "ready") {
         data.finishedAt = new Date();
-        data.siteUrl = siteAddress(state.alias, row.vercelProject)
+        // Keep the address the site was already shown under (an own domain that
+        // works), if it's still one of this build's; else pick one.
+        const previous = await prisma.deployment.findFirst({
+          where: { projectId: row.projectId, vercelProject: row.vercelProject, status: "ready", id: { not: row.id } },
+          orderBy: { createdAt: "desc" },
+          select: { siteUrl: true },
+        });
+        const aliases = (state.alias ?? []).map((a) => String(a).toLowerCase());
+        const kept = previous?.siteUrl && aliases.includes(previous.siteUrl.replace(/^https:\/\//, "")) ? previous.siteUrl : null;
+        data.siteUrl = kept
+          ?? siteAddress(aliases.filter((a) => a.endsWith(".vercel.app")), row.vercelProject)
           ?? siteAddress(await productionDomains(api, project, row.vercelProject), row.vercelProject)
           ?? row.url;
       } else if (status === "error" || status === "canceled") {

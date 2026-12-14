@@ -26,6 +26,18 @@ export function siteAddress(domains, projectName) {
   return `https://${custom ?? own ?? shortest}`;
 }
 
+function projectDomain(data) {
+  return {
+    name: String(data?.name ?? "").toLowerCase(),
+    apexName: String(data?.apexName ?? data?.name ?? "").toLowerCase(),
+    verified: data?.verified !== false,
+    redirect: data?.redirect ?? null,
+    verification: (Array.isArray(data?.verification) ? data.verification : [])
+      .filter((v) => v && typeof v.value === "string")
+      .map((v) => ({ type: String(v.type ?? "TXT"), domain: String(v.domain ?? ""), value: v.value })),
+  };
+}
+
 export class VercelError extends Error {
   constructor(status, message, { code = "error" } = {}) {
     super(message);
@@ -164,6 +176,42 @@ export function createVercelApi({ token, teamId = null, apiUrl = env.vercelApiUr
       const production = Array.isArray(data.targets?.production?.alias) ? data.targets.production.alias : [];
       const listed = (Array.isArray(data.alias) ? data.alias : []).filter((a) => a?.environment === "production").map((a) => a.domain);
       return { domains: [...new Set([...production, ...listed].filter((d) => typeof d === "string" && d))] };
+    },
+
+    /** A project's own domains: [{ name, apexName, verified, verification: [{ type, domain, value }] }]. */
+    async listProjectDomains(name) {
+      const data = await request("GET", `/v9/projects/${encodeURIComponent(name)}/domains`, { query: { limit: 50 } });
+      return (Array.isArray(data?.domains) ? data.domains : []).map(projectDomain);
+    },
+
+    /** Adds a domain to a project (its production site answers on it once DNS points there). */
+    async addProjectDomain(name, domain) {
+      return projectDomain(await request("POST", `/v10/projects/${encodeURIComponent(name)}/domains`, { body: { name: domain } }));
+    },
+
+    /** Asks Vercel to check a domain's ownership record again; the domain as it now is. */
+    async verifyProjectDomain(name, domain) {
+      return projectDomain(await request("POST", `/v9/projects/${encodeURIComponent(name)}/domains/${encodeURIComponent(domain)}/verify`));
+    },
+
+    async removeProjectDomain(name, domain) {
+      await request("DELETE", `/v9/projects/${encodeURIComponent(name)}/domains/${encodeURIComponent(domain)}`);
+    },
+
+    /**
+     * Whether a domain's DNS points at Vercel, and the records it should have:
+     * { misconfigured, ipv4: string|null, cname: string|null }.
+     */
+    async getDomainConfig(domain, projectName) {
+      const data = await request("GET", `/v6/domains/${encodeURIComponent(domain)}/config`, { query: { projectIdOrName: projectName } });
+      const best = (list) => (Array.isArray(list) ? [...list].sort((a, b) => (a?.rank ?? 99) - (b?.rank ?? 99))[0] : null);
+      const ipv4 = best(data?.recommendedIPv4)?.value;
+      const cname = best(data?.recommendedCNAME)?.value;
+      return {
+        misconfigured: data?.misconfigured !== false,
+        ipv4: (Array.isArray(ipv4) ? ipv4[0] : ipv4) ?? null,
+        cname: typeof cname === "string" ? cname.replace(/\.$/, "") : null,
+      };
     },
 
     async deleteProject(name) {

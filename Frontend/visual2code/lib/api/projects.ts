@@ -290,6 +290,15 @@ export async function deleteAsset(projectId: string, assetId: string): Promise<v
 }
 
 /** A file's bytes, from the API with the session token. */
+/** "Start from a website": screenshots of the page (desktop, mobile) saved as reference pictures. */
+export async function captureWebsite(projectId: string, url: string): Promise<{ url: string; title: string; assets: Asset[] }> {
+  return (await apiFetch<Data<{ url: string; title: string; assets: Asset[] }>>(`/projects/${projectId}/assets/from-website`, {
+    method: "POST",
+    body: JSON.stringify({ url }),
+    headers: { "Content-Type": "application/json" },
+  })).data;
+}
+
 export async function downloadAsset(projectId: string, assetId: string): Promise<Blob> {
   return (await apiDownload(`/projects/${projectId}/assets/${assetId}/content`)).blob;
 }
@@ -425,4 +434,34 @@ export type VersionAudit = {
 /** The SEO / accessibility / speed score of a version. May take a few seconds the first time. */
 export async function getVersionAudit(projectId: string, versionId: string): Promise<VersionAudit> {
   return (await apiFetch<Data<VersionAudit>>(`/projects/${projectId}/versions/${versionId}/audit`)).data;
+}
+
+/** A reference picture a version can be compared with. */
+export type DesignReference = { id: string; label: string | null; name: string; fromWebsite: boolean };
+
+/** "Does it match?": a version next to its design. */
+export type DesignCheck = {
+  versionId: string;
+  versionNumber: number;
+  reference: DesignReference;
+  references: DesignReference[];
+  score: number;
+  verdict: string;
+  width: number;
+  /** Height / width of the compared pictures. */
+  aspect: number;
+  /** Where they differ (0-1 of the picture; diff 0-1). */
+  differences: { x: number; y: number; w: number; h: number; diff: number }[];
+  areas: string[];
+  /** The page as rendered (a data: URL). */
+  rendered: string;
+  fixPrompt: string;
+  checkedAt: string;
+};
+
+export async function checkDesign(projectId: string, versionId: string, assetId?: string): Promise<DesignCheck> {
+  return (await apiFetch<Data<DesignCheck>>(`/projects/${projectId}/versions/${versionId}/design-check`, {
+    method: "POST",
+    body: JSON.stringify(assetId ? { assetId } : {}),
+  })).data;
 }

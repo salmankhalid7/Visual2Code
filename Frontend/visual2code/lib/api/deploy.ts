@@ -68,3 +68,30 @@ export const publishProject = async (projectId: string) =>
 
 export const getDeploymentLog = async (projectId: string, deploymentId: string) =>
   (await apiFetch<Data<{ lines: string[] }>>(`/projects/${projectId}/deployments/${deploymentId}/log`)).data.lines;
+
+/** A DNS record to add where the domain was bought. `purpose: "verify"`: proves the domain is theirs. */
+export type DnsRecord = { type: string; name: string; value: string; purpose?: "verify" };
+
+/** A site's own domain: "ready" works; "dns" needs its record; "verify" needs its proof record. */
+export type SiteDomain = {
+  name: string;
+  apex: boolean;
+  status: "ready" | "dns" | "verify";
+  url: string;
+  redirect: string | null;
+  records: DnsRecord[];
+};
+
+const domainsPath = (projectId: string) => `/projects/${projectId}/deployments/domains`;
+
+export const listSiteDomains = async (projectId: string) =>
+  (await apiFetch<Data<{ domains: SiteDomain[]; liveUrl: string }>>(domainsPath(projectId))).data;
+
+export const addSiteDomain = async (projectId: string, domain: string) =>
+  (await apiFetch<Data<SiteDomain>>(domainsPath(projectId), { method: "POST", body: JSON.stringify({ domain }) })).data;
+
+export const checkSiteDomain = async (projectId: string, domain: string) =>
+  (await apiFetch<Data<SiteDomain>>(`${domainsPath(projectId)}/${encodeURIComponent(domain)}/check`, { method: "POST", body: "{}" })).data;
+
+export const removeSiteDomain = (projectId: string, domain: string) =>
+  apiFetch<void>(`${domainsPath(projectId)}/${encodeURIComponent(domain)}`, { method: "DELETE" });

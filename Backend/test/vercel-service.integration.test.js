@@ -102,6 +102,58 @@ test("publish, follow the build to a live address, then notice a newer version",
   assert.equal(state.live.version, v1.number);
 });
 
+test("own domains: add, see the DNS record to set, prove ownership, go live under it, remove", { skip }, async () => {
+  const domains = await import("../src/deploy/domainService.js");
+  const name = service.vercelProjectName(project);
+  assert.equal(domains.normalizeDomain(" https://WWW.Grace-Bakery.com/menu "), "www.grace-bakery.com");
+  for (const bad of ["", "bakery", "-x.com", "grace.vercel.app", "a b.com"]) assert.throws(() => domains.normalizeDomain(bad), { status: 400 }, bad);
+
+  // A subdomain: a CNAME, with the record Vercel recommends.
+  const www = await domains.addDomain(access, project.id, { domain: "www.grace-bakery.com" });
+  assert.equal(www.status, "dns");
+  assert.deepEqual(www.records, [{ type: "CNAME", name: "www", value: "d1e2f3.vercel-dns-017.com" }]);
+  await assert.rejects(domains.addDomain(access, project.id, { domain: "www.grace-bakery.com" }), { status: 409 });
+
+  // The top of a domain that someone else uses on Vercel: an A record, and a TXT record to prove it's theirs.
+  vercel.domainControls.taken.add("grace-bakery.com");
+  const apex = await domains.addDomain(access, project.id, { domain: "grace-bakery.com" });
+  assert.equal(apex.status, "verify");
+  assert.deepEqual(apex.records, [
+    { type: "A", name: "@", value: "76.76.21.21" },
+    { type: "TXT", name: "_vercel", value: "vc-domain-verify=grace-bakery.com,abc123", purpose: "verify" },
+  ]);
+  assert.equal((await domains.checkDomain(access, project.id, "grace-bakery.com")).status, "verify", "no proof yet");
+
+  // DNS set for www: it's live, and the site is shown under it.
+  vercel.domainControls.configured.add("www.grace-bakery.com");
+  assert.equal((await domains.checkDomain(access, project.id, "www.grace-bakery.com")).status, "ready");
+  let state = await service.getProjectDeployments(access, project.id);
+  assert.equal(state.live.url, "https://www.grace-bakery.com");
+
+  vercel.domainControls.provable.add("grace-bakery.com");
+  const proven = await domains.checkDomain(access, project.id, "grace-bakery.com");
+  assert.equal(proven.status, "dns", "proven, DNS still to set");
+  assert.equal(proven.records.length, 1);
+  const listed = await domains.listDomains(access, project.id);
+  assert.deepEqual(listed.domains.map((d) => [d.name, d.status]), [["www.grace-bakery.com", "ready"], ["grace-bakery.com", "dns"]]);
+  assert.equal(listed.liveUrl, "https://www.grace-bakery.com");
+
+  // Removing it shows the Vercel address again.
+  await domains.removeDomain(access, project.id, "www.grace-bakery.com");
+  state = await service.getProjectDeployments(access, project.id);
+  assert.equal(state.live.url, `https://${name}.vercel.app`);
+  await domains.removeDomain(access, project.id, "grace-bakery.com");
+  assert.deepEqual((await domains.listDomains(access, project.id)).domains, []);
+
+  // Someone who can only look can't change domains.
+  const viewer = await prisma.user.create({ data: { clerkId: `user_pub_${randomUUID()}`, email: `${randomUUID()}@example.test` } });
+  try {
+    await assert.rejects(domains.addDomain({ user: viewer, organizationId: null, role: null, request: {} }, project.id, { domain: "x.grace-bakery.com" }), { status: 404 });
+  } finally {
+    await prisma.user.delete({ where: { id: viewer.id } });
+  }
+});
+
 test("a failed build says why, and the log is available", { skip }, async () => {
   const { files } = await runGeneration({ provider: createMockProvider(), stack: STACKS.react, base: null, images: [], prompt: "a bakery site" });
   await save({ ...files, "src/Broken.jsx": "// FAIL_BUILD\n" });

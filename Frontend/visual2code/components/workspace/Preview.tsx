@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buildStackPreviewAsync, previewRoutes, routeLabel, type PreviewBuild } from "@/lib/preview";
 import { withSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
+import { withCommentLayer, type CommentPin, type CommentPoint } from "@/lib/commentLayer";
 import { analyse, applyEdit, instrument, isEditStack, loadEditParser, withEditMode, type Edit } from "@/lib/visualEdit";
 import { VisualInspector } from "./VisualInspector";
 
@@ -17,6 +18,15 @@ export type VisualEditing = {
   onAskAi: (prompt: string) => Promise<boolean>;
 };
 
+/** Feedback pins on the preview, and placing a new one. */
+export type PreviewComments = {
+  pins: CommentPin[];
+  /** Clicking the page places a note (instead of using the page). */
+  placing: boolean;
+  onPlace: (point: CommentPoint) => void;
+  onOpen?: (id: string) => void;
+};
+
 const VIEWPORTS = {
   desktop: { label: "Desktop", width: "100%" },
   tablet: { label: "Tablet", width: "768px" },
@@ -28,13 +38,15 @@ type Viewport = keyof typeof VIEWPORTS;
  * Live preview of the current (possibly unsaved) files. Rebuilds after a
  * short pause in typing so the iframe does not reload on every keystroke.
  */
-export function Preview({ files, stack = "react", assets = [], editing }: {
+export function Preview({ files, stack = "react", assets = [], editing, comments }: {
   files: Record<string, string> | null;
   stack?: string;
   /** The project's site files (logo, fonts…), shown where the code uses /assets/<name>. */
   assets?: LoadedAsset[];
   /** Turns on the visual editor (click an element, change it). */
   editing?: VisualEditing;
+  /** Turns on feedback pins. */
+  comments?: PreviewComments;
 }) {
   const [debounced, setDebounced] = useState(files);
   const [viewport, setViewport] = useState<Viewport>("desktop");
@@ -86,9 +98,23 @@ export function Preview({ files, stack = "react", assets = [], editing }: {
     );
     return () => { active = false; };
   }, [debounced, stack, shownRoute, editing_]);
+  const hasComments = Boolean(comments);
+  // The latest handlers, for the message listener below.
+  const commentsRef = useRef(comments);
+  useEffect(() => {
+    commentsRef.current = comments;
+  });
+  const routeRef = useRef(shownRoute);
+  useEffect(() => {
+    routeRef.current = shownRoute;
+  }, [shownRoute]);
   const build = useMemo(
-    () => (debounced && built ? { ...built, html: withSiteAssets(built.html, assets) } : null),
-    [debounced, built, assets],
+    () => {
+      if (!debounced || !built) return null;
+      const html = withSiteAssets(built.html, assets);
+      return { ...built, html: hasComments ? withCommentLayer(html) : html };
+    },
+    [debounced, built, assets, hasComments],
   );
 
   // A loaded build posts "ready" (clearing the error) or "error"; no reset needed here.
@@ -103,6 +129,21 @@ export function Preview({ files, stack = "react", assets = [], editing }: {
       if (data.type === "select" && typeof (data as { id?: unknown }).id === "string") {
         setSelectedId((data as { id: string }).id);
         setEditError(null);
+      }
+      if (data.type === "comment-point") {
+        const point = data as unknown as { x?: unknown; y?: unknown; width?: unknown; element?: unknown };
+        if (typeof point.x === "number" && typeof point.y === "number") {
+          commentsRef.current?.onPlace({
+            x: point.x,
+            y: point.y,
+            width: typeof point.width === "number" ? Math.round(point.width) : 0,
+            element: typeof point.element === "string" ? point.element : "",
+            route: routeRef.current,
+          });
+        }
+      }
+      if (data.type === "comment-open" && typeof (data as { id?: unknown }).id === "string") {
+        commentsRef.current?.onOpen?.((data as { id: string }).id);
       }
       if (data.type === "navigate" && typeof (data as { page?: unknown }).page === "string") {
         const page = (data as { page: string }).page;
@@ -122,6 +163,25 @@ export function Preview({ files, stack = "react", assets = [], editing }: {
     frame.addEventListener("load", post);
     return () => frame.removeEventListener("load", post);
   }, [selectedId, editing_, build]);
+
+  // Tell the page where the pins are and whether a click places one (again after each reload).
+  const pinState = useMemo(
+    () => comments ? { placing: comments.placing, pins: comments.pins.filter((pin) => pin.route === shownRoute).map(({ id, n, x, y }) => ({ id, n, x, y })) } : null,
+    [comments, shownRoute],
+  );
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame || !pinState) return;
+    const post = () => frame.contentWindow?.postMessage({ source: "v2c-comments", type: "state", ...pinState }, "*");
+    post();
+    // Pages render after load; send again shortly after.
+    const later = setTimeout(post, 600);
+    frame.addEventListener("load", post);
+    return () => {
+      clearTimeout(later);
+      frame.removeEventListener("load", post);
+    };
+  }, [pinState, build, reloadKey]);
 
   function edit(change: Edit) {
     if (!editing || !files || !analysis || !selectedId) return;
@@ -213,6 +273,11 @@ export function Preview({ files, stack = "react", assets = [], editing }: {
             error={editError}
             onClose={() => setSelectedId(null)}
           />
+        )}
+        {comments?.placing && (
+          <p className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded-full bg-violet-600 px-3 py-1 text-xs text-white shadow">
+            Click the spot your feedback is about
+          </p>
         )}
         {editMode && !selected && (
           <p className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded-full bg-blue-600 px-3 py-1 text-xs text-white shadow">
