@@ -1,0 +1,237 @@
+import { prisma } from "../prisma.js";
+import { badRequest, notFound } from "../lib/httpError.js";
+import { Permission } from "../auth/permissions.js";
+import { findAccessibleProject, saveManualVersion } from "../projects/projectService.js";
+import { loadVersionFiles } from "../projects/versionStore.js";
+import { splitSourceFiles } from "../generation/parseFiles.js";
+import { stackOfProject } from "../stacks/index.js";
+import { orientationOf, photoProvider, reportPhotoUse, searchPhotos, sizedUrl } from "./photoSearch.js";
+
+/**
+ * Real photos instead of placeholders. The AI writes placeholder images that
+ * say what belongs there (https://placehold.co/600x400?text=Team+photo);
+ * this finds them in a version's code and swaps them for matching stock
+ * photos, all at once or one by one, as a new version.
+ */
+
+const PLACEHOLDER_HOSTS = new Set(["placehold.co", "via.placeholder.com", "placeholder.com", "placehold.it", "dummyimage.com", "picsum.photos", "fakeimg.pl"]);
+const PHOTO_HOSTS = new Set(["images.pexels.com", "images.unsplash.com", "live.staticflickr.com", "upload.wikimedia.org"]);
+const URL_TOKEN = /https?:\/\/[^\s"'`)<>\\]+/g;
+const END = "(?=[\\s\"'`)<>\\\\]|$)";
+const TEXT_FILE = /\.(jsx?|tsx?|mjs|html?|css|scss|vue|svelte|astro|md|mdx|json)$/i;
+const MAX_FILL = 40;
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function placeholderInfo(url) {
+  const parsed = new URL(url);
+  const numbers = parsed.pathname.split("/").map((part) => part.match(/^(\d{2,4})(?:x(\d{2,4}))?(?:\.\w+)?$/)).filter(Boolean);
+  let width = null;
+  let height = null;
+  if (parsed.hostname === "picsum.photos") {
+    const plain = numbers.map((m) => Number(m[1]));
+    [width, height] = plain.length >= 2 ? plain.slice(-2) : [plain[0] ?? null, plain[0] ?? null];
+  } else if (numbers[0]) {
+    width = Number(numbers[0][1]);
+    height = Number(numbers[0][2] ?? numbers[0][1]);
+  }
+  let text = parsed.searchParams.get("text") ?? "";
+  text = text.replace(/\\n|\n/g, " ").replace(/\s+/g, " ").trim();
+  return { width, height, text: /^\d+\s*[x×]\s*\d+$/i.test(text) ? "" : text };
+}
+
+/** Words near an image that say what it shows: its alt text, or a name/title next to it. */
+function nearbyWords(content, index) {
+  const tagStart = content.lastIndexOf("<", index);
+  const tagEnd = content.indexOf(">", index);
+  const tag = tagStart >= 0 && index - tagStart < 600 && tagEnd > index ? content.slice(tagStart, tagEnd) : "";
+  const attribute = /\balt\s*=\s*["'`]([^"'`{}]{3,100})["'`]/.exec(tag);
+  if (attribute) return attribute[1].trim();
+  const around = content.slice(Math.max(0, index - 250), index + 250);
+  // A data item's name next to its image: { name: "Croissant", image: "…" } (not another tag's alt).
+  const field = /\b(?:title|name|label|caption|alt)\s*:\s*["'`]([^"'`{}\n]{3,80})["'`]/.exec(around);
+  return field ? field[1].trim() : "";
+}
+
+/**
+ * The images in a set of source files, placeholders first:
+ * [{ url, placeholder, query, width, height, count, files }].
+ */
+export function findImages(files) {
+  const found = new Map();
+  for (const [path, content] of Object.entries(files)) {
+    if (!TEXT_FILE.test(path) || typeof content !== "string") continue;
+    for (const match of content.matchAll(URL_TOKEN)) {
+      const url = match[0].replace(/[.,;]+$/, "");
+      if (url.includes("${")) continue;
+      let host;
+      try {
+        host = new URL(url).hostname;
+      } catch {
+        continue;
+      }
+      const placeholder = PLACEHOLDER_HOSTS.has(host);
+      const photo = PHOTO_HOSTS.has(host) || /\.(jpe?g|png|webp|avif|gif)(\?|$)/i.test(new URL(url).pathname + (url.includes("?") ? "?" : ""));
+      if (!placeholder && !photo) continue;
+      const entry = found.get(url);
+      if (entry) {
+        entry.count += 1;
+        if (!entry.files.includes(path)) entry.files.push(path);
+        if (!entry.query) entry.query = nearbyWords(content, match.index);
+        continue;
+      }
+      const info = placeholder ? placeholderInfo(url) : { width: null, height: null, text: "" };
+      found.set(url, {
+        url,
+        placeholder,
+        query: info.text || nearbyWords(content, match.index),
+        width: info.width,
+        height: info.height,
+        count: 1,
+        files: [path],
+      });
+    }
+  }
+  return [...found.values()].sort((a, b) => Number(b.placeholder) - Number(a.placeholder));
+}
+
+/** Swaps one address for another everywhere it appears (whole addresses only). */
+export function replaceInFiles(files, from, to) {
+  const pattern = new RegExp(escapeRegExp(from) + END, "g");
+  const next = {};
+  let count = 0;
+  for (const [path, content] of Object.entries(files)) {
+    if (typeof content !== "string" || !TEXT_FILE.test(path)) {
+      next[path] = content;
+      continue;
+    }
+    next[path] = content.replace(pattern, () => {
+      count += 1;
+      return to;
+    });
+  }
+  return { files: next, count };
+}
+
+async function sourceOf(project, versionId) {
+  const all = await loadVersionFiles(project.id, versionId);
+  if (!all) throw notFound("Version not found");
+  return splitSourceFiles(all, stackOfProject(project).rules).source;
+}
+
+async function latestVersionId(projectId) {
+  const latest = await prisma.projectVersion.findFirst({ where: { projectId }, orderBy: { number: "desc" }, select: { id: true } });
+  if (!latest) throw badRequest("This project has no site yet.");
+  return latest.id;
+}
+
+function publicPhoto(photo, width, height) {
+  return {
+    id: photo.id,
+    source: photo.source,
+    url: sizedUrl(photo, width, height),
+    thumb: photo.thumb,
+    width: photo.width,
+    height: photo.height,
+    alt: photo.alt,
+    credit: photo.credit,
+    ...(photo.download ? { download: photo.download } : {}),
+  };
+}
+
+async function saveCredits(projectId, credits) {
+  if (!credits.length) return;
+  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { settings: true } });
+  const settings = project?.settings ?? {};
+  const merged = { ...(settings.photos?.credits ?? {}) };
+  for (const { url, credit } of credits) merged[url] = credit;
+  const entries = Object.entries(merged).slice(-300);
+  await prisma.project.update({
+    where: { id: projectId },
+    data: { settings: { ...settings, photos: { ...(settings.photos ?? {}), credits: Object.fromEntries(entries) } } },
+  });
+}
+
+/** The images in a version (default: the newest), with credits for photos added here. */
+export async function listImages(access, projectId, versionId) {
+  const project = await findAccessibleProject(access, projectId);
+  const id = versionId && versionId !== "latest" ? versionId : await latestVersionId(projectId);
+  const credits = project.settings?.photos?.credits ?? {};
+  return {
+    provider: photoProvider(),
+    images: findImages(await sourceOf(project, id)).map((image) => ({ ...image, credit: credits[image.url] ?? null })),
+  };
+}
+
+export async function searchProjectPhotos(access, projectId, query) {
+  await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const q = typeof query?.q === "string" ? query.q.trim().slice(0, 100) : "";
+  if (!q) throw badRequest("Type what the photo should show.");
+  const width = Number(query.width) || 1600;
+  const height = Number(query.height) || 1000;
+  const page = Math.min(10, Math.max(1, Number(query.page) || 1));
+  const photos = await searchPhotos(q, { orientation: orientationOf(width, height), page, perPage: 18 });
+  return { provider: photoProvider(), photos: photos.map((photo) => publicPhoto(photo, width, height)) };
+}
+
+const cleanText = (value, max) => (typeof value === "string" ? value.replace(/[\u0000-\u001f]/g, "").trim().slice(0, max) : "");
+
+/** Puts one chosen photo in place of an image: { versionId, from, to, credit?, download? }. */
+export async function replaceImage(access, projectId, body) {
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const from = typeof body?.from === "string" ? body.from : "";
+  const to = typeof body?.to === "string" ? body.to.trim() : "";
+  if (!/^https:\/\/[^\s"'`<>\\]{4,1500}$/.test(to) || to.includes("${")) throw badRequest("Pick a photo to use.");
+  const versionId = typeof body?.versionId === "string" ? body.versionId : await latestVersionId(projectId);
+  const source = await sourceOf(project, versionId);
+  const { files, count } = replaceInFiles(source, from, to);
+  if (!from || count === 0) throw badRequest("That image isn't in this version any more.");
+  const version = await saveManualVersion(access, projectId, { baseVersionId: versionId, files }, { label: "Changed a photo" });
+  const credit = body.credit && typeof body.credit === "object"
+    ? { name: cleanText(body.credit.name, 100), link: /^https:\/\//.test(body.credit.link ?? "") ? cleanText(body.credit.link, 500) : "", license: cleanText(body.credit.license, 60) }
+    : null;
+  if (credit?.name) await saveCredits(projectId, [{ url: to, credit }]);
+  if (typeof body.download === "string" && body.download.startsWith("https://api.unsplash.com/")) reportPhotoUse({ source: "unsplash", download: body.download });
+  return { version, replaced: count };
+}
+
+/** Swaps every placeholder that says what it shows for a matching photo, as one new version. */
+export async function fillPlaceholders(access, projectId, body, { search = searchPhotos } = {}) {
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const versionId = typeof body?.versionId === "string" ? body.versionId : await latestVersionId(projectId);
+  let files = await sourceOf(project, versionId);
+  const placeholders = findImages(files).filter((image) => image.placeholder).slice(0, MAX_FILL);
+  if (!placeholders.length) throw badRequest("There are no placeholder images to replace in this version.");
+
+  const used = new Set();
+  const credits = [];
+  const skipped = [];
+  // A few searches at a time; each placeholder gets a photo not used for another one.
+  const picks = new Array(placeholders.length);
+  // Openverse is slow and limits callers without a key: fewer at a time.
+  const atOnce = photoProvider() === "openverse" ? 3 : 6;
+  for (let i = 0; i < placeholders.length; i += atOnce) {
+    const batch = placeholders.slice(i, i + atOnce);
+    const results = await Promise.all(batch.map((image) => (image.query ? search(image.query, { orientation: orientationOf(image.width, image.height) }) : [])));
+    results.forEach((photos, j) => { picks[i + j] = photos; });
+  }
+  let replaced = 0;
+  placeholders.forEach((image, index) => {
+    const photo = picks[index]?.find((candidate) => !used.has(candidate.id));
+    if (!photo) {
+      skipped.push({ url: image.url, query: image.query });
+      return;
+    }
+    used.add(photo.id);
+    const to = sizedUrl(photo, image.width, image.height);
+    const result = replaceInFiles(files, image.url, to);
+    files = result.files;
+    replaced += 1;
+    credits.push({ url: to, credit: photo.credit });
+    reportPhotoUse(photo);
+  });
+  if (!replaced) throw badRequest("Couldn't find matching photos right now. Try again, or pick photos one by one.");
+  const version = await saveManualVersion(access, projectId, { baseVersionId: versionId, files }, { label: `Real photos added (${replaced})` });
+  await saveCredits(projectId, credits);
+  return { version, replaced, skipped };
+}

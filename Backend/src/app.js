@@ -84,6 +84,9 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
         publishLimit: rateLimit(limiter, [
             { name: 'publish', limit: limits.publishPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many publishes. Please try again later.' },
         ]),
+        photoLimit: rateLimit(limiter, [
+            { name: 'photos', limit: limits.photoSearchesPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many photo searches. Please try again later.' },
+        ]),
     };
 
     // GitHub's redirect after "Connect GitHub": no session of ours (the signed

@@ -2,6 +2,7 @@ import express, { Router } from "express";
 import { checkDesign } from "../compare/designCheckService.js";
 import { addBlock, listBlocks } from "../forms/blocks.js";
 import { businessOptions, startFromBusiness } from "./businessSite.js";
+import { fillPlaceholders, listImages, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
 import { env } from "../env.js";
@@ -48,7 +49,7 @@ const pass = (req, res, next) => next();
  * Project routes. `limits` holds the stricter rate limits for the expensive
  * actions (see app.js); each defaults to no extra limit.
  */
-export function createProjectRouter({ generationLimit = pass, uploadLimit = pass, exportLimit = pass, githubLimit = pass, publishLimit = pass } = {}) {
+export function createProjectRouter({ generationLimit = pass, uploadLimit = pass, exportLimit = pass, githubLimit = pass, publishLimit = pass, photoLimit = pass } = {}) {
   const router = Router();
 
   // Save hand-edited code: { "baseVersionId": "...", "files": { "src/App.jsx": "..." } }
@@ -139,6 +140,19 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   );
 
   // Ready-made blocks (contact form, booking, menu…), added by an AI edit.
+  // Real photos instead of placeholders (src/photos/).
+  router.get("/:projectId/photos", async (req, res) => {
+    res.json({ data: await listImages(accessFrom(req), req.params.projectId, req.query.versionId) });
+  });
+  router.get("/:projectId/photos/search", photoLimit, async (req, res) => {
+    res.json({ data: await searchProjectPhotos(accessFrom(req), req.params.projectId, req.query) });
+  });
+  router.post("/:projectId/photos/fill", photoLimit, async (req, res) => {
+    res.status(201).json({ data: await fillPlaceholders(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.post("/:projectId/photos/replace", async (req, res) => {
+    res.status(201).json({ data: await replaceImage(accessFrom(req), req.params.projectId, req.body) });
+  });
   router.post("/:projectId/from-business", generationLimit, async (req, res) => {
     const { job, created } = await startFromBusiness(accessFrom(req), req.params.projectId, req.body);
     res.status(created ? 202 : 200).json({ data: job });

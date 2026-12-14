@@ -252,6 +252,7 @@ export function readEnv(source = process.env) {
       shareViewsPerMinute: int("RATE_LIMIT_SHARE_VIEWS_PER_MINUTE", 120, { min: 1 }),
       shareCommentsPerHour: int("RATE_LIMIT_SHARE_COMMENTS_PER_HOUR", 30, { min: 1 }),
       formSubmissionsPerHour: int("RATE_LIMIT_FORM_SUBMISSIONS_PER_HOUR", 20, { min: 1 }),
+      photoSearchesPerHour: int("RATE_LIMIT_PHOTO_SEARCHES_PER_HOUR", 200, { min: 1 }),
     }),
 
     // Visual check (src/generation/pipeline.js): render each result in a
@@ -299,6 +300,9 @@ export function readEnv(source = process.env) {
     // these, messages are only in the project's Inbox.
     resendApiKey: readString(source, "RESEND_API_KEY", undefined),
     formEmailFrom: readString(source, "FORM_EMAIL_FROM", undefined),
+    // Real photos for sites (src/photos/): Pexels or Unsplash with a key, else Openverse (free, no key).
+    pexelsApiKey: readString(source, "PEXELS_API_KEY", undefined),
+    unsplashAccessKey: readString(source, "UNSPLASH_ACCESS_KEY", undefined),
 
     // Uploaded reference images are stored on local disk under this folder.
     storageDir: readString(source, "STORAGE_DIR", "storage"),

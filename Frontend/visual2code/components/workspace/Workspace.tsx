@@ -48,6 +48,7 @@ import { DesignCheckPanel } from "./DesignCheckPanel";
 import { BlocksPanel } from "./BlocksPanel";
 import { InboxPanel } from "./InboxPanel";
 import { BusinessPanel } from "./BusinessPanel";
+import { PhotosPanel } from "./PhotosPanel";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -110,6 +111,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [matchOpen, setMatchOpen] = useState(false);
   const [blocksOpen, setBlocksOpen] = useState(false);
   const [businessOpen, setBusinessOpen] = useState(false);
+  const [photosOpen, setPhotosOpen] = useState(false);
   // Messages from the site's forms: the panel, and how many are unread.
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxUnread, setInboxUnread] = useState(0);
@@ -491,6 +493,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               Add a section
             </button>
           )}
+          {project && current && (
+            <button
+              onClick={() => setPhotosOpen(true)}
+              title="Swap placeholder images for real photos, or change any photo"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Photos
+            </button>
+          )}
           {project && versions.length > 0 && (
             <button
               onClick={() => setInboxOpen(true)}
@@ -750,6 +761,21 @@ function WorkspaceView({ projectId }: { projectId: string }) {
 
       {inboxOpen && project && (
         <InboxPanel projectId={projectId} canEdit={canEdit} onUnreadChange={setInboxUnread} onClose={() => setInboxOpen(false)} />
+      )}
+
+      {photosOpen && current && (
+        <PhotosPanel
+          projectId={projectId}
+          versionId={current.id}
+          canEdit={canEdit}
+          blockedReason={job ? "Wait for the AI to finish first." : dirty ? "Save or discard your code changes first." : blockedReason}
+          onNewVersion={(version) => {
+            setCurrent(version);
+            setDrafts({});
+            void refresh(false);
+          }}
+          onClose={() => setPhotosOpen(false)}
+        />
       )}
 
       {matchOpen && current && (

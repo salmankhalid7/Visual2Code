@@ -621,6 +621,26 @@ Built-in requests like this and "Add a section" pass a short `metadata.label`
 (e.g. "Added: Contact form"); the version shows that instead of the long
 instructions sent to the AI.
 
+## Real photos instead of placeholders
+
+The AI writes placeholder images that say what belongs there
+(`https://placehold.co/600x400?text=Team+photo`). "Photos" in the workspace
+(`src/photos/`) lists a version's images (`GET /projects/:id/photos?versionId=`),
+swaps every placeholder that says what it shows for a matching stock photo
+(`POST /projects/:id/photos/fill`, a different photo for each, cropped to
+the placeholder's size), or puts a chosen photo in place of one image
+(`GET /projects/:id/photos/search?q=&width=&height=`, `POST
+/projects/:id/photos/replace` with `{ versionId, from, to, credit }`). Each
+change is a new version ("Real photos added (3)"), so it can be undone.
+Photo credits are kept in the project's settings and shown in the panel.
+
+Photos come from Pexels with `PEXELS_API_KEY` (free at pexels.com/api, the
+best choice), else Unsplash with `UNSPLASH_ACCESS_KEY`, else Openverse:
+public-domain photos from Flickr and Wikimedia that need no key or credit,
+but searches take 5-30 seconds and match less well. A long description that
+finds nothing is retried with its key words. Searches count against
+`RATE_LIMIT_PHOTO_SEARCHES_PER_HOUR`.
+
 ## Sections for small businesses, and form messages
 
 "Add a section" in the workspace (`GET /projects/blocks`, `POST

@@ -707,7 +707,7 @@ export async function getVersion(access, projectId, versionId) {
  * Saves code edited by hand as a new version. `files` is the complete set of
  * src/ files; scaffold files are carried over from the base version.
  */
-export async function saveManualVersion(access, projectId, body) {
+export async function saveManualVersion(access, projectId, body, { label = null } = {}) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
   rejectWhileGenerating(project, "saving");
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
@@ -748,6 +748,8 @@ export async function saveManualVersion(access, projectId, body) {
     projectId,
     parentId: baseVersionId,
     source: ProjectVersionSource.MANUAL_EDIT,
+    // A caption for built-in changes (e.g. "Real photos added"); hand edits have none.
+    prompt: label,
     createdById: access.user.id,
     files: saved,
   });

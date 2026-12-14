@@ -128,7 +128,8 @@ ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(h
 // Everything else (this API, localhost, private networks, cloud metadata
 // addresses, any other site) is blocked, so AI-written code can't use the
 // server to make requests.
-const ALLOWED_HOSTS = new Set(["cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com", "placehold.co"]);
+// Plus the stock photo services that "Real photos" (src/photos/) puts in sites.
+const ALLOWED_HOSTS = new Set(["cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com", "placehold.co", "images.pexels.com", "images.unsplash.com", "live.staticflickr.com", "upload.wikimedia.org"]);
 
 export function isAllowedRequest(url) {
   try {

@@ -5,3 +5,4 @@ export * from "./github";
 export * from "./deploy";
 export * from "./lifecycle";
 export * from "./forms";
+export * from "./photos";
