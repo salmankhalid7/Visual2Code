@@ -3,9 +3,11 @@
 import { useAuth, UserButton } from "@clerk/nextjs";
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiError,
+  duplicateProject,
   cancelGeneration,
   getJob,
   getProject,
@@ -36,6 +38,7 @@ import { ComparePanel } from "./ComparePanel";
 import { AssetsPanel } from "./AssetsPanel";
 import { GithubPanel } from "./GithubPanel";
 import { PublishPanel } from "./PublishPanel";
+import { SharePanel } from "./SharePanel";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -99,6 +102,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [filesOpen, setFilesOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const router = useRouter();
   const [publishIntent, setPublishIntent] = useState<"publish" | null>(null);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
   // Back from connecting GitHub after asking for a backup: the panel does it without another click.
@@ -327,6 +333,20 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   // View-only team members (and anyone else without edit rights) can look,
   // preview and download, but not change anything. The API enforces the same.
   const canEdit = project?.permissions.includes("project:edit") ?? false;
+
+  /** Copies the project (its saved code, settings and files) and opens the copy. */
+  async function makeCopy() {
+    if (dirty && !window.confirm("The copy is made from the last saved version; your unsaved edits stay here. Make a copy?")) return;
+    setCopying(true);
+    setError(null);
+    try {
+      const copy = await duplicateProject(projectId);
+      router.push(`/projects/${copy.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not copy the project");
+      setCopying(false);
+    }
+  }
   const canExport = project?.permissions.includes("project:export") ?? false;
   const blockedReason = project && !canEdit
     ? "You have view-only access to this project."
@@ -413,6 +433,25 @@ function WorkspaceView({ projectId }: { projectId: string }) {
                   {project.github.state === "backed_up" ? "✓" : project.github.state === "attention" ? "!" : "…"}
                 </span>
               )}
+            </button>
+          )}
+          {project && versions.length > 0 && (
+            <button
+              onClick={() => setShareOpen(true)}
+              title="A link anyone can open to see the preview, without signing up"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Share
+            </button>
+          )}
+          {project?.permissions.includes("project:create") && (
+            <button
+              disabled={copying}
+              onClick={() => void makeCopy()}
+              title="A copy of this project, to try something different without changing this one"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              {copying ? "Copying…" : "Make a copy"}
             </button>
           )}
           {project && versions.length > 0 && (
@@ -578,6 +617,10 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           onPulled={async () => { await refresh(true); }}
           onClose={() => { setGithubOpen(false); setGithubIntent(null); }}
         />
+      )}
+
+      {shareOpen && project && (
+        <SharePanel projectId={projectId} canEdit={canEdit} onClose={() => setShareOpen(false)} />
       )}
 
       {publishOpen && project && (

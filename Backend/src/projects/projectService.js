@@ -48,7 +48,7 @@ import {
 const MAX_ASSETS_PER_PROJECT = 50;
 
 
-function toPublicAsset(asset) {
+export function toPublicAsset(asset) {
   return {
     id: asset.id,
     kind: asset.kind,
@@ -136,7 +136,7 @@ function publicMeta(meta) {
   return rest;
 }
 
-function toPublicVersion(version) {
+export function toPublicVersion(version) {
   return {
     id: version.id,
     number: version.number,
@@ -152,7 +152,7 @@ function toPublicVersion(version) {
   };
 }
 
-function requireId(id, label) {
+export function requireId(id, label) {
   if (!isValidJobId(id)) throw badRequest(`Invalid ${label} ID`);
 }
 

@@ -15,7 +15,7 @@ export type Permission =
   | "ai_keys:manage"
   | "usage:read"
   | "usage:manage";
-export type VersionSource = "GENERATION" | "CHAT_EDIT" | "MANUAL_EDIT" | "ROLLBACK" | "GITHUB_PULL" | "GITHUB_IMPORT";
+export type VersionSource = "GENERATION" | "CHAT_EDIT" | "MANUAL_EDIT" | "ROLLBACK" | "GITHUB_PULL" | "GITHUB_IMPORT" | "DUPLICATE";
 
 export type Project = {
   id: string;

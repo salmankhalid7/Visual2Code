@@ -8,6 +8,7 @@ import { createProjectRouter } from './projects/projectRoutes.js';
 import { createUsageRouter } from './usage/usageRoutes.js';
 import { createGithubCallbackRouter, createGithubRouter } from './github/githubRoutes.js';
 import { createVercelCallbackRouter, createVercelRouter } from './deploy/deployRoutes.js';
+import { createShareRouter } from './projects/shareRoutes.js';
 import { stackChoices } from './stacks/index.js';
 import { env } from './env.js';
 import { logger } from './lib/logger.js';
@@ -89,6 +90,11 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     app.use('/github/callback', createGithubCallbackRouter());
 
     app.use('/vercel/callback', createVercelCallbackRouter());
+
+    // A project's read-only share link: public (the token is the secret), limited per address.
+    app.use('/share', rateLimit(limiter, [
+        { name: 'share', limit: limits.shareViewsPerMinute, windowSeconds: 60, key: (req) => `ip:${req.ip}`, message: 'Too many requests. Please wait a moment.' },
+    ]), createShareRouter());
 
     // Everything below needs a signed-in Clerk user.
     // Token checks always use the real Clerk client (tests pass a local

@@ -249,6 +249,7 @@ export function readEnv(source = process.env) {
       // Pushing to, pulling from and importing from GitHub (each one is several GitHub API calls).
       githubPerHour: int("RATE_LIMIT_GITHUB_PER_HOUR", 120, { min: 1 }),
       publishPerHour: int("RATE_LIMIT_PUBLISH_PER_HOUR", 30, { min: 1 }),
+      shareViewsPerMinute: int("RATE_LIMIT_SHARE_VIEWS_PER_MINUTE", 120, { min: 1 }),
     }),
 
     // Visual check (src/generation/pipeline.js): render each result in a

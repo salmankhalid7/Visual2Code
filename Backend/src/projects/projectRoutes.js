@@ -24,6 +24,14 @@ import {
   updateAsset,
   deleteAsset,
 } from "./projectService.js";
+import {
+  createShareLink,
+  duplicateProject,
+  getShareLink,
+  listDeletedProjects,
+  restoreProject,
+  revokeShareLink,
+} from "./lifecycleService.js";
 import { createProjectGithubRouter } from "../github/githubRoutes.js";
 import { createProjectDeployRouter } from "../deploy/deployRoutes.js";
 import { getComparison, getRunFiles, listComparisons, startComparison, useRun } from "../compare/compareService.js";
@@ -57,6 +65,32 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
 
   router.get("/", async (req, res) => {
     res.json({ data: await listProjects(accessFrom(req)) });
+  });
+
+  // Deleted projects the caller may bring back (before /:projectId, which would match "deleted").
+  router.get("/deleted", async (req, res) => {
+    res.json({ data: await listDeletedProjects(accessFrom(req)) });
+  });
+
+  router.post("/:projectId/restore", async (req, res) => {
+    res.json({ data: await restoreProject(accessFrom(req), req.params.projectId) });
+  });
+
+  // A copy in the same workspace: { "name": "optional" }.
+  router.post("/:projectId/duplicate", uploadLimit, async (req, res) => {
+    res.status(201).json({ data: await duplicateProject(accessFrom(req), req.params.projectId, req.body ?? {}) });
+  });
+
+  // The read-only share link: see it, turn it on ({ "renew": true } for a new one), turn it off.
+  router.get("/:projectId/share", async (req, res) => {
+    res.json({ data: await getShareLink(accessFrom(req), req.params.projectId) });
+  });
+  router.post("/:projectId/share", async (req, res) => {
+    res.json({ data: await createShareLink(accessFrom(req), req.params.projectId, req.body ?? {}) });
+  });
+  router.delete("/:projectId/share", async (req, res) => {
+    await revokeShareLink(accessFrom(req), req.params.projectId);
+    res.status(204).end();
   });
 
   router.get("/:projectId", async (req, res) => {

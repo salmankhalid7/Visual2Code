@@ -4,7 +4,7 @@ import { useAuth, useOrganization } from "@clerk/nextjs";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { createProject, deleteProject, getMe, listProjects, listStacks, type BackendChoice, type Permission, type ProjectListItem, type StackChoice } from "@/lib/api";
+import { createProject, deleteProject, duplicateProject, getMe, listDeletedProjects, listProjects, listStacks, restoreProject, type BackendChoice, type DeletedProject, type Permission, type ProjectListItem, type StackChoice } from "@/lib/api";
 import { STACK_LABEL, type ProjectStack } from "@/lib/stacks";
 import { ImportFromGithub } from "./ImportFromGithub";
 import { AppHeader } from "./AppHeader";
@@ -38,6 +38,11 @@ function ProjectList() {
   const [importing, setImporting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [copying, setCopying] = useState<string | null>(null);
+  // "Recently deleted": loaded when opened.
+  const [showDeleted, setShowDeleted] = useState(false);
+  const [deleted, setDeleted] = useState<DeletedProject[] | null>(null);
+  const [restoring, setRestoring] = useState<string | null>(null);
   // What the caller may do in this workspace (null until loaded).
   const [permissions, setPermissions] = useState<Permission[] | null>(null);
   const canCreate = permissions?.includes("project:create") ?? false;
@@ -81,16 +86,55 @@ function ProjectList() {
 
   async function onDelete(project: ProjectListItem) {
     const where = organization ? ` It will be removed for everyone in ${organization.name}.` : "";
-    if (!window.confirm(`Delete "${project.name}"?${where}`)) return;
+    if (!window.confirm(`Delete "${project.name}"?${where} You can bring it back from "Recently deleted".`)) return;
     setDeleting(project.id);
     setError(null);
     try {
       await deleteProject(project.id);
       setProjects((list) => list?.filter((p) => p.id !== project.id) ?? null);
+      // Shown again in "Recently deleted" the next time it's opened.
+      setDeleted(null);
+      if (showDeleted) void openDeleted();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete the project");
     } finally {
       setDeleting(null);
+    }
+  }
+
+  async function onCopy(project: ProjectListItem) {
+    setCopying(project.id);
+    setError(null);
+    try {
+      const copy = await duplicateProject(project.id);
+      setProjects((list) => [copy, ...(list ?? [])]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not copy the project");
+    } finally {
+      setCopying(null);
+    }
+  }
+
+  async function openDeleted() {
+    setShowDeleted(true);
+    try {
+      setDeleted(await listDeletedProjects());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load deleted projects");
+    }
+  }
+
+  async function onRestore(project: DeletedProject) {
+    setRestoring(project.id);
+    setError(null);
+    try {
+      const restored = await restoreProject(project.id);
+      setDeleted((list) => list?.filter((p) => p.id !== project.id) ?? null);
+      setProjects((list) => [restored, ...(list ?? []).filter((p) => p.id !== restored.id)]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not bring the project back");
+    } finally {
+      setRestoring(null);
     }
   }
 
@@ -201,6 +245,17 @@ function ProjectList() {
               </div>
               <StatusBadge status={project.status} />
             </Link>
+            {canCreate && (
+              <button
+                onClick={() => void onCopy(project)}
+                disabled={copying === project.id}
+                aria-label={`Make a copy of ${project.name}`}
+                title="Make a copy to try something different without changing this one"
+                className="rounded-md px-2 py-1 text-sm text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              >
+                {copying === project.id ? "Copying…" : "Copy"}
+              </button>
+            )}
             {project.canDelete && (
               <button
                 onClick={() => void onDelete(project)}
@@ -214,6 +269,43 @@ function ProjectList() {
           </li>
         ))}
       </ul>
+
+      <section className="mt-6" aria-label="Recently deleted">
+        {!showDeleted ? (
+          <button type="button" onClick={() => void openDeleted()} className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
+            Recently deleted
+          </button>
+        ) : (
+          <div className="space-y-2">
+            <div className="flex items-center gap-3">
+              <h2 className="text-sm font-medium">Recently deleted</h2>
+              <button type="button" onClick={() => setShowDeleted(false)} className="text-xs text-zinc-500 underline">Hide</button>
+            </div>
+            {deleted === null && <p className="text-sm text-zinc-500">Loading…</p>}
+            {deleted?.length === 0 && <p className="text-sm text-zinc-500">Nothing here. Projects you delete appear here so you can bring them back.</p>}
+            {deleted && deleted.length > 0 && (
+              <ul className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+                {deleted.map((project) => (
+                  <li key={project.id} className="flex items-center gap-3 p-3 text-sm">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-medium text-zinc-700 dark:text-zinc-300">{project.name}</p>
+                      <p className="text-xs text-zinc-500">Deleted {new Date(project.deletedAt).toLocaleString()}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void onRestore(project)}
+                      disabled={restoring === project.id}
+                      className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                    >
+                      {restoring === project.id ? "Bringing back…" : "Bring back"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

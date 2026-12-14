@@ -9,6 +9,10 @@ const log = logger.child({ component: "audit" });
 export const AuditAction = Object.freeze({
   PROJECT_CREATED: "project.created",
   PROJECT_DELETED: "project.deleted",
+  PROJECT_RESTORED: "project.restored",
+  PROJECT_DUPLICATED: "project.duplicated",
+  SHARE_LINK_CREATED: "share_link.created",
+  SHARE_LINK_REVOKED: "share_link.revoked",
   PROJECT_EXPORTED: "project.exported",
   ASSET_UPLOADED: "asset.uploaded",
   ASSET_UPDATED: "asset.updated",

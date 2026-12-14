@@ -82,3 +82,20 @@ test("Vercel's redirect always ends back in the app, with the outcome in the add
   assert.equal(location.searchParams.get("vercel"), "invalid_state");
   assert.equal((await call("/vercel/callback")).status, 302, "even with nothing at all");
 });
+
+test("copying, bringing back and sharing projects need a signed-in user; opening a share link doesn't", async () => {
+  const project = "/projects/3f2b8c1e-0000-4000-8000-000000000000";
+  for (const [method, path] of [
+    ["GET", "/projects/deleted"], ["POST", `${project}/restore`], ["POST", `${project}/duplicate`],
+    ["GET", `${project}/share`], ["POST", `${project}/share`], ["DELETE", `${project}/share`],
+  ]) {
+    const response = await call(path, { method, headers: { "Content-Type": "application/json" }, body: method === "GET" || method === "DELETE" ? undefined : "{}" });
+    assert.equal(response.status, 401, `${method} ${path}`);
+  }
+  // A malformed token is turned away before anything is looked up.
+  for (const path of ["/share/not-a-token", "/share/not-a-token/assets/3f2b8c1e-0000-4000-8000-000000000000/content"]) {
+    const response = await call(path);
+    assert.equal(response.status, 404, path);
+    assert.match((await response.json()).error, /turned off/);
+  }
+});

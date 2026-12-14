@@ -17,6 +17,7 @@ const SOURCE_LABEL: Record<Version["source"], string> = {
   ROLLBACK: "Restored",
   GITHUB_PULL: "Pulled from GitHub",
   GITHUB_IMPORT: "Imported from GitHub",
+  DUPLICATE: "Copied from another project",
 };
 
 // Matches the backend's progress per pipeline stage (generationProcessor STAGE_PROGRESS).

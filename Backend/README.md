@@ -815,6 +815,36 @@ parents, fast-forward-only branch updates), so the push, pull, conflict and
 import logic is tested without the real thing. GitHub Enterprise works by
 setting `GITHUB_API_URL` and `GITHUB_WEB_URL`.
 
+## Copies, deleted projects and share links
+
+`src/projects/lifecycleService.js`.
+
+- **Copy a project** (`POST /projects/:id/duplicate`, `{ "name"? }`): a new project
+  in the same workspace, owned by whoever made it, named "<name> (copy)" unless a
+  name is given. It gets the newest version's code as its first version (source
+  `DUPLICATE`, "Copied from …"), the settings (stack, backend, SEO) and a copy of
+  every uploaded file, PDF pages included, stored under its own keys. Not copied:
+  the version history, chat, GitHub link, publishing and share link. Needs read
+  access to the original and permission to create projects.
+- **Recently deleted** (`GET /projects/deleted`, `POST /projects/:id/restore`):
+  deleting a project only hides it (`archivedAt`), so it can be brought back as it
+  was. The list shows the deleted projects of the current workspace that the caller
+  could delete (in a team: admins, and each project's creator), and the same
+  people can restore them.
+- **Share link** (`GET`, `POST` (`{ "renew": true }` for a new one), `DELETE
+  /projects/:id/share`): a read-only link, `/s/<token>`, to the project's preview.
+  Anyone with it sees the newest version, signed in or not. The token is 24 random
+  bytes and is the only secret. One link per project; a new link or turning it
+  off makes the old one stop working, and so does deleting the project (bringing
+  it back makes it work again). The public `GET /share/:token` returns only the
+  name, stack, newest version's files and the site files (logo, fonts), never
+  prompts, chat, history, reference uploads, people or settings;
+  `GET /share/:token/assets/:assetId/content` serves those site files. Both are
+  public, marked `noindex`, and limited per address
+  (`RATE_LIMIT_SHARE_VIEWS_PER_MINUTE`). Views are counted for the owner.
+
+Copying, restoring and changing a link are in the audit log.
+
 ## Publishing (Vercel)
 
 "Publish" puts a project on the internet as a real website. The user connects

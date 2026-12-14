@@ -27,13 +27,18 @@ function toDataUrl(blob: Blob, mimeType: string): Promise<string> {
 }
 
 /** The site files with their contents, for the preview. */
-export async function loadSiteAssets(projectId: string, assets: Asset[]): Promise<LoadedAsset[]> {
+export async function loadSiteAssets(
+  projectId: string,
+  assets: Asset[],
+  /** How to fetch a file (a share link's page has no session: it uses the link's own address). */
+  download: (assetId: string) => Promise<Blob> = (assetId) => downloadAsset(projectId, assetId),
+): Promise<LoadedAsset[]> {
   const site = assets.filter((asset) => isSiteAsset(asset) && asset.fileName);
   return Promise.all(site.map(async (asset) => {
     if (asset.sizeBytes > MAX_INLINE_BYTES) return { ...asset, dataUrl: null };
     let pending = cache.get(asset.id);
     if (!pending) {
-      pending = downloadAsset(projectId, asset.id)
+      pending = download(asset.id)
         .then((blob) => toDataUrl(blob, asset.mimeType))
         .catch(() => {
           cache.delete(asset.id);
