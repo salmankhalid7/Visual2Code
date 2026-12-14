@@ -399,7 +399,8 @@ async function processProjectJob(job, record, provider) {
     projectId: record.projectId,
     parentId: baseVersionId ?? null,
     source: base ? ProjectVersionSource.CHAT_EDIT : ProjectVersionSource.GENERATION,
-    prompt: prompt ?? null,
+    // A short caption (e.g. "Added: Contact form") when the request was a built-in one with long instructions.
+    prompt: (typeof record.input.metadata?.label === "string" ? record.input.metadata.label.slice(0, 200) : null) ?? prompt ?? null,
     generationJobId: record.id,
     createdById: record.userId,
     meta,

@@ -5,6 +5,7 @@ import meRoutes from './auth/meRoutes.js';
 import { createAiRouter } from './ai/aiRoutes.js';
 import generationRoutes from './jobs/generationRoutes.js';
 import { createProjectRouter } from './projects/projectRoutes.js';
+import { createFormRouter } from './forms/formRoutes.js';
 import { createUsageRouter } from './usage/usageRoutes.js';
 import { createGithubCallbackRouter, createGithubRouter } from './github/githubRoutes.js';
 import { createVercelCallbackRouter, createVercelRouter } from './deploy/deployRoutes.js';
@@ -97,6 +98,13 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     ]), createShareRouter({
         commentLimit: rateLimit(limiter, [
             { name: 'share-comment', limit: limits.shareCommentsPerHour, windowSeconds: 3600, key: (req) => `ip:${req.ip}`, message: 'Too much feedback from here. Please wait a while.' },
+        ]),
+    }));
+
+    // Forms on generated sites send here: public, any website, limited per address.
+    app.use('/forms', createFormRouter({
+        submitLimit: rateLimit(limiter, [
+            { name: 'form-submit', limit: limits.formSubmissionsPerHour, windowSeconds: 3600, key: (req) => `ip:${req.ip}`, message: 'Too many messages. Please try again later.' },
         ]),
     }));
 

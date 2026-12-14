@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiError,
+  listSubmissions,
   listComments,
   captureWebsite,
   downloadAsset,
@@ -44,6 +45,9 @@ import { PublishPanel } from "./PublishPanel";
 import { SharePanel } from "./SharePanel";
 import { FeedbackPanel } from "./FeedbackPanel";
 import { DesignCheckPanel } from "./DesignCheckPanel";
+import { BlocksPanel } from "./BlocksPanel";
+import { InboxPanel } from "./InboxPanel";
+import { BusinessPanel } from "./BusinessPanel";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -104,6 +108,11 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState<"restoring" | "downloading" | null>(null);
   const [seoOpen, setSeoOpen] = useState(false);
   const [matchOpen, setMatchOpen] = useState(false);
+  const [blocksOpen, setBlocksOpen] = useState(false);
+  const [businessOpen, setBusinessOpen] = useState(false);
+  // Messages from the site's forms: the panel, and how many are unread.
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxUnread, setInboxUnread] = useState(0);
   const [compareOpen, setCompareOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
@@ -152,6 +161,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   useEffect(() => {
     let active = true;
     listComments(projectId).then((list) => active && setFeedbackCount(list.length), () => undefined);
+    listSubmissions(projectId).then((inbox) => active && setInboxUnread(inbox.unread), () => undefined);
     return () => { active = false; };
   }, [projectId]);
 
@@ -325,6 +335,13 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }
   }
 
+  /** Shows a started AI run (from the chat, a block, a fix…) and follows it. */
+  function followJob(started: Job) {
+    setJob(started);
+    setWatching(false);
+    setProject((p) => (p ? { ...p, status: "GENERATING" } : p));
+  }
+
   /** An AI edit of the current version that also shows the AI these saved pictures. */
   function startEdit(prompt: string, assetIds: string[]): Promise<boolean> {
     return send(prompt, [], savedAiChoice(), assetIds);
@@ -341,9 +358,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         ...(current ? { baseVersionId: current.id } : {}),
         ...(ai ? { ai } : {}),
       });
-      setJob(started);
-      setWatching(false);
-      setProject((p) => (p ? { ...p, status: "GENERATING" } : p));
+      followJob(started);
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start the generation");
@@ -467,6 +482,24 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               )}
             </button>
           )}
+          {project && canEdit && versions.length > 0 && (
+            <button
+              onClick={() => setBlocksOpen(true)}
+              title="Contact form, booking, menu, WhatsApp, map, reviews…"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Add a section
+            </button>
+          )}
+          {project && versions.length > 0 && (
+            <button
+              onClick={() => setInboxOpen(true)}
+              title="Messages sent from your site's forms"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Inbox{inboxUnread > 0 && <span className="ml-1 rounded-full bg-blue-600 px-1.5 text-xs text-white">{inboxUnread}</span>}
+            </button>
+          )}
           {project && (feedbackCount > 0 || feedbackOpen) && (
             <button
               onClick={() => setFeedbackOpen(true)}
@@ -572,6 +605,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             onSelectVersion={(id) => void selectVersion(id)}
             onCancel={canEdit ? cancel : undefined}
             onCaptureWebsite={canEdit ? captureSite : undefined}
+            onStartFromBusiness={canEdit && versions.length === 0 ? () => setBusinessOpen(true) : undefined}
           />
         </div>
 
@@ -693,6 +727,29 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           notice={publishNotice}
           onClose={() => { setPublishOpen(false); setPublishIntent(null); setPublishNotice(null); }}
         />
+      )}
+
+      {blocksOpen && project && (
+        <BlocksPanel
+          projectId={projectId}
+          blockedReason={job ? "Wait for the AI to finish first." : blockedReason}
+          onStarted={followJob}
+          onClose={() => setBlocksOpen(false)}
+        />
+      )}
+
+      {businessOpen && project && (
+        <BusinessPanel
+          projectId={projectId}
+          projectName={project.name}
+          blockedReason={job ? "Wait for the AI to finish first." : blockedReason}
+          onStarted={followJob}
+          onClose={() => setBusinessOpen(false)}
+        />
+      )}
+
+      {inboxOpen && project && (
+        <InboxPanel projectId={projectId} canEdit={canEdit} onUnreadChange={setInboxUnread} onClose={() => setInboxOpen(false)} />
       )}
 
       {matchOpen && current && (

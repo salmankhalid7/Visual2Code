@@ -71,6 +71,7 @@ export function ChatPanel({
   onSelectVersion,
   onCancel,
   onCaptureWebsite,
+  onStartFromBusiness,
 }: {
   versions: Version[];
   currentVersionId: string | null;
@@ -83,6 +84,8 @@ export function ChatPanel({
   onCancel?: () => Promise<void>;
   /** "Start from a website": captures the page and returns its pictures. */
   onCaptureWebsite?: (url: string) => Promise<Attachment[]>;
+  /** Opens "Start from your business" (a whole site from a few questions), for a project with no site yet. */
+  onStartFromBusiness?: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -166,6 +169,15 @@ export function ChatPanel({
             Attach one or more screenshots of a website (desktop and mobile both help) or a PDF (a design export,
             brochure or menu), add any notes, and press Generate.
           </p>
+        )}
+        {history.length === 0 && !job && onStartFromBusiness && (
+          <div className="space-y-2 rounded-lg border border-dashed border-zinc-300 p-3 dark:border-zinc-700">
+            <p className="font-medium">No design? No problem.</p>
+            <p className="text-zinc-500">Answer a few questions about your business and the AI builds the whole site: pages, text, colours and a working contact form.</p>
+            <button type="button" onClick={onStartFromBusiness} disabled={blockedReason !== null} className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">
+              Start from your business
+            </button>
+          </div>
         )}
         {history.map((version) => (
           <div key={version.id} className="space-y-1.5">

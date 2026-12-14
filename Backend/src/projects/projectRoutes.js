@@ -1,5 +1,8 @@
 import express, { Router } from "express";
 import { checkDesign } from "../compare/designCheckService.js";
+import { addBlock, listBlocks } from "../forms/blocks.js";
+import { businessOptions, startFromBusiness } from "./businessSite.js";
+import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
 import { env } from "../env.js";
 import { accessFrom } from "../auth/currentUser.js";
@@ -71,6 +74,15 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   });
 
   // Deleted projects the caller may bring back (before /:projectId, which would match "deleted").
+  // The ready-made blocks a site can get (before /:projectId, like /deleted).
+  router.get("/blocks", (req, res) => {
+    res.json({ data: listBlocks() });
+  });
+  // "Start from your business": the kinds of business and styles to pick from.
+  router.get("/business-options", (req, res) => {
+    res.json({ data: businessOptions() });
+  });
+
   router.get("/deleted", async (req, res) => {
     res.json({ data: await listDeletedProjects(accessFrom(req)) });
   });
@@ -125,6 +137,31 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
       res.status(201).json({ data: asset });
     },
   );
+
+  // Ready-made blocks (contact form, booking, menu…), added by an AI edit.
+  router.post("/:projectId/from-business", generationLimit, async (req, res) => {
+    const { job, created } = await startFromBusiness(accessFrom(req), req.params.projectId, req.body);
+    res.status(created ? 202 : 200).json({ data: job });
+  });
+  router.post("/:projectId/blocks", generationLimit, async (req, res) => {
+    const { job, created } = await addBlock(accessFrom(req), req.params.projectId, req.body);
+    res.status(created ? 202 : 200).json({ data: job });
+  });
+
+  // Messages from the site's forms (the Inbox).
+  router.get("/:projectId/submissions", async (req, res) => {
+    res.json({ data: await listSubmissions(accessFrom(req), req.params.projectId, { form: req.query.form, before: req.query.before }) });
+  });
+  router.patch("/:projectId/submissions/:submissionId", async (req, res) => {
+    res.json({ data: await markSubmission(accessFrom(req), req.params.projectId, req.params.submissionId, req.body) });
+  });
+  router.delete("/:projectId/submissions/:submissionId", async (req, res) => {
+    await deleteSubmission(accessFrom(req), req.params.projectId, req.params.submissionId);
+    res.status(204).end();
+  });
+  router.put("/:projectId/forms/email", async (req, res) => {
+    res.json({ data: await setFormEmails(accessFrom(req), req.params.projectId, req.body) });
+  });
 
   // Feedback left on the share link.
   router.get("/:projectId/comments", async (req, res) => {

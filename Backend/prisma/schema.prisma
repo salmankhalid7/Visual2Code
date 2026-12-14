@@ -182,6 +182,7 @@ model Project {
   deployments    Deployment[]
   shares         ProjectShare[]
   comments       ProjectComment[]
+  submissions    FormSubmission[]
 
   @@index([userId, createdAt])
   @@index([userId, archivedAt])
@@ -537,4 +538,22 @@ model ProjectComment {
   resolvedById Int?
 
   @@index([projectId, resolvedAt, createdAt])
+}
+
+// A message sent from a form on a project's site (contact, booking request,
+// newsletter sign-up…), kept for the project's people to read.
+model FormSubmission {
+  id        String   @id @default(uuid()) @db.Uuid
+  projectId String   @db.Uuid
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  // Which form: "contact", "booking", "newsletter", or the site's own name.
+  form      String
+  // What was filled in: { "name": "Ana", "email": "…", "message": "…" }.
+  fields    Json     @db.JsonB
+  // The page it was sent from.
+  pageUrl   String?
+  createdAt DateTime @default(now())
+  readAt    DateTime?
+
+  @@index([projectId, createdAt])
 }

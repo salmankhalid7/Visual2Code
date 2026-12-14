@@ -603,6 +603,54 @@ site that fails to load, answers with an error or takes over 30 seconds gets
 a message saying so. It needs Chromium on the server and is limited by
 `RATE_LIMIT_UPLOADS_PER_HOUR`.
 
+## Start from your business (no design needed)
+
+A new project can start without a screenshot: "Start from your business" in
+the empty chat (`GET /projects/business-options`, `POST
+/projects/:id/from-business`, `src/projects/businessSite.js`) asks for the
+name, the kind of business (restaurant, salon, clinic, shop, agency…), a few
+words about it, the style and the pages, plus optional address, phone,
+WhatsApp, hours, colours and language. The AI plans the pages and writes all
+the text and design for that kind of business, with a contact form that
+really sends to the Inbox, a map and directions when there's an address, and a
+WhatsApp button when there's a number. The details also fill in the SEO
+settings (unless the owner already saved them). Only for a project with no
+site yet (409 `has_versions` otherwise).
+
+Built-in requests like this and "Add a section" pass a short `metadata.label`
+(e.g. "Added: Contact form"); the version shows that instead of the long
+instructions sent to the AI.
+
+## Sections for small businesses, and form messages
+
+"Add a section" in the workspace (`GET /projects/blocks`, `POST
+/projects/:id/blocks` with `{ block, options, ai? }`, `src/forms/blocks.js`)
+adds a ready-made part to the site as an AI edit of its newest version: a
+contact form, booking requests, a menu or price list, a WhatsApp button, a
+map with directions, customer reviews, a newsletter sign-up. Each asks for
+the few details it needs (a WhatsApp number, an address…) and the AI writes
+it in the site's style, in any stack.
+
+Forms really work (`src/forms/formService.js`). Each project gets a form
+address, `<FORMS_PUBLIC_URL>/forms/<token>` (default `<APP_URL>/api`), that
+the generated code posts to (`{ form, page, fields }` as JSON, or a plain
+form post). It's public and open to every website (the sites live on their
+own domains), but it only takes messages: up to 20 fields of 2000
+characters, a hidden `_hp` field that drops bot messages, 5000 kept per
+project, `RATE_LIMIT_FORM_SUBMISSIONS_PER_HOUR` per address, nothing for
+deleted projects. Messages go to the project's Inbox (`GET
+/projects/:id/submissions`, `?form=`, `?before=`; `PATCH …/:id` with
+`{ read }`; `DELETE` needs edit rights). With `RESEND_API_KEY` and
+`FORM_EMAIL_FROM` (resend.com) the project's owner is also emailed each
+message, with "reply" going to the visitor when they gave an email; it can be
+turned off per project (`PUT /projects/:id/forms/email`).
+
+In the workspace preview (a sandboxed page), browsers won't let a form reach
+the app on `localhost`, so the preview hands form posts to the app page,
+which sends them (`Frontend/visual2code/lib/formRelay.ts`). Published sites
+post directly. For forms on published sites to arrive, `FORMS_PUBLIC_URL`
+must be an address the internet can reach.
+
 ## "Does it match?"
 
 `POST /projects/:id/versions/:versionId/design-check` (`versionId` may be

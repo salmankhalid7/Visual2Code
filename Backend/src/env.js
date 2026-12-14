@@ -251,6 +251,7 @@ export function readEnv(source = process.env) {
       publishPerHour: int("RATE_LIMIT_PUBLISH_PER_HOUR", 30, { min: 1 }),
       shareViewsPerMinute: int("RATE_LIMIT_SHARE_VIEWS_PER_MINUTE", 120, { min: 1 }),
       shareCommentsPerHour: int("RATE_LIMIT_SHARE_COMMENTS_PER_HOUR", 30, { min: 1 }),
+      formSubmissionsPerHour: int("RATE_LIMIT_FORM_SUBMISSIONS_PER_HOUR", 20, { min: 1 }),
     }),
 
     // Visual check (src/generation/pipeline.js): render each result in a
@@ -291,6 +292,13 @@ export function readEnv(source = process.env) {
     // The address people use for the app (the frontend): where GitHub sends
     // them back to after authorising.
     appUrl: readString(source, "APP_URL", "http://localhost:3001").replace(/\/+$/, ""),
+    // Where forms on generated sites send their messages (src/forms/): this
+    // API as the world reaches it. Default: the app's address + /api.
+    formsPublicUrl: readString(source, "FORMS_PUBLIC_URL", `${readString(source, "APP_URL", "http://localhost:3001").replace(/\/+$/, "")}/api`).replace(/\/+$/, ""),
+    // Emails about new form messages, through Resend (resend.com). Without
+    // these, messages are only in the project's Inbox.
+    resendApiKey: readString(source, "RESEND_API_KEY", undefined),
+    formEmailFrom: readString(source, "FORM_EMAIL_FROM", undefined),
 
     // Uploaded reference images are stored on local disk under this folder.
     storageDir: readString(source, "STORAGE_DIR", "storage"),

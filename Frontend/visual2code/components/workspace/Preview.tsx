@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { buildStackPreviewAsync, previewRoutes, routeLabel, type PreviewBuild } from "@/lib/preview";
 import { withSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { withCommentLayer, type CommentPin, type CommentPoint } from "@/lib/commentLayer";
+import { sendRelayedForm, withFormRelay } from "@/lib/formRelay";
 import { analyse, applyEdit, instrument, isEditStack, loadEditParser, withEditMode, type Edit } from "@/lib/visualEdit";
 import { VisualInspector } from "./VisualInspector";
 
@@ -111,7 +112,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   const build = useMemo(
     () => {
       if (!debounced || !built) return null;
-      const html = withSiteAssets(built.html, assets);
+      const html = withFormRelay(withSiteAssets(built.html, assets));
       return { ...built, html: hasComments ? withCommentLayer(html) : html };
     },
     [debounced, built, assets, hasComments],
@@ -129,6 +130,11 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       if (data.type === "select" && typeof (data as { id?: unknown }).id === "string") {
         setSelectedId((data as { id: string }).id);
         setEditError(null);
+      }
+      if (data.type === "form-send") {
+        const request = data as unknown as { id?: unknown; url?: unknown; body?: unknown; contentType?: unknown };
+        const frame = frameRef.current;
+        void sendRelayedForm(request).then((answer) => frame?.contentWindow?.postMessage({ source: "v2c-forms", id: request.id, ...answer }, "*"));
       }
       if (data.type === "comment-point") {
         const point = data as unknown as { x?: unknown; y?: unknown; width?: unknown; element?: unknown };
