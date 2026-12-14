@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AiChoice, Job, Version } from "@/lib/api";
+import { VoiceButton } from "./VoiceButton";
 import { AiPicker } from "./AiPicker";
 
 /** A picture or PDF for the next request. `assetId`: already saved (a captured website). */
@@ -318,11 +319,12 @@ export function ChatPanel({
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit(e);
           }}
           onPaste={(e) => addFiles(e.clipboardData.files)}
-          placeholder={isEdit ? "Describe a change, e.g. make the header sticky" : "Optional notes about the design"}
+          placeholder={isEdit ? "Describe a change, e.g. make the header sticky (or press Talk and say it)" : "Optional notes about the design"}
           className="w-full resize-none rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-zinc-300"
         />
         {!blockedReason && <AiPicker needsVision={attachments.length > 0} onChange={setAi} />}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <VoiceButton value={prompt} onChange={setPrompt} disabled={sending || !!job || !!blockedReason} />
           <input
             ref={fileInput}
             type="file"
