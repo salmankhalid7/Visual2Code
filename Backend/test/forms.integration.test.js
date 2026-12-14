@@ -144,3 +144,20 @@ test("starting from a business: SEO details filled, a generation with the form a
   await versions.createProjectVersion({ projectId: project.id, source: "MANUAL_EDIT", files: { "src/App.jsx": "export default () => null;\n", "src/index.css": "" } });
   await assert.rejects(startFromBusiness(access, project.id, { name: "Bloom" }), (e) => e.status === 409 && e.details?.code === "has_versions");
 });
+
+test("translating starts an AI edit of the newest version, and a whole-site translation sets the SEO language", { skip }, async () => {
+  const { startTranslation } = await import("../src/projects/translate.js");
+  const project = await projects.createProject(access, { name: "Translate", stack: "react" });
+  await assert.rejects(startTranslation(access, project.id, { languages: ["ur"] }), (e) => e.status === 409);
+  const v1 = await versions.createProjectVersion({ projectId: project.id, source: "MANUAL_EDIT", files: { "src/App.jsx": "export default () => <h1>Hello</h1>;\n", "src/index.css": "" } });
+  const { job } = await startTranslation(access, project.id, { mode: "replace", languages: ["ur"] });
+  const record = await prisma.generationJob.findUnique({ where: { id: job.id } });
+  assert.equal(record.input.baseVersionId, v1.id);
+  assert.equal(record.input.metadata.label, "Translated into Urdu");
+  assert.match(record.input.prompt, /into Urdu/);
+  const saved = await prisma.project.findUnique({ where: { id: project.id } });
+  assert.equal(saved.settings.seo.language, "ur");
+  await prisma.generationJob.update({ where: { id: job.id }, data: { status: "CANCELLED" } });
+  await prisma.project.update({ where: { id: project.id }, data: { status: "READY" } });
+  await assert.rejects(startTranslation({ ...access, user: other }, project.id, { languages: ["ur"] }), (e) => e.status === 404);
+});

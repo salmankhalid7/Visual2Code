@@ -49,6 +49,7 @@ import { BlocksPanel } from "./BlocksPanel";
 import { InboxPanel } from "./InboxPanel";
 import { BusinessPanel } from "./BusinessPanel";
 import { PhotosPanel } from "./PhotosPanel";
+import { TranslatePanel } from "./TranslatePanel";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -112,6 +113,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [blocksOpen, setBlocksOpen] = useState(false);
   const [businessOpen, setBusinessOpen] = useState(false);
   const [photosOpen, setPhotosOpen] = useState(false);
+  const [translateOpen, setTranslateOpen] = useState(false);
   // Messages from the site's forms: the panel, and how many are unread.
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxUnread, setInboxUnread] = useState(0);
@@ -493,6 +495,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               Add a section
             </button>
           )}
+          {project && canEdit && versions.length > 0 && (
+            <button
+              onClick={() => setTranslateOpen(true)}
+              title="Add languages to your site, or translate it"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Languages
+            </button>
+          )}
           {project && current && (
             <button
               onClick={() => setPhotosOpen(true)}
@@ -761,6 +772,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
 
       {inboxOpen && project && (
         <InboxPanel projectId={projectId} canEdit={canEdit} onUnreadChange={setInboxUnread} onClose={() => setInboxOpen(false)} />
+      )}
+
+      {translateOpen && project && (
+        <TranslatePanel
+          projectId={projectId}
+          blockedReason={job ? "Wait for the AI to finish first." : blockedReason}
+          onStarted={followJob}
+          onClose={() => setTranslateOpen(false)}
+        />
       )}
 
       {photosOpen && current && (

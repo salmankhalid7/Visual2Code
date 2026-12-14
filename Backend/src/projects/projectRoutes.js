@@ -2,6 +2,7 @@ import express, { Router } from "express";
 import { checkDesign } from "../compare/designCheckService.js";
 import { addBlock, listBlocks } from "../forms/blocks.js";
 import { businessOptions, startFromBusiness } from "./businessSite.js";
+import { startTranslation, translationLanguages } from "./translate.js";
 import { fillPlaceholders, listImages, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
@@ -79,6 +80,10 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   router.get("/blocks", (req, res) => {
     res.json({ data: listBlocks() });
   });
+  // One-click translations: the languages to pick from.
+  router.get("/languages", (req, res) => {
+    res.json({ data: translationLanguages() });
+  });
   // "Start from your business": the kinds of business and styles to pick from.
   router.get("/business-options", (req, res) => {
     res.json({ data: businessOptions() });
@@ -152,6 +157,10 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   });
   router.post("/:projectId/photos/replace", async (req, res) => {
     res.status(201).json({ data: await replaceImage(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.post("/:projectId/translate", generationLimit, async (req, res) => {
+    const { job, created } = await startTranslation(accessFrom(req), req.params.projectId, req.body);
+    res.status(created ? 202 : 200).json({ data: job });
   });
   router.post("/:projectId/from-business", generationLimit, async (req, res) => {
     const { job, created } = await startFromBusiness(accessFrom(req), req.params.projectId, req.body);

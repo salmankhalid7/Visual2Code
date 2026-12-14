@@ -621,6 +621,25 @@ Built-in requests like this and "Add a section" pass a short `metadata.label`
 (e.g. "Added: Contact form"); the version shows that instead of the long
 instructions sent to the AI.
 
+## One-click translations
+
+"Languages" in the workspace (`GET /projects/languages`, `POST
+/projects/:id/translate` with `{ mode, languages, from? }`,
+`src/projects/translate.js`) is an AI edit of the newest version:
+
+- `add` (up to 6 languages): the text moves into one translations file with
+  a small `t(key)` helper (no i18n library), a language switcher in the
+  header shows each language in its own name, the choice is remembered, and a
+  first visit uses the browser's language when the site has it.
+- `replace` (one language): all the text is translated in place, and the SEO
+  language is set to it (unless the owner set SEO by hand).
+
+Either way: natural translation for local customers; names, addresses,
+phone numbers and prices stay; form field names sent to the Inbox stay the
+same; Urdu, Arabic, Persian and Hebrew get `dir="rtl"` and a mirrored layout;
+scripts the site's font may lack (Urdu Nastaliq, Devanagari, Bengali, Thai,
+Chinese, Japanese, Korean…) get a matching Google font.
+
 ## Real photos instead of placeholders
 
 The AI writes placeholder images that say what belongs there

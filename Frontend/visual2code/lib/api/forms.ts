@@ -45,3 +45,9 @@ export const getBusinessOptions = async () => (await apiFetch<Data<BusinessOptio
 /** Builds a whole first site from the business's details (followed like any generation). */
 export const startFromBusiness = async (projectId: string, details: BusinessDetails, ai?: { provider: string; model?: string } | null) =>
   (await apiFetch<Data<Job>>(`/projects/${projectId}/from-business`, { method: "POST", body: JSON.stringify({ ...details, ...(ai ? { ai } : {}) }) })).data;
+
+/** One-click translations. */
+export type SiteLanguage = { code: string; name: string; native: string; rtl: boolean };
+export const listSiteLanguages = async () => (await apiFetch<Data<SiteLanguage[]>>("/projects/languages")).data;
+export const translateSite = async (projectId: string, input: { mode: "add" | "replace"; languages: string[]; from?: string }, ai?: { provider: string; model?: string } | null) =>
+  (await apiFetch<Data<Job>>(`/projects/${projectId}/translate`, { method: "POST", body: JSON.stringify({ ...input, ...(ai ? { ai } : {}) }) })).data;
