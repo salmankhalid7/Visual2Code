@@ -7,6 +7,9 @@ const nextConfig: NextConfig = {
   /* config options here */
   experimental: {
     agentFeedback: true,
+    // Some API calls take a while (taking pictures of a website, comparing a
+    // page with its design): don't cut them off at the default 30 seconds.
+    proxyTimeout: 120_000,
   },
   // Proxy same-origin `/api/*` calls to the Express backend, so the browser
   // never makes a cross-origin request and the backend needs no CORS config.

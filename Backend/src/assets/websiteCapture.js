@@ -131,9 +131,8 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
 
   const browser = await launchBrowser(executablePath, browserArgs);
   try {
-    const shots = [];
-    let info = null;
-    for (const [viewport, size] of Object.entries(VIEWPORTS)) {
+    // Desktop and phone at the same time: a heavy site takes long enough once.
+    const captured = await Promise.all(Object.entries(VIEWPORTS).map(async ([viewport, size]) => {
       const context = await browser.newContext({
         viewport: size,
         deviceScaleFactor: 1,
@@ -152,7 +151,7 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
         page.setDefaultTimeout(timeoutMs);
         let response;
         try {
-          response = await page.goto(url, { waitUntil: "load", timeout: timeoutMs });
+          response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
         } catch (error) {
           if (/ERR_BLOCKED_BY_CLIENT/.test(error?.message ?? "")) throw new CaptureError("That website can't be reached, or isn't a public website.");
           if (/Timeout/i.test(error?.message ?? "")) throw new CaptureError("The website took too long to load. Try again, or upload screenshots instead.");
@@ -160,38 +159,38 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
         }
         if (!response) throw new CaptureError("The website couldn't be opened. Check the address.");
         if (response.status() >= 400) throw new CaptureError(`The website answered with an error (${response.status()}). Check the address.`);
-        // Let late content arrive, and scroll down once so lazy images load.
-        await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+        // Let images and late content arrive (but not forever), and scroll
+        // down once so lazy images load.
+        await page.waitForLoadState("load", { timeout: 10_000 }).catch(() => {});
+        await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
         await page.evaluate(async (max) => {
           const step = window.innerHeight;
           for (let y = 0; y < Math.min(document.documentElement.scrollHeight, max); y += step) {
             window.scrollTo(0, y);
-            await new Promise((r) => setTimeout(r, 120));
+            await new Promise((r) => setTimeout(r, 100));
           }
           window.scrollTo(0, 0);
         }, MAX_CAPTURE_HEIGHT).catch(() => {});
-        await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
+        await page.waitForLoadState("networkidle", { timeout: 2000 }).catch(() => {});
         await page.waitForTimeout(300);
 
         const fullHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)).catch(() => size.height);
         const height = Math.max(size.height, Math.min(fullHeight, MAX_CAPTURE_HEIGHT));
         const jpeg = await page.screenshot({ type: "jpeg", quality: 75, fullPage: true, clip: { x: 0, y: 0, width: size.width, height }, animations: "disabled" });
-        shots.push({ viewport, width: size.width, height, cut: fullHeight > MAX_CAPTURE_HEIGHT, jpeg });
-
-        if (!info) {
-          const read = await page.evaluate(() => ({ title: document.title || "", text: document.body?.innerText ?? "" })).catch(() => ({ title: "", text: "" }));
-          const text = read.text.replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();
-          info = {
-            finalUrl: page.url(),
-            title: read.title.trim().slice(0, 200),
-            text: text.slice(0, MAX_PAGE_TEXT),
-            textTruncated: text.length > MAX_PAGE_TEXT,
-          };
-        }
+        const shot = { viewport, width: size.width, height, cut: fullHeight > MAX_CAPTURE_HEIGHT, jpeg };
+        if (viewport !== "desktop") return { shot };
+        const read = await page.evaluate(() => ({ title: document.title || "", text: document.body?.innerText ?? "" })).catch(() => ({ title: "", text: "" }));
+        const text = read.text.replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();
+        return {
+          shot,
+          info: { finalUrl: page.url(), title: read.title.trim().slice(0, 200), text: text.slice(0, MAX_PAGE_TEXT), textTruncated: text.length > MAX_PAGE_TEXT },
+        };
       } finally {
         await context.close().catch(() => {});
       }
-    }
+    }));
+    const info = captured.find((c) => c.info)?.info;
+    const shots = captured.map((c) => c.shot);
     return { url, ...info, shots };
   } finally {
     await browser.close().catch(() => {});
