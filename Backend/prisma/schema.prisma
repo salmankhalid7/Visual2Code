@@ -30,6 +30,7 @@ model User {
   auditEvents        AuditEvent[]
   aiCredentials      AiCredential[]   @relation("PersonalAiCredentials")
   addedAiCredentials AiCredential[]   @relation("AiCredentialAddedBy")
+  chatgptConnection  ChatgptConnection?
   githubConnection   GithubConnection?
   vercelConnection   VercelConnection?
   linkedRepositories ProjectRepository[]
@@ -575,4 +576,42 @@ model SiteVisit {
   createdAt DateTime @default(now())
 
   @@index([projectId, createdAt])
+}
+
+// "Connect ChatGPT" (src/ai/chatgpt/): a person's own ChatGPT plan, used for
+// their AI requests through OpenAI's Sign in with ChatGPT. One per person.
+model ChatgptConnection {
+  id     String @id @default(uuid()) @db.Uuid
+  userId Int    @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The ChatGPT account (from the verified ID token).
+  subject String
+  email   String?
+  name    String?
+
+  clientId String
+  // Access, refresh and ID tokens, encrypted like AI keys. Empty once OpenAI
+  // ends the grant (then the person signs in again).
+  encryptedTokens String?
+  scopes          String
+  // Whether the person allowed plan usage (scope chatgpt.tokens.use.direct).
+  planUsage       Boolean
+  accessExpiresAt DateTime?
+
+  // The models this account may use ({ slug, displayName }), in OpenAI's order.
+  models          Json      @default("[]") @db.JsonB
+  modelsCheckedAt DateTime?
+
+  // "active", "limited" (plan limit reached), "signin" (sign in again) or
+  // "not_eligible", with a message in plain words.
+  status        String    @default("active")
+  statusMessage String?
+  statusAt      DateTime?
+
+  // When the person saw "You're using your ChatGPT plan" and pressed Got it.
+  noticeSeenAt DateTime?
+  lastUsedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 }

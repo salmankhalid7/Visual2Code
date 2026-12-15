@@ -17,7 +17,11 @@ export type AiProvider = {
   /** Whether a key is connected, so generations can use it. */
   available: boolean;
   /** Whose key: the workspace's own, the platform's, or the demo. */
-  keySource: "workspace" | "platform" | "demo" | null;
+  keySource: "workspace" | "platform" | "demo" | "chatgpt_plan" | null;
+  /** "chatgpt": connected by signing in with ChatGPT (the person's own plan), not a key. */
+  connectWith?: "chatgpt";
+  status?: "active" | "limited" | "signin" | "not_eligible" | null;
+  statusMessage?: string | null;
   /** e.g. "sk-…a1b2" for the workspace's own key; never the key itself. */
   keyHint: string | null;
   defaultModel: string | null;

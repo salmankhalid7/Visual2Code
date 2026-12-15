@@ -113,7 +113,7 @@ export function AiPicker({
         {providers.map((provider) => (
           <optgroup
             key={provider.id}
-            label={`${provider.label} (${provider.company})${provider.keySource === "workspace" ? " · your key" : ""}`}
+            label={`${provider.label} (${provider.company})${provider.keySource === "workspace" ? " · your key" : provider.keySource === "chatgpt_plan" ? " · your plan" : ""}`}
           >
             {provider.models.map((model) => (
               <option key={model.id} value={`${provider.id}::${model.id}`} disabled={blind(model)}>
@@ -126,6 +126,16 @@ export function AiPicker({
           </optgroup>
         ))}
       </select>
+      {choice?.provider === "chatgpt" && (
+        <span className="shrink-0 text-xs text-zinc-500">
+          Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" className="underline">Manage usage</a>
+        </span>
+      )}
+      {providers.find((p) => p.id === "chatgpt")?.status === "limited" && choice?.provider !== "chatgpt" && (
+        <span className="shrink-0 text-xs text-amber-700 dark:text-amber-400">
+          ChatGPT plan limit reached · <Link href="/settings/ai" className="underline">details</Link>
+        </span>
+      )}
       {selected && blind(selected) && (
         <span role="alert" className="shrink-0 text-xs text-amber-700 dark:text-amber-400">can’t read images</span>
       )}

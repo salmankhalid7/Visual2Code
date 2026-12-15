@@ -88,7 +88,7 @@ export type VersionMeta = {
   /** Estimated AI cost in micro-dollars (1 USD = 1,000,000); null = unknown price. */
   costMicros?: number | null;
   /** Whose key paid: the platform's, the workspace's own, or the free demo. */
-  keySource?: "platform" | "workspace" | "demo";
+  keySource?: "platform" | "workspace" | "demo" | "chatgpt_plan";
   /** Set on ROLLBACK versions. */
   restoredFromId?: string;
   restoredFromNumber?: number;

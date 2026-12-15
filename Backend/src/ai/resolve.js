@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { env } from "../env.js";
-import { badRequest } from "../lib/httpError.js";
+import { badRequest, httpError } from "../lib/httpError.js";
 import { permanentProviderError } from "./errors.js";
 import { AI_PROVIDERS, catalogEntry, catalogModel, isValidModelId } from "./catalog.js";
 import { createProviderClient } from "./index.js";
@@ -32,6 +32,8 @@ export function platformKey(provider, config = env) {
 /** Where a provider's key would come from: "workspace", "platform" or null. */
 export function keySource(provider, { config = env, connected } = {}) {
   if (provider === "mock") return includeMock(config) ? "demo" : null;
+  // The person's own ChatGPT plan, signed in with ChatGPT (src/ai/chatgpt/).
+  if (provider === "chatgpt") return config.chatgpt?.clientId && connected?.has("chatgpt") ? "chatgpt_plan" : null;
   if (!catalogEntry(provider)) return null;
   if (connected?.has(provider)) return "workspace";
   return platformKey(provider, config) ? "platform" : null;
@@ -49,11 +51,16 @@ export function isProviderAvailable(provider, options = {}) {
  */
 export function defaultChoice({ config = env, connected } = {}) {
   const ids = Object.keys(AI_PROVIDERS);
+  const plan = connected?.get("chatgpt");
+  const usePlan = isProviderAvailable("chatgpt", { config, connected }) && plan.status === "active" && plan.defaultModel;
   const provider = ids.find((id) => connected?.has(id))
+    // Then the person's own ChatGPT plan (free for this app), unless it's paused.
+    ?? (usePlan ? "chatgpt" : null)
     ?? (isProviderAvailable(config.aiProvider, { config, connected }) ? config.aiProvider : null)
     ?? ids.find((id) => isProviderAvailable(id, { config, connected }))
     ?? (includeMock(config) ? "mock" : null);
   if (!provider) return null;
+  if (provider === "chatgpt") return { provider, model: plan.defaultModel };
   const model = provider === config.aiProvider && config.aiModel && !connected?.has(provider)
     ? config.aiModel
     : catalogEntry(provider, { includeMock: true }).defaultModel;
@@ -75,9 +82,15 @@ export function resolveAiChoice(requested, { hasImages = false, config = env, co
     const entry = catalogEntry(requested.provider, { includeMock: includeMock(config) });
     if (!entry) throw badRequest(`Unknown AI provider "${String(requested.provider).slice(0, 40)}"`);
     if (!isProviderAvailable(requested.provider, { config, connected })) {
-      throw badRequest(`${entry.label} isn't connected. Connect a ${entry.company} API key to use it.`);
+      throw badRequest(requested.provider === "chatgpt"
+        ? "ChatGPT isn't connected. Connect ChatGPT in AI settings to use your plan."
+        : `${entry.label} isn't connected. Connect a ${entry.company} API key to use it.`);
     }
-    const model = requested.model ?? entry.defaultModel;
+    const plan = requested.provider === "chatgpt" ? connected.get("chatgpt") : null;
+    if (plan && plan.status !== "active") {
+      throw httpError(409, plan.statusMessage ?? "Your ChatGPT plan can't be used right now.", { code: `chatgpt_${plan.status}` });
+    }
+    const model = requested.model ?? plan?.defaultModel ?? entry.defaultModel;
     if (!model) throw badRequest(`Pick a ${entry.label} model to use.`);
     if (!isValidModelId(model)) throw badRequest("That model name isn't valid");
     choice = { provider: requested.provider, model };
@@ -97,6 +110,7 @@ export function resolveAiChoice(requested, { hasImages = false, config = env, co
     ...choice,
     keySource: source,
     ...(source === "workspace" ? { credentialId: connected.get(choice.provider).credentialId } : {}),
+    ...(source === "chatgpt_plan" ? { connectionId: connected.get("chatgpt").connectionId } : {}),
   };
 }
 
@@ -111,6 +125,21 @@ const clients = new Map();
 export async function providerForJob(input, { config = env, loadKey } = {}) {
   const choice = input?.ai?.provider ? input.ai : defaultChoice({ config });
   if (!choice) throw permanentProviderError("No AI provider is available");
+
+  // The person's own ChatGPT plan: a fresh client each run (tokens refresh).
+  if (choice.keySource === "chatgpt_plan") {
+    const { chatgptAccessToken, chatgptFetch, markChatgptStatus } = await import("./chatgpt/chatgptService.js");
+    const { createChatgptProvider } = await import("./providers/chatgpt.js");
+    if (!config.chatgpt?.clientId || !choice.connectionId) throw permanentProviderError("Using a ChatGPT plan is switched off. Pick another AI.");
+    return createChatgptProvider({
+      model: choice.model,
+      baseUrl: config.chatgpt.apiBaseUrl,
+      timeoutMs: config.aiTimeoutMs,
+      getToken: ({ force } = {}) => chatgptAccessToken(choice.connectionId, { config, force }),
+      report: (status) => markChatgptStatus(choice.connectionId, status),
+      fetchImpl: chatgptFetch,
+    });
+  }
 
   let apiKey = null;
   if (choice.keySource === "workspace") {
@@ -151,6 +180,7 @@ export async function providerForJob(input, { config = env, loadKey } = {}) {
  */
 export function describeProviders({ config = env, connected } = {}) {
   const entries = Object.entries(AI_PROVIDERS);
+  if (config.chatgpt?.clientId) entries.push(["chatgpt", catalogEntry("chatgpt")]);
   if (includeMock(config)) entries.push(["mock", catalogEntry("mock", { includeMock: true })]);
   return {
     default: defaultChoice({ config, connected }),
@@ -165,9 +195,15 @@ export function describeProviders({ config = env, connected } = {}) {
         available: source !== null,
         // "workspace": your own key; "platform": provided by Visual2Code; "demo".
         keySource: source,
-        keyHint: source === "workspace" ? connected.get(id).keyHint : null,
-        defaultModel: entry.defaultModel,
-        models: entry.models,
+        keyHint: source === "workspace" || source === "chatgpt_plan" ? connected.get(id).keyHint : null,
+        defaultModel: id === "chatgpt" ? connected?.get("chatgpt")?.defaultModel ?? null : entry.defaultModel,
+        models: id === "chatgpt" ? connected?.get("chatgpt")?.models ?? [] : entry.models,
+        // "Connect ChatGPT" signs in instead of taking a key.
+        ...(id === "chatgpt" ? {
+          connectWith: "chatgpt",
+          status: connected?.get("chatgpt")?.status ?? null,
+          statusMessage: connected?.get("chatgpt")?.statusMessage ?? null,
+        } : {}),
       };
     }),
   };

@@ -296,6 +296,24 @@ export function readEnv(source = process.env) {
     // The address people use for the app (the frontend): where GitHub sends
     // them back to after authorising.
     appUrl: readString(source, "APP_URL", "http://localhost:3001").replace(/\/+$/, ""),
+    // "Connect ChatGPT" (src/ai/chatgpt/): OpenAI's Sign in with ChatGPT,
+    // so people use their own ChatGPT plan. Off until CHATGPT_CLIENT_ID is set
+    // (OpenAI approves hosted apps first). The callback to register with
+    // OpenAI is <APP_URL>/api/chatgpt/callback unless CHATGPT_REDIRECT_URL says otherwise.
+    chatgpt: {
+      clientId: readString(source, "CHATGPT_CLIENT_ID", undefined),
+      redirectUrl: readString(source, "CHATGPT_REDIRECT_URL", `${readString(source, "APP_URL", "http://localhost:3001").replace(/\/+$/, "")}/api/chatgpt/callback`),
+      issuer: readString(source, "CHATGPT_ISSUER", "https://auth.openai.com").replace(/\/+$/, ""),
+      authorizeUrl: readString(source, "CHATGPT_AUTHORIZE_URL", "https://auth.openai.com/api/accounts/authorize"),
+      tokenUrl: readString(source, "CHATGPT_TOKEN_URL", "https://auth.openai.com/api/accounts/oauth/token"),
+      jwksUrl: readString(source, "CHATGPT_JWKS_URL", "https://auth.openai.com/.well-known/jwks.json"),
+      discoveryUrl: readString(source, "CHATGPT_DISCOVERY_URL", "https://auth.openai.com/.well-known/openid-configuration"),
+      apiBaseUrl: readString(source, "CHATGPT_API_BASE_URL", "https://api.openai.com/v1").replace(/\/+$/, ""),
+      resource: readString(source, "CHATGPT_RESOURCE", "https://api.openai.com/v1"),
+      // Names this app to OpenAI (ext_agent_host_id).
+      hostId: readString(source, "CHATGPT_HOST_ID", "visual2code-web"),
+      usageUrl: readString(source, "CHATGPT_USAGE_URL", "https://chatgpt.com/settings/usage"),
+    },
     // Where forms on generated sites send their messages (src/forms/): this
     // API as the world reaches it. Default: the app's address + /api.
     formsPublicUrl: readString(source, "FORMS_PUBLIC_URL", `${readString(source, "APP_URL", "http://localhost:3001").replace(/\/+$/, "")}/api`).replace(/\/+$/, ""),

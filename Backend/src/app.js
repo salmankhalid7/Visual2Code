@@ -1,3 +1,4 @@
+import { createChatgptCallbackRouter } from './ai/chatgpt/chatgptRoutes.js';
 import express from 'express';
 import { clerkAuth, requireUser } from './auth/currentUser.js';
 import { clerkWebhookRouter } from './auth/clerkWebhooks.js';
@@ -95,6 +96,9 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     app.use('/github/callback', createGithubCallbackRouter());
 
     app.use('/vercel/callback', createVercelCallbackRouter());
+
+    // OpenAI's redirect after "Connect ChatGPT" (the one-time state names the person).
+    app.use('/chatgpt/callback', createChatgptCallbackRouter());
 
     // A project's read-only share link: public (the token is the secret), limited per address.
     app.use('/share', rateLimit(limiter, [

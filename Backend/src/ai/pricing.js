@@ -15,7 +15,8 @@ import { listLiveModels } from "./liveModels.js";
 export async function priceFor(provider, model, { config = env, liveModels = listLiveModels } = {}) {
   const override = config.aiPriceOverrides?.[`${provider}/${model}`];
   if (override) return override;
-  if (provider === "mock") return { input: 0, output: 0 };
+  // The demo, and the person's own ChatGPT plan, cost this app nothing.
+  if (provider === "mock" || provider === "chatgpt") return { input: 0, output: 0 };
   const known = catalogModel(provider, model)?.price;
   if (known) return known;
   if (provider === "openrouter") {

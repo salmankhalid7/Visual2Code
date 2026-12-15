@@ -14,6 +14,7 @@ import {
 import { listLiveModels } from "./liveModels.js";
 import { describeProviders } from "./resolve.js";
 import { modelRanking, pickRecommended } from "../compare/recommend.js";
+import { addChatgptRoutes } from "./chatgpt/chatgptRoutes.js";
 
 const pass = (req, res, next) => next();
 
@@ -46,6 +47,11 @@ export function createAiRouter({ keyCheckLimit = pass } = {}) {
   // when it has one (cached ten minutes).
   router.get("/providers/:provider/models", async (req, res) => {
     const access = accessFrom(req);
+    // A ChatGPT plan's models come from the person's own account.
+    if (req.params.provider === "chatgpt") {
+      res.json({ data: (await workspaceCredentialIds(access)).get("chatgpt")?.models ?? [] });
+      return;
+    }
     const own = (await workspaceCredentialIds(access)).get(req.params.provider);
     let apiKey;
     if (own) {
@@ -74,6 +80,9 @@ export function createAiRouter({ keyCheckLimit = pass } = {}) {
     await deleteCredential(accessFrom(req), req.params.provider);
     res.status(204).end();
   });
+
+  // "Connect ChatGPT": the person's own ChatGPT plan (src/ai/chatgpt/).
+  addChatgptRoutes(router, { connectLimit: keyCheckLimit });
 
   return router;
 }

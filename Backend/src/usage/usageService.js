@@ -116,7 +116,8 @@ export async function assertWithinBudget(access, ai, { config = env, now = new D
 
 /** Pure: why `ai` may not start a run under `status`, or null. */
 export function budgetProblem(status, ai) {
-  if (!ai || ai.provider === "mock") return null;
+  // The demo is free, and a person's own ChatGPT plan isn't this workspace's spending.
+  if (!ai || ai.provider === "mock" || ai.keySource === "chatgpt_plan") return null;
   const resets = new Date(status.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
 
   const { limitMicros: ownLimit, spentMicros: total } = status.workspaceLimit;

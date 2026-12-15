@@ -67,6 +67,20 @@ export const AI_PROVIDERS = Object.freeze({
   },
 });
 
+/**
+ * The person's own ChatGPT plan ("Connect ChatGPT", src/ai/chatgpt/): no
+ * key; the models come from their account. Shown only when the app has a
+ * Sign in with ChatGPT client id.
+ */
+export const CHATGPT_PROVIDER = Object.freeze({
+  label: "ChatGPT plan",
+  company: "OpenAI",
+  description: "Use your own ChatGPT Plus or Pro plan: sign in with ChatGPT, no API key needed.",
+  keyUrl: null,
+  defaultModel: null,
+  models: [],
+});
+
 /** Development only: the built-in sample generator that needs no key. */
 export const MOCK_PROVIDER = Object.freeze({
   label: "Demo",
@@ -89,6 +103,7 @@ export function isValidModelId(id) {
 
 export function catalogEntry(providerId, { includeMock = false } = {}) {
   if (providerId === "mock") return includeMock ? MOCK_PROVIDER : null;
+  if (providerId === "chatgpt") return CHATGPT_PROVIDER;
   return Object.hasOwn(AI_PROVIDERS, providerId) ? AI_PROVIDERS[providerId] : null;
 }
 

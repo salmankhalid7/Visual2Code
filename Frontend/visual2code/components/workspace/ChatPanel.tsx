@@ -41,6 +41,7 @@ function stageFor(job: Job): string {
 function costLabel(version: Version): string | null {
   const { costMicros, keySource } = version.meta ?? {};
   if (keySource === "demo" || costMicros === undefined) return null;
+  if (keySource === "chatgpt_plan") return "on your ChatGPT plan";
   if (costMicros === null) return "AI cost unknown";
   const usd = costMicros / 1_000_000;
   const amount = usd > 0 && usd < 0.01 ? "<$0.01" : `≈ $${usd.toFixed(2)}`;

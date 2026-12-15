@@ -14,6 +14,7 @@ import {
   type AiProviders,
 } from "@/lib/api";
 import { AppHeader } from "./AppHeader";
+import { ChatgptCard } from "./ChatgptConnect";
 
 /** How to get a key, per provider, in plain steps. */
 const KEY_STEPS: Record<string, string[]> = {
@@ -83,7 +84,8 @@ function Settings() {
     void load();
   }, [load]);
 
-  const providers = info?.providers.filter((p) => p.id !== "mock") ?? [];
+  // ChatGPT plans connect by signing in (their own card, above the keys).
+  const providers = info?.providers.filter((p) => p.id !== "mock" && p.id !== "chatgpt") ?? [];
 
   return (
     <main className="mx-auto w-full max-w-3xl px-4 py-10">
@@ -113,6 +115,7 @@ function Settings() {
       {!info && !error && <p className="mt-8 text-sm text-zinc-500">Loading…</p>}
 
       <ul className="mt-8 space-y-4">
+        <ChatgptCard />
         {providers.map((provider) => (
           <ProviderCard
             key={provider.id}

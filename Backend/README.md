@@ -621,6 +621,54 @@ Built-in requests like this and "Add a section" pass a short `metadata.label`
 (e.g. "Added: Contact form"); the version shows that instead of the long
 instructions sent to the AI.
 
+## Connect ChatGPT (use your own ChatGPT plan)
+
+People who pay for ChatGPT Plus or Pro can run their generations on their
+own plan, through OpenAI's **Sign in with ChatGPT** with plan usage
+(`src/ai/chatgpt/`, `src/ai/providers/chatgpt.js`). No API key; this app pays
+nothing for those runs.
+
+**Switching it on.** OpenAI approves hosted apps first: join the waitlist
+(see OpenAI's "Request a client ID" developer docs). Once approved, create the
+OAuth app in the OpenAI Platform (OAuth apps), register the callback
+`<APP_URL>/api/chatgpt/callback`, submit it for review and publish it, then
+set `CHATGPT_CLIENT_ID` (and `AI_KEYS_ENCRYPTION_KEY`, used to encrypt the
+tokens). Without a client id nothing is shown. All OpenAI addresses can be
+changed with `CHATGPT_*` variables (see `.env.example`).
+
+**How it works.**
+- "Sign in with ChatGPT" on Connect an AI (`POST /ai/chatgpt/connect`) sends
+  the person to OpenAI with PKCE (S256), a one-time state (kept in Redis for 10
+  minutes and in a cookie on the browser) and a nonce, asking for
+  `openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`.
+- OpenAI returns to `GET /chatgpt/callback`: the code is exchanged, the ID
+  token's signature (OpenAI's JWKS), issuer, audience, expiry and nonce are
+  checked, and the tokens are stored encrypted on a `ChatgptConnection`
+  (one per person: each teammate connects their own ChatGPT).
+  Without the plan-usage permission the result is `no_plan`.
+- The person's models come from `GET /v1/models`. Generations, edits, Ideas
+  and translations can pick "ChatGPT plan" (it's also the default after
+  workspace keys). They call `POST /v1/responses` with `store: false` and
+  streaming, as OpenAI requires. The system prompt goes in `instructions`,
+  and there are no output-token or temperature fields.
+- Access tokens are refreshed before they expire. Refreshes are serialized
+  across servers with a Redis lock, because refresh tokens rotate. When the
+  refresh error is terminal (for example `refresh_token_invalidated`), the
+  tokens are dropped and the person is asked to sign in again.
+- Plan errors become plain messages: `subscription_sharing_usage_limit_exceeded`
+  pauses the plan ("limited", with Manage usage as the main action, until "I
+  have usage again"), `user_not_eligible` explains it, busy errors are
+  retried, and a turned-down token is refreshed once.
+- Usage is recorded at $0 with key source `chatgpt_plan`, and the
+  workspace's spending limit doesn't block it.
+- Disconnecting revokes the refresh token at OpenAI (its discovery
+  document's `revocation_endpoint`) and deletes the connection.
+- The UI follows OpenAI's guidelines: a "Sign in with ChatGPT" button
+  (`data-oai-siwc-button`), a one-time "You're using your ChatGPT plan"
+  confirmation, "Using ChatGPT plan · Manage usage" where it's used, and a
+  "Learn more" link to OpenAI's help article. Before launch, check your
+  pricing page lists which plans work, as OpenAI asks.
+
 ## Figma import
 
 "From Figma" in the composer (`POST /projects/:id/assets/from-figma` with

@@ -58,10 +58,17 @@ export async function workspaceCredentialIds(access) {
     where: { workspace: workspaceOf(access).workspace, provider: { not: "figma" } },
     select: { id: true, provider: true, keyHint: true },
   });
-  return new Map(rows.map((row) => [row.provider, { credentialId: row.id, keyHint: row.keyHint }]));
+  const connected = new Map(rows.map((row) => [row.provider, { credentialId: row.id, keyHint: row.keyHint }]));
+  // The person's own ChatGPT plan, when they connected it (it's theirs, not the workspace's).
+  const { chatgptConnectionEntry } = await import("./chatgpt/chatgptService.js");
+  const chatgpt = await chatgptConnectionEntry(access);
+  if (chatgpt) connected.set("chatgpt", chatgpt);
+  return connected;
 }
 
 function requireProvider(provider) {
+  // ChatGPT plans connect by signing in (src/ai/chatgpt/), never with a key.
+  if (provider === "chatgpt") throw badRequest("ChatGPT plans connect with \"Connect ChatGPT\", not an API key.");
   const entry = catalogEntry(provider);
   if (!entry) throw notFound("Unknown AI provider");
   return entry;
