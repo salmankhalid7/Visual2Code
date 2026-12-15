@@ -829,7 +829,11 @@ export async function findVersionWithFiles(projectId, versionId) {
  * public/assets/, and a README. A ZIP download and a push to GitHub both
  * use this, so a repository deploys exactly like the download.
  */
-export async function buildExportEntries(project, version) {
+/**
+ * `pageScript`: HTML added to every page before </head> (the visitor counter
+ * on published sites; downloads don't get it).
+ */
+export async function buildExportEntries(project, version, { pageScript = null } = {}) {
   const projectId = project.id;
   const files = Object.fromEntries(version.files.map((file) => [file.path, file.content]));
 
@@ -876,6 +880,12 @@ export async function buildExportEntries(project, version) {
       files[filePath] = addFontsToPage(files[filePath], assets, { inline: false });
     }
     files[`public/assets/${FONTS_CSS_FILE}`] = `${fontsCss}\n`;
+  }
+
+  if (pageScript) {
+    for (const filePath of Object.keys(files).filter((p) => /^[^/]+\.html$/.test(p))) {
+      if (typeof files[filePath] === "string") files[filePath] = /<\/head>/i.test(files[filePath]) ? files[filePath].replace(/<\/head>/i, `${pageScript}</head>`) : `${pageScript}${files[filePath]}`;
+    }
   }
 
   const entries = Object.entries(files).map(([filePath, content]) => ({ path: filePath, content }));

@@ -50,6 +50,9 @@ import { InboxPanel } from "./InboxPanel";
 import { BusinessPanel } from "./BusinessPanel";
 import { PhotosPanel } from "./PhotosPanel";
 import { TranslatePanel } from "./TranslatePanel";
+import { StatsPanel } from "./StatsPanel";
+import { SuggestionsPanel } from "./SuggestionsPanel";
+import { BrandPanel } from "./BrandPanel";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -114,6 +117,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [businessOpen, setBusinessOpen] = useState(false);
   const [photosOpen, setPhotosOpen] = useState(false);
   const [translateOpen, setTranslateOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [ideasOpen, setIdeasOpen] = useState(false);
+  const [brandOpen, setBrandOpen] = useState(false);
   // Messages from the site's forms: the panel, and how many are unread.
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxUnread, setInboxUnread] = useState(0);
@@ -495,6 +501,24 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               Add a section
             </button>
           )}
+          {project && (
+            <button
+              onClick={() => setBrandOpen(true)}
+              title="Your colours and fonts, made from your logo"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Brand
+            </button>
+          )}
+          {project && canEdit && current && (
+            <button
+              onClick={() => setIdeasOpen(true)}
+              title="The AI looks at your site and suggests improvements"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              ✨ Ideas
+            </button>
+          )}
           {project && canEdit && versions.length > 0 && (
             <button
               onClick={() => setTranslateOpen(true)}
@@ -511,6 +535,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
               Photos
+            </button>
+          )}
+          {project && versions.length > 0 && (
+            <button
+              onClick={() => setStatsOpen(true)}
+              title="How many people visit your published site"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Visitors
             </button>
           )}
           {project && versions.length > 0 && (
@@ -772,6 +805,33 @@ function WorkspaceView({ projectId }: { projectId: string }) {
 
       {inboxOpen && project && (
         <InboxPanel projectId={projectId} canEdit={canEdit} onUnreadChange={setInboxUnread} onClose={() => setInboxOpen(false)} />
+      )}
+
+      {brandOpen && project && (
+        <BrandPanel
+          projectId={projectId}
+          images={loadedAssets.filter((a) => a.kind === "IMAGE")}
+          canEdit={canEdit}
+          blockedReason={job ? "Wait for the AI to finish first." : versions.length === 0 ? "Generate the site first, then apply the kit (saving works now)." : dirty ? "Save or discard your code changes first." : blockedReason}
+          onAssetsChange={(asset) => setProject((p) => (p ? { ...p, assets: [...p.assets, asset] } : p))}
+          onStarted={followJob}
+          onClose={() => setBrandOpen(false)}
+        />
+      )}
+
+      {ideasOpen && current && (
+        <SuggestionsPanel
+          projectId={projectId}
+          versionId={current.id}
+          versionNumber={current.number}
+          blockedReason={job ? "Wait for the AI to finish first." : dirty ? "Save or discard your code changes first." : blockedReason}
+          onApply={(prompt) => startEdit(prompt, [])}
+          onClose={() => setIdeasOpen(false)}
+        />
+      )}
+
+      {statsOpen && project && (
+        <StatsPanel projectId={projectId} canEdit={canEdit} onClose={() => setStatsOpen(false)} />
       )}
 
       {translateOpen && project && (

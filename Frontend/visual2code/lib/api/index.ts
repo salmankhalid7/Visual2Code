@@ -6,3 +6,6 @@ export * from "./deploy";
 export * from "./lifecycle";
 export * from "./forms";
 export * from "./photos";
+export * from "./stats";
+export * from "./suggest";
+export * from "./brand";

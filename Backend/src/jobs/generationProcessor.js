@@ -345,6 +345,7 @@ async function processProjectJob(job, record, provider) {
       signal: controller.signal,
       assets: siteAssets,
       documents,
+      brand: project.settings?.brand ?? null,
       visual: visualCheckFor(images, stack, siteAssets),
       onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),

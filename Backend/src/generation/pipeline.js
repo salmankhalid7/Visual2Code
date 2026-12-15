@@ -14,6 +14,7 @@ import { DEFAULT_STACK } from "../stacks/index.js";
 import { assetReferenceProblems, assetsPromptText } from "../assets/siteAssets.js";
 import { pdfTextNote } from "../assets/pdfPages.js";
 import { websiteTextNote } from "../assets/websiteCapture.js";
+import { brandPromptText } from "../brand/brandService.js";
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -54,6 +55,8 @@ export async function runGeneration({
   // captured websites' text ({ kind: "website", url, title, text }); their
   // pictures are among `images`.
   documents = [],
+  // The project's brand kit (src/brand/): its colours, fonts and logo.
+  brand = null,
   maxContinuations = 2,
   maxRepairs = 1,
 }) {
@@ -68,6 +71,7 @@ export async function runGeneration({
     pdfTextNote(documents.filter((doc) => doc.kind !== "website")),
     websiteTextNote(documents.filter((doc) => doc.kind === "website")),
     assetsPromptText(assets),
+    brandPromptText(brand),
   ].filter(Boolean);
   const checkProject = async (files) => {
     const check = await stack.check(files);

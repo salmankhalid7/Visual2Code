@@ -3,6 +3,9 @@ import { checkDesign } from "../compare/designCheckService.js";
 import { addBlock, listBlocks } from "../forms/blocks.js";
 import { businessOptions, startFromBusiness } from "./businessSite.js";
 import { startTranslation, translationLanguages } from "./translate.js";
+import { getStats, setStatsEnabled } from "../stats/statsService.js";
+import { suggestDesign } from "../suggest/suggestService.js";
+import { applyBrand, brandFromLogo, getBrand, removeBrand, saveBrand } from "../brand/brandService.js";
 import { fillPlaceholders, listImages, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
@@ -157,6 +160,35 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   });
   router.post("/:projectId/photos/replace", async (req, res) => {
     res.status(201).json({ data: await replaceImage(accessFrom(req), req.params.projectId, req.body) });
+  });
+  // Brand kit (src/brand/): colours and fonts from a logo, used by the AI from then on.
+  router.get("/:projectId/brand", async (req, res) => {
+    res.json({ data: await getBrand(accessFrom(req), req.params.projectId) });
+  });
+  router.post("/:projectId/brand/from-logo", exportLimit, async (req, res) => {
+    res.json({ data: await brandFromLogo(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.put("/:projectId/brand", async (req, res) => {
+    res.json({ data: await saveBrand(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.delete("/:projectId/brand", async (req, res) => {
+    await removeBrand(accessFrom(req), req.params.projectId);
+    res.status(204).end();
+  });
+  router.post("/:projectId/brand/apply", generationLimit, async (req, res) => {
+    const { job, created } = await applyBrand(accessFrom(req), req.params.projectId, req.body);
+    res.status(created ? 202 : 200).json({ data: job });
+  });
+  // AI design suggestions for a version (src/suggest/): one short AI call.
+  router.post("/:projectId/suggestions", generationLimit, async (req, res) => {
+    res.json({ data: await suggestDesign(accessFrom(req), req.params.projectId, req.body) });
+  });
+  // Visitor stats of the published site (src/stats/).
+  router.get("/:projectId/stats", async (req, res) => {
+    res.json({ data: await getStats(accessFrom(req), req.params.projectId, req.query) });
+  });
+  router.put("/:projectId/stats", async (req, res) => {
+    res.json({ data: await setStatsEnabled(accessFrom(req), req.params.projectId, req.body) });
   });
   router.post("/:projectId/translate", generationLimit, async (req, res) => {
     const { job, created } = await startTranslation(accessFrom(req), req.params.projectId, req.body);

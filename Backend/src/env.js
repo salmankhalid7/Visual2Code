@@ -253,6 +253,7 @@ export function readEnv(source = process.env) {
       shareCommentsPerHour: int("RATE_LIMIT_SHARE_COMMENTS_PER_HOUR", 30, { min: 1 }),
       formSubmissionsPerHour: int("RATE_LIMIT_FORM_SUBMISSIONS_PER_HOUR", 20, { min: 1 }),
       photoSearchesPerHour: int("RATE_LIMIT_PHOTO_SEARCHES_PER_HOUR", 200, { min: 1 }),
+      siteVisitsPerHour: int("RATE_LIMIT_SITE_VISITS_PER_HOUR", 600, { min: 1 }),
     }),
 
     // Visual check (src/generation/pipeline.js): render each result in a
@@ -301,6 +302,8 @@ export function readEnv(source = process.env) {
     resendApiKey: readString(source, "RESEND_API_KEY", undefined),
     formEmailFrom: readString(source, "FORM_EMAIL_FROM", undefined),
     // Real photos for sites (src/photos/): Pexels or Unsplash with a key, else Openverse (free, no key).
+    // Visitor stats (src/stats/): the secret behind the daily visitor hashes (default: derived from CLERK_SECRET_KEY).
+    statsSecret: readString(source, "STATS_SECRET", undefined),
     pexelsApiKey: readString(source, "PEXELS_API_KEY", undefined),
     unsplashAccessKey: readString(source, "UNSPLASH_ACCESS_KEY", undefined),
 

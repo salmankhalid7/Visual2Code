@@ -21,6 +21,20 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
       const request = content.filter((part) => part.type === "text").at(-1)?.text
         .split("\n").slice(1).join(" ").trim().slice(0, 120) ?? "";
 
+      // Design suggestions: a fixed set, so the panel can be tried without keys.
+      if (purpose === "design_suggestions") {
+        const text = JSON.stringify({
+          summary: "A clean start: the message is clear, but the page could do more to turn visitors into customers.",
+          suggestions: [
+            { title: "Make the main button stand out", why: "The main call to action blends in with the rest of the page, so visitors may miss it.", area: "conversion", impact: "high", prompt: "Make the main call-to-action button in the hero bigger, in a strong accent colour with white text, and add a short line under it saying what happens next." },
+            { title: "Add customer reviews", why: "There's nothing yet that shows other people trust this business. Reviews make new visitors more confident.", area: "trust", impact: "high", prompt: "Add a section with three short customer reviews (name, 5 stars, one or two sentences each) after the main content." },
+            { title: "More space between sections", why: "Sections sit close together, which makes the page feel busy.", area: "layout", impact: "medium", prompt: "Add more vertical spacing between the page sections (about 96px on computers, 64px on phones)." },
+            { title: "Bigger text on phones", why: "Some text is small on a phone screen and hard to read.", area: "mobile", impact: "medium", prompt: "Make body text at least 16px on phones and headings scale down nicely so nothing overflows on small screens." },
+          ],
+        });
+        onText?.(text);
+        return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
+      }
       // Choosing a stack for a beginner: a fixed, cheap answer.
       if (purpose === "choose_stack") {
         const words = request.toLowerCase();

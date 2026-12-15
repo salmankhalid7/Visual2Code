@@ -1,4 +1,5 @@
 import { prisma } from "../prisma.js";
+import { statsEnabled, statsEndpoint, statsScript } from "../stats/statsService.js";
 import { env } from "../env.js";
 import { badRequest, conflict, httpError } from "../lib/httpError.js";
 import { logger } from "../lib/logger.js";
@@ -354,7 +355,9 @@ export async function publishProject(access, projectId) {
   if (!version) throw conflict("This project has no code yet. Generate something first.", { code: "vercel_no_code" });
 
   const full = await findVersionWithFiles(projectId, version.id);
-  const entries = await buildExportEntries(project, full);
+  // The visitor counter (src/stats/), unless the owner turned it off.
+  const pageScript = statsEnabled(project) ? statsScript(await statsEndpoint(project)) : null;
+  const entries = await buildExportEntries(project, full, { pageScript });
   const name = vercelProjectName(project);
 
   const created = await withVercel(access, async (api) => {

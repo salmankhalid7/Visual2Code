@@ -621,6 +621,61 @@ Built-in requests like this and "Add a section" pass a short `metadata.label`
 (e.g. "Added: Contact form"); the version shows that instead of the long
 instructions sent to the AI.
 
+## Brand kit from a logo
+
+"Brand" in the workspace (`src/brand/`) makes the site's colours and fonts
+from the owner's logo:
+
+- `POST /projects/:id/brand/from-logo` with `{ assetId }` (an uploaded site
+  image, PNG/JPG/WebP/SVG) reads its main colours in the headless browser
+  (shrunk to 96px, transparent pixels skipped, k-means) and suggests a full
+  palette (brand, buttons + button text checked for WCAG 4.5:1, second
+  colour, accent, text, background, soft section background) and a Google
+  font pair. Nothing is saved yet; the owner can change any of it.
+- `PUT /projects/:id/brand` saves it on the project (`settings.brand`); the
+  phone browser bar colour (`seo.themeColor`) follows it unless set by hand.
+  `GET` reads it with the font pairs, `DELETE` removes it.
+- From then on every generation and edit gets a "Brand kit" note (colours by
+  role, fonts, the logo in the header and as favicon).
+- `POST /projects/:id/brand/apply` restyles the newest version with it, as a
+  normal AI edit (a new version, labelled "Applied the brand kit").
+
+## AI design suggestions
+
+"✨ Ideas" in the workspace (`POST /projects/:id/suggestions` with
+`{ versionId?, ai?, refresh? }`, `src/suggest/`) has the AI look at a
+version like a senior designer: screenshots on a computer and a phone (when
+the server has a browser and the model reads images) plus the code. It
+answers with a one-line summary and 4-6 specific improvements in plain words
+(title, why, area, impact), each with the exact change request for the AI
+editor, so "Do it" applies it as a normal AI edit (a new version). One short
+call, billed and limited like a generation (`purpose: design_suggestions`);
+the answer is kept on the version (`meta.suggestions`), so opening it again
+is free until "New ideas". The mock AI returns a fixed set.
+
+## Visitor stats
+
+Published sites count their visitors (`src/stats/`). Publishing adds a tiny
+script to every page (`buildExportEntries(..., { pageScript })`; downloads
+and the preview don't get it) that reports each page view, including pages
+changed without a reload, to `POST /stats/<token>` (public, open to every
+site, `text/plain` so no CORS preflight, limited by
+`RATE_LIMIT_SITE_VISITS_PER_HOUR` per address and 50,000 views per site per
+day). No cookies and nothing personal are stored, so no cookie banner is
+needed: a visitor is a hash of the day, the site, the address and the
+browser, with a secret (`STATS_SECRET`, default derived from
+`CLERK_SECRET_KEY`) that changes it every day, so a person counts once a day
+and can't be followed across days or sites. Bots and "do not track"
+browsers are skipped. Kept per view: page path, the other site the visitor
+came from (host only), phone/tablet/computer, language, and the country when
+the API runs behind Cloudflare or Vercel (their country header).
+
+"Visitors" in the workspace (`GET /projects/:id/stats?days=1|7|30|90`)
+shows visitors, page views, who's on the site now (last 5 minutes), visitors
+per day, top pages, sources, devices, languages and countries. `PUT
+/projects/:id/stats` with `{ enabled }` turns counting off or on (from the
+next publish; views sent meanwhile are ignored).
+
 ## One-click translations
 
 "Languages" in the workspace (`GET /projects/languages`, `POST
