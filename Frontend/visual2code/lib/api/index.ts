@@ -9,3 +9,6 @@ export * from "./photos";
 export * from "./stats";
 export * from "./suggest";
 export * from "./brand";
+export * from "./figma";
+export * from "./live";
+export * from "./timelapse";

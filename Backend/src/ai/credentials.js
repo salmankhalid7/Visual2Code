@@ -44,7 +44,8 @@ function publicCredential(row) {
 /** The workspace's connected keys (metadata only). Any member may see these. */
 export async function listCredentials(access) {
   const rows = await prisma.aiCredential.findMany({
-    where: { workspace: workspaceOf(access).workspace },
+    // The Figma token lives here too (src/figma/), but isn't an AI key.
+    where: { workspace: workspaceOf(access).workspace, provider: { not: "figma" } },
     orderBy: { provider: "asc" },
     include: { addedBy: { select: { name: true, email: true } } },
   });
@@ -54,7 +55,7 @@ export async function listCredentials(access) {
 /** provider -> credential id, for resolving generations. */
 export async function workspaceCredentialIds(access) {
   const rows = await prisma.aiCredential.findMany({
-    where: { workspace: workspaceOf(access).workspace },
+    where: { workspace: workspaceOf(access).workspace, provider: { not: "figma" } },
     select: { id: true, provider: true, keyHint: true },
   });
   return new Map(rows.map((row) => [row.provider, { credentialId: row.id, keyHint: row.keyHint }]));

@@ -5,6 +5,9 @@ import { businessOptions, startFromBusiness } from "./businessSite.js";
 import { startTranslation, translationLanguages } from "./translate.js";
 import { getStats, setStatsEnabled } from "../stats/statsService.js";
 import { suggestDesign } from "../suggest/suggestService.js";
+import { listTimelapse, versionFrame } from "../timelapse/timelapseService.js";
+import { heartbeat, leave } from "../live/presenceService.js";
+import { forgetFigmaToken, figmaStatus, importFigma } from "../figma/figmaService.js";
 import { applyBrand, brandFromLogo, getBrand, removeBrand, saveBrand } from "../brand/brandService.js";
 import { fillPlaceholders, listImages, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
@@ -84,6 +87,14 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
     res.json({ data: listBlocks() });
   });
   // One-click translations: the languages to pick from.
+  // Whether Figma is connected for this workspace (src/figma/).
+  router.get("/figma", async (req, res) => {
+    res.json({ data: await figmaStatus(accessFrom(req)) });
+  });
+  router.delete("/figma", async (req, res) => {
+    await forgetFigmaToken(accessFrom(req));
+    res.status(204).end();
+  });
   router.get("/languages", (req, res) => {
     res.json({ data: translationLanguages() });
   });
@@ -161,6 +172,22 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   router.post("/:projectId/photos/replace", async (req, res) => {
     res.status(201).json({ data: await replaceImage(accessFrom(req), req.params.projectId, req.body) });
   });
+  // Version time-lapse (src/timelapse/): every version as a picture, played in order.
+  router.get("/:projectId/timelapse", async (req, res) => {
+    res.json({ data: await listTimelapse(accessFrom(req), req.params.projectId) });
+  });
+  router.get("/:projectId/versions/:versionId/frame", async (req, res) => {
+    const { buffer, mimeType } = await versionFrame(accessFrom(req), req.params.projectId, req.params.versionId);
+    res.set({ "Content-Type": mimeType, "Cache-Control": "private, max-age=86400" }).send(buffer);
+  });
+  // Live collaboration (src/live/): heartbeats from open workspaces.
+  router.post("/:projectId/presence", async (req, res) => {
+    res.json({ data: await heartbeat(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.post("/:projectId/presence/leave", async (req, res) => {
+    await leave(accessFrom(req), req.params.projectId, req.body);
+    res.status(204).end();
+  });
   // Brand kit (src/brand/): colours and fonts from a logo, used by the AI from then on.
   router.get("/:projectId/brand", async (req, res) => {
     res.json({ data: await getBrand(accessFrom(req), req.params.projectId) });
@@ -235,6 +262,11 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   });
 
   // Start from a website: { "url": "example.com" } -> screenshots (desktop, mobile) as references.
+  // Figma import (src/figma/): frames as reference pictures with their exact text, colours and fonts.
+  router.post("/:projectId/assets/from-figma", uploadLimit, async (req, res) => {
+    res.status(201).json({ data: await importFigma(accessFrom(req), req.params.projectId, req.body) });
+  });
+
   router.post("/:projectId/assets/from-website", uploadLimit, async (req, res) => {
     res.status(201).json({ data: await captureWebsiteReferences(accessFrom(req), req.params.projectId, req.body) });
   });

@@ -621,6 +621,49 @@ Built-in requests like this and "Add a section" pass a short `metadata.label`
 (e.g. "Added: Contact form"); the version shows that instead of the long
 instructions sent to the AI.
 
+## Figma import
+
+"From Figma" in the composer (`POST /projects/:id/assets/from-figma` with
+`{ url, token? }`, `src/figma/`) turns a Figma link into reference pictures,
+exported by Figma itself (JPG, at most 1440 wide and 6000 tall). A frame
+link brings that frame; a file or page link brings its first 3 frames,
+widest first. Each picture also carries the frame's exact text (in reading
+order, big headings marked), colours and fonts, which the AI gets as a note
+on the generation, so it builds the design faithfully.
+
+Figma needs a personal access token (read-only file content is enough). The
+first import asks for it; it's checked by that import and then kept for the
+workspace, encrypted like AI keys (an `AiCredential` row with provider
+`figma`, hidden from the AI keys list). `GET /projects/figma` says whether
+one is connected, `DELETE /projects/figma` removes it, and
+`FIGMA_ACCESS_TOKEN` sets one for every workspace on the server.
+
+## Live collaboration
+
+Every open workspace sends a heartbeat every 5 seconds (15 while the tab is
+hidden): `POST /projects/:id/presence` with `{ sessionId, activity:
+viewing|editing|asking, file?, dirty? }` (`src/live/`). Presence lives in
+Redis, in one hash per project that expires on its own; tabs that stop
+sending fade out after 25 seconds, and `POST .../presence/leave` removes one
+at once. The answer lists who's here (one entry per person: name, initials,
+a steady colour, what they're doing and in which file) plus the newest
+version and any running AI change with who started it. The workspace shows
+teammates' faces in the header and a note when someone saved a newer version
+("Show it"), is asking the AI for a change, or is editing code at the same
+time as you.
+
+## Version time-lapse
+
+"Time-lapse" in the workspace plays every version as a picture (the top of
+the page on a computer, 1280×800), oldest first, with its caption (label or
+request), who made it and when (`src/timelapse/`). `GET
+/projects/:id/timelapse` lists the versions; `GET
+/projects/:id/versions/:versionId/frame` returns the picture, taken in the
+headless browser the first time (one at a time per server) and kept in
+storage (`meta.frame`). The player has play/pause, speed, a slider, "Open
+this version", and "Save as video" (recorded in the browser with
+MediaRecorder, WebM).
+
 ## Brand kit from a logo
 
 "Brand" in the workspace (`src/brand/`) makes the site's colours and fonts

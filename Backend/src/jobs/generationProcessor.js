@@ -96,6 +96,10 @@ async function loadReferences(record) {
       if (asset.details?.source === "website" && asset.details.text) {
         documents.push({ kind: "website", url: asset.details.url, title: asset.details.title ?? "", text: asset.details.text, textTruncated: Boolean(asset.details.textTruncated) });
       }
+      // A Figma frame: its exact words, colours and fonts (src/figma/).
+      if (asset.details?.source === "figma" && asset.details.text) {
+        documents.push({ kind: "figma", text: asset.details.text });
+      }
     }
   }
   return { images, documents };
@@ -377,7 +381,8 @@ async function processProjectJob(job, record, provider) {
     model: result.model,
     usage: result.usage,
     imageCount: images.length,
-    ...(documents.some((doc) => doc.kind !== "website") ? { pdfCount: documents.filter((doc) => doc.kind !== "website").length } : {}),
+    ...(documents.some((doc) => !doc.kind) ? { pdfCount: documents.filter((doc) => !doc.kind).length } : {}),
+    ...(documents.some((doc) => doc.kind === "figma") ? { figmaCount: documents.filter((doc) => doc.kind === "figma").length } : {}),
     ...(documents.some((doc) => doc.kind === "website") ? { websiteCount: documents.filter((doc) => doc.kind === "website").length } : {}),
     ...changes,
     // How many AI calls it took, and whether answers were continued or repaired.

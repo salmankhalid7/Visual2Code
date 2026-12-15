@@ -15,6 +15,7 @@ import { assetReferenceProblems, assetsPromptText } from "../assets/siteAssets.j
 import { pdfTextNote } from "../assets/pdfPages.js";
 import { websiteTextNote } from "../assets/websiteCapture.js";
 import { brandPromptText } from "../brand/brandService.js";
+import { figmaTextNote } from "../figma/figmaDesign.js";
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -68,8 +69,9 @@ export async function runGeneration({
   const SYSTEM = systemPromptFor(stack.prompt);
   const EDIT_SYSTEM = editSystemPromptFor(stack.prompt);
   const notes = [
-    pdfTextNote(documents.filter((doc) => doc.kind !== "website")),
+    pdfTextNote(documents.filter((doc) => !doc.kind)),
     websiteTextNote(documents.filter((doc) => doc.kind === "website")),
+    figmaTextNote(documents.filter((doc) => doc.kind === "figma")),
     assetsPromptText(assets),
     brandPromptText(brand),
   ].filter(Boolean);

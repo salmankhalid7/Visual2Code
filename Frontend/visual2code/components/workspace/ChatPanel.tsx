@@ -1,5 +1,6 @@
 "use client";
 
+import { FigmaImport } from "./FigmaImport";
 import { useEffect, useRef, useState } from "react";
 import type { AiChoice, Job, Version } from "@/lib/api";
 import { VoiceButton } from "./VoiceButton";
@@ -72,6 +73,7 @@ export function ChatPanel({
   onSelectVersion,
   onCancel,
   onCaptureWebsite,
+  onImportFigma,
   onStartFromBusiness,
 }: {
   versions: Version[];
@@ -85,6 +87,8 @@ export function ChatPanel({
   onCancel?: () => Promise<void>;
   /** "Start from a website": captures the page and returns its pictures. */
   onCaptureWebsite?: (url: string) => Promise<Attachment[]>;
+  /** "From Figma": imports a frame link (a token the first time) and returns its pictures. */
+  onImportFigma?: (url: string, token: string | null) => Promise<Attachment[]>;
   /** Opens "Start from your business" (a whole site from a few questions), for a project with no site yet. */
   onStartFromBusiness?: () => void;
 }) {
@@ -352,6 +356,9 @@ export function ChatPanel({
             >
               From a website
             </button>
+          )}
+          {onImportFigma && (
+            <FigmaImport onImport={onImportFigma} onAdded={(pictures) => setAttachments((current) => [...current, ...pictures].slice(0, MAX_ATTACHMENTS))} />
           )}
           <button
             type="submit"

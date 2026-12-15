@@ -263,6 +263,8 @@ export function readEnv(source = process.env) {
     aiVisualCheck: readString(source, "AI_VISUAL_CHECK", "true") !== "false",
     aiVisualCheckRounds: int("AI_VISUAL_CHECK_ROUNDS", 1, { min: 1, max: 3 }),
     chromiumPath: readString(source, "CHROMIUM_PATH", undefined),
+    // Optional: a Figma token for every workspace (each can also connect its own).
+    figmaAccessToken: readString(source, "FIGMA_ACCESS_TOKEN", undefined),
 
     // Costs (src/ai/pricing.js, src/usage/). How much AI use on YOUR platform
     // keys each workspace gets per calendar month (UTC), in USD; 0 = none

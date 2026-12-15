@@ -10,6 +10,7 @@ import {
   listSubmissions,
   listComments,
   captureWebsite,
+  importFigma,
   downloadAsset,
   duplicateProject,
   cancelGeneration,
@@ -53,6 +54,8 @@ import { TranslatePanel } from "./TranslatePanel";
 import { StatsPanel } from "./StatsPanel";
 import { SuggestionsPanel } from "./SuggestionsPanel";
 import { BrandPanel } from "./BrandPanel";
+import { TimelapsePanel } from "./TimelapsePanel";
+import { LiveBanner, PresenceFaces, useLivePresence } from "./LivePresence";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { savedAiChoice } from "./AiPicker";
 
@@ -120,6 +123,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [statsOpen, setStatsOpen] = useState(false);
   const [ideasOpen, setIdeasOpen] = useState(false);
   const [brandOpen, setBrandOpen] = useState(false);
+  const [timelapseOpen, setTimelapseOpen] = useState(false);
   // Messages from the site's forms: the panel, and how many are unread.
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxUnread, setInboxUnread] = useState(0);
@@ -391,6 +395,16 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }));
   }
 
+  /** "From Figma": the server exports the frames; they come back as attachments. */
+  async function importFromFigma(url: string, token: string | null): Promise<Attachment[]> {
+    const imported = await importFigma(projectId, url, token);
+    return Promise.all(imported.assets.map(async (asset) => {
+      const blob = await downloadAsset(projectId, asset.id);
+      const file = new File([blob], asset.originalName ?? "figma.jpg", { type: asset.mimeType });
+      return { file, label: asset.label ?? "", url: URL.createObjectURL(file), assetId: asset.id, source: `Figma: ${imported.fileName}` };
+    }));
+  }
+
   /** Copies the project (its saved code, settings and files) and opens the copy. */
   async function makeCopy() {
     if (dirty && !window.confirm("The copy is made from the last saved version; your unsaved edits stay here. Make a copy?")) return;
@@ -405,6 +419,16 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }
   }
   const canExport = project?.permissions.includes("project:export") ?? false;
+  // Live collaboration: who else has this project open, and what they're doing.
+  const live = useLivePresence(projectId, {
+    activity: job && !watching ? "asking" : dirty ? "editing" : "viewing",
+    file: dirty ? activePath : null,
+    dirty,
+  }, Boolean(project));
+  async function showLatest() {
+    if (dirty && !window.confirm("Opening the newest version discards your unsaved code edits. Open it?")) return;
+    await refresh(true).catch((err) => setError(err instanceof Error ? err.message : "Could not load the newest version"));
+  }
   const blockedReason = project && !canEdit
     ? "You have view-only access to this project."
     : dirty ? "Save or discard your code edits before asking the AI for changes." : null;
@@ -424,6 +448,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             onChanged={(updated) => setProject((p) => (p ? { ...p, ...updated } : p))}
           />
         )}
+        {live && <PresenceFaces people={live.people} />}
         {project && !canEdit && (
           <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">view only</span>
         )}
@@ -499,6 +524,15 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
               Add a section
+            </button>
+          )}
+          {project && versions.length > 1 && (
+            <button
+              onClick={() => setTimelapseOpen(true)}
+              title="Watch how your site grew, version by version"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Time-lapse
             </button>
           )}
           {project && (
@@ -642,6 +676,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         </div>
       </header>
 
+      <LiveBanner live={live} knownLatest={versions[0]?.number ?? 0} jobIsMine={Boolean(job)} dirty={dirty} onShowLatest={() => void showLatest()} />
+
       {error && (
         <div role="alert" className="flex items-start gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           <p className="flex-1">{error}</p>
@@ -660,6 +696,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             onSelectVersion={(id) => void selectVersion(id)}
             onCancel={canEdit ? cancel : undefined}
             onCaptureWebsite={canEdit ? captureSite : undefined}
+            onImportFigma={canEdit ? importFromFigma : undefined}
             onStartFromBusiness={canEdit && versions.length === 0 ? () => setBusinessOpen(true) : undefined}
           />
         </div>
@@ -805,6 +842,14 @@ function WorkspaceView({ projectId }: { projectId: string }) {
 
       {inboxOpen && project && (
         <InboxPanel projectId={projectId} canEdit={canEdit} onUnreadChange={setInboxUnread} onClose={() => setInboxOpen(false)} />
+      )}
+
+      {timelapseOpen && (
+        <TimelapsePanel
+          projectId={projectId}
+          onOpenVersion={(id) => { setTimelapseOpen(false); void selectVersion(id); }}
+          onClose={() => setTimelapseOpen(false)}
+        />
       )}
 
       {brandOpen && project && (
