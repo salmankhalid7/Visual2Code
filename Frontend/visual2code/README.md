@@ -48,6 +48,24 @@ relative URLs cannot be fetched on the server.
 Failed responses throw `ApiError`, which carries the HTTP `status` and the backend's
 `error` message (for example `409` for a duplicate email).
 
+## The workspace: Design and Code
+
+A switch at the top picks how to work, remembered in this browser:
+
+- **Design** (the default): the AI chat and a big preview with the visual
+  editor already on. No code in sight.
+- **Code**: files and the code editor next to the live preview. **View in
+  code** in the editor panel's Advanced section opens the selected element's
+  file at its line.
+
+Both share the same unsaved changes, undo and Save. The header keeps only
+the essentials (mode, version, Share, Save, Publish); the tools sit in a
+labelled rail on the left (AI chat, which can be folded away, Add section,
+Photos, Files, Brand, Languages, Ideas, Google, Visitors, Messages,
+Feedback, Time-lapse), with the rarely used ones under **More** (Compare
+AIs, Does it match?, GitHub backup, Download ZIP, Make a copy). On small
+screens the rail becomes a row and the panels stack.
+
 ## The visual editor
 
 **Edit visually** in the preview's toolbar turns the preview into an editor:

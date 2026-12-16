@@ -39,6 +39,7 @@ import { StatusBadge } from "../StatusBadge";
 import { ChatPanel, type Attachment } from "./ChatPanel";
 import { FileTree } from "./FileTree";
 import { Preview, type EditKind } from "./Preview";
+import { ModeSwitch, ToolRail, type RailItem } from "./ToolRail";
 import { StackPicker } from "./StackPicker";
 import { isEditableFile, type ProjectStack } from "@/lib/stacks";
 import { SeoPanel } from "./SeoPanel";
@@ -157,6 +158,37 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     [drafts, original],
   );
   const dirty = modified.size > 0;
+  // Design (the site, edited by clicking) or Code (files and editor); the
+  // AI chat column can be folded away. Both are remembered in this browser.
+  const [mode, setModeState] = useState<"design" | "code">("design");
+  const [chatOpen, setChatOpenState] = useState(true);
+  const [reveal, setReveal] = useState<{ line: number; n: number } | null>(null);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem("v2c.workspace") ?? "{}");
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- restoring the saved layout once
+      if (saved.mode === "code") setModeState("code");
+      if (saved.chatOpen === false) setChatOpenState(false);
+    } catch {
+      // Nothing saved, or storage blocked: the defaults stay.
+    }
+  }, []);
+  const remember = (next: { mode?: "design" | "code"; chatOpen?: boolean }) => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem("v2c.workspace") ?? "{}");
+      window.localStorage.setItem("v2c.workspace", JSON.stringify({ ...saved, ...next }));
+    } catch {
+      // Storage blocked: the layout just isn't remembered.
+    }
+  };
+  const setMode = (next: "design" | "code") => {
+    setModeState(next);
+    remember({ mode: next });
+  };
+  const setChatOpen = (next: boolean) => {
+    setChatOpenState(next);
+    remember({ chatOpen: next });
+  };
   // What the unsaved visual edits changed, for the saved version's caption.
   const [editKinds, setEditKinds] = useState<EditKind[]>([]);
   useEffect(() => {
@@ -458,6 +490,44 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     ? "You have view-only access to this project."
     : dirty ? "Save or discard your code edits before asking the AI for changes." : null;
 
+  // The tools, in the left rail; the rarely used ones under "More".
+  const railItems: RailItem[] = [
+    { id: "chat", label: "AI chat", hint: chatOpen ? "Hide the AI chat" : "Show the AI chat", icon: "chat", onClick: () => setChatOpen(!chatOpen), active: chatOpen },
+    ...(project && canEdit && versions.length > 0 ? [{ id: "blocks", label: "Add section", hint: "Contact form, booking, menu, WhatsApp, map, reviews…", icon: "add" as const, onClick: () => setBlocksOpen(true) }] : []),
+    ...(project && current ? [{ id: "photos", label: "Photos", hint: "Swap placeholder images for real photos, or change any photo", icon: "photo" as const, onClick: () => setPhotosOpen(true) }] : []),
+    ...(project ? [{ id: "files", label: "Files", hint: "Your logo, photos, fonts and files for the site", icon: "files" as const, onClick: () => setFilesOpen(true), badge: project.assets.filter(isSiteAsset).length || undefined }] : []),
+    ...(project ? [{ id: "brand", label: "Brand", hint: "Your colours and fonts, made from your logo", icon: "brand" as const, onClick: () => setBrandOpen(true) }] : []),
+    ...(project && canEdit && versions.length > 0 ? [{ id: "languages", label: "Languages", hint: "Add languages to your site, or translate it", icon: "globe" as const, onClick: () => setTranslateOpen(true) }] : []),
+    ...(project && canEdit && current ? [{ id: "ideas", label: "Ideas", hint: "The AI looks at your site and suggests improvements", icon: "bulb" as const, onClick: () => setIdeasOpen(true) }] : []),
+    ...(current ? [{ id: "seo", label: "Google", hint: "Search, accessibility and speed score, and how the site appears in Google", icon: "search" as const, onClick: () => setSeoOpen(true) }] : []),
+    ...(project && versions.length > 0 ? [{ id: "visitors", label: "Visitors", hint: "How many people visit your published site", icon: "chart" as const, onClick: () => setStatsOpen(true) }] : []),
+    ...(project && versions.length > 0 ? [{ id: "inbox", label: "Messages", hint: "Messages sent from your site's forms", icon: "inbox" as const, onClick: () => setInboxOpen(true), badge: inboxUnread || undefined }] : []),
+    ...(project && (feedbackCount > 0 || feedbackOpen) ? [{ id: "feedback", label: "Feedback", hint: "Notes people left on your share link", icon: "note" as const, onClick: () => setFeedbackOpen(true), badge: feedbackCount || undefined }] : []),
+    ...(project && versions.length > 1 ? [{ id: "history", label: "Time-lapse", hint: "Watch how your site grew, version by version", icon: "clock" as const, onClick: () => setTimelapseOpen(true) }] : []),
+  ];
+  const moreItems: RailItem[] = [
+    ...(project ? [{ id: "compare", label: "Compare AIs", hint: "Send the same design to several AIs and compare the results", icon: "chart" as const, onClick: () => setCompareOpen(true) }] : []),
+    ...(current && project?.assets.some((asset) => asset.kind === "REFERENCE_IMAGE") ? [{ id: "match", label: "Does it match?", hint: "Compare the page with the design it was made from", icon: "search" as const, onClick: () => setMatchOpen(true) }] : []),
+    ...(project ? [{
+      id: "github",
+      label: "GitHub backup",
+      hint: project.github?.problem ?? (project.github
+        ? project.github.state === "backed_up" ? `Backed up to ${project.github.repository}` : `Backing up to ${project.github.repository}`
+        : "Keep a safe copy of this project on GitHub"),
+      icon: "files" as const,
+      mark: project.github ? (project.github.state === "backed_up" ? "✓" : project.github.state === "attention" ? "!" : "…") : undefined,
+      onClick: () => setGithubOpen(true),
+    }] : []),
+    ...(current && canExport ? [{
+      id: "zip", label: busy === "downloading" ? "Preparing ZIP…" : "Download ZIP", hint: `Download v${current.number} as a ZIP`, icon: "files" as const,
+      onClick: () => void download(), disabled: Boolean(busy || dirty), disabledHint: "Save your edits first: the ZIP contains the saved version",
+    }] : []),
+    ...(project?.permissions.includes("project:create") ? [{
+      id: "copy", label: copying ? "Copying…" : "Make a copy", hint: "A copy of this project, to try something different without changing this one", icon: "add" as const,
+      onClick: () => void makeCopy(), disabled: copying,
+    }] : []),
+  ];
+
   if (notFound) return <NotInWorkspace />;
 
   return (
@@ -466,6 +536,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         <Link href="/" className="text-sm text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">← Projects</Link>
         <h1 className="truncate font-semibold">{project?.name ?? "Loading…"}</h1>
         {project && <StatusBadge status={job ? "GENERATING" : project.status} />}
+        {project && <ModeSwitch mode={mode} onChange={setMode} />}
         {project && (
           <StackPicker
             project={project}
@@ -505,124 +576,6 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               {busy === "restoring" ? "Restoring…" : `Restore v${current.number}`}
             </button>
           )}
-          {project && (
-            <button
-              onClick={() => setCompareOpen(true)}
-              title="Send the same design to several AIs and compare the results"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Compare AIs
-            </button>
-          )}
-          {project && (
-            <button
-              onClick={() => setFilesOpen(true)}
-              title="Your logo, photos, fonts and files for the site"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Files{project.assets.some(isSiteAsset) ? ` (${project.assets.filter(isSiteAsset).length})` : ""}
-            </button>
-          )}
-          {project && (
-            <button
-              onClick={() => setGithubOpen(true)}
-              title={project.github?.problem ?? (project.github
-                ? project.github.state === "backed_up" ? `Backed up to ${project.github.repository}` : `Backing up to ${project.github.repository}`
-                : "Keep a safe copy of this project on GitHub")}
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              GitHub
-              {project.github && (
-                <span
-                  aria-label={project.github.state === "backed_up" ? "backed up" : project.github.state === "attention" ? "needs attention" : "backing up"}
-                  className={`ml-1.5 ${project.github.state === "backed_up" ? "text-emerald-600" : project.github.state === "attention" ? "text-amber-600" : "text-zinc-400"}`}
-                >
-                  {project.github.state === "backed_up" ? "✓" : project.github.state === "attention" ? "!" : "…"}
-                </span>
-              )}
-            </button>
-          )}
-          {project && canEdit && versions.length > 0 && (
-            <button
-              onClick={() => setBlocksOpen(true)}
-              title="Contact form, booking, menu, WhatsApp, map, reviews…"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Add a section
-            </button>
-          )}
-          {project && versions.length > 1 && (
-            <button
-              onClick={() => setTimelapseOpen(true)}
-              title="Watch how your site grew, version by version"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Time-lapse
-            </button>
-          )}
-          {project && (
-            <button
-              onClick={() => setBrandOpen(true)}
-              title="Your colours and fonts, made from your logo"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Brand
-            </button>
-          )}
-          {project && canEdit && current && (
-            <button
-              onClick={() => setIdeasOpen(true)}
-              title="The AI looks at your site and suggests improvements"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              ✨ Ideas
-            </button>
-          )}
-          {project && canEdit && versions.length > 0 && (
-            <button
-              onClick={() => setTranslateOpen(true)}
-              title="Add languages to your site, or translate it"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Languages
-            </button>
-          )}
-          {project && current && (
-            <button
-              onClick={() => setPhotosOpen(true)}
-              title="Swap placeholder images for real photos, or change any photo"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Photos
-            </button>
-          )}
-          {project && versions.length > 0 && (
-            <button
-              onClick={() => setStatsOpen(true)}
-              title="How many people visit your published site"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Visitors
-            </button>
-          )}
-          {project && versions.length > 0 && (
-            <button
-              onClick={() => setInboxOpen(true)}
-              title="Messages sent from your site's forms"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Inbox{inboxUnread > 0 && <span className="ml-1 rounded-full bg-blue-600 px-1.5 text-xs text-white">{inboxUnread}</span>}
-            </button>
-          )}
-          {project && (feedbackCount > 0 || feedbackOpen) && (
-            <button
-              onClick={() => setFeedbackOpen(true)}
-              title="Notes people left on your share link"
-              className="rounded-md border border-violet-300 px-3 py-1 text-sm text-violet-800 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950"
-            >
-              Feedback <span className="ml-0.5 rounded-full bg-violet-600 px-1.5 text-xs text-white">{feedbackCount}</span>
-            </button>
-          )}
           {project && versions.length > 0 && (
             <button
               onClick={() => setShareOpen(true)}
@@ -630,53 +583,6 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
               Share
-            </button>
-          )}
-          {project?.permissions.includes("project:create") && (
-            <button
-              disabled={copying}
-              onClick={() => void makeCopy()}
-              title="A copy of this project, to try something different without changing this one"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              {copying ? "Copying…" : "Make a copy"}
-            </button>
-          )}
-          {project && versions.length > 0 && (
-            <button
-              onClick={() => setPublishOpen(true)}
-              title="Put this project on the internet with its own address"
-              className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
-            >
-              Publish
-            </button>
-          )}
-          {current && project?.assets.some((asset) => asset.kind === "REFERENCE_IMAGE") && (
-            <button
-              onClick={() => setMatchOpen(true)}
-              title="Compare the page with the design it was made from"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Does it match?
-            </button>
-          )}
-          {current && (
-            <button
-              onClick={() => setSeoOpen(true)}
-              title="Search, accessibility and speed score, and how the site appears in Google"
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              SEO &amp; speed
-            </button>
-          )}
-          {current && canExport && (
-            <button
-              onClick={() => void download()}
-              disabled={Boolean(busy || dirty)}
-              title={dirty ? "Save your edits first: the ZIP contains the saved version" : `Download v${current.number} as a ZIP`}
-              className="rounded-md border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              {busy === "downloading" ? "Preparing…" : "Download ZIP"}
             </button>
           )}
           {dirty && canEdit && (
@@ -692,9 +598,18 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               onClick={() => void save()}
               // The backend refuses saves while a generation is running.
               disabled={!dirty || saving || Boolean(job)}
-              className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
+              className="rounded-md border border-zinc-300 px-3 py-1 text-sm font-medium hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
               {saving ? "Saving…" : dirty ? `Save (${modified.size})` : "Saved"}
+            </button>
+          )}
+          {project && versions.length > 0 && (
+            <button
+              onClick={() => setPublishOpen(true)}
+              title="Put this project on the internet with its own address"
+              className="rounded-md bg-blue-600 px-3 py-1 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              Publish
             </button>
           )}
           <UserButton />
@@ -710,8 +625,10 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         </div>
       )}
 
-      <main className="grid min-h-0 flex-1 grid-cols-1 overflow-auto lg:grid-cols-[300px_minmax(0,1fr)_minmax(0,1fr)] lg:overflow-hidden">
-        <div className="h-[70vh] border-b border-zinc-200 lg:h-auto lg:min-h-0 lg:border-r lg:border-b-0 dark:border-zinc-800">
+      <main className="flex min-h-0 flex-1 flex-col overflow-auto lg:flex-row lg:overflow-hidden">
+        <ToolRail items={railItems} more={moreItems} />
+
+        <div className={`${chatOpen ? "" : "hidden"} h-[70vh] shrink-0 border-b border-zinc-200 lg:h-auto lg:w-[300px] lg:min-h-0 lg:border-r lg:border-b-0 dark:border-zinc-800`}>
           <ChatPanel
             versions={versions}
             currentVersionId={current?.id ?? null}
@@ -726,7 +643,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           />
         </div>
 
-        <div className="flex h-[70vh] min-h-0 border-b border-zinc-200 lg:h-auto lg:border-r lg:border-b-0 dark:border-zinc-800">
+        {mode === "code" && (
+        <div className="flex h-[70vh] min-h-0 border-b border-zinc-200 lg:h-auto lg:min-w-0 lg:flex-1 lg:border-r lg:border-b-0 dark:border-zinc-800">
           {files ? (
             <>
               <div className="w-44 shrink-0 border-r border-zinc-200 dark:border-zinc-800">
@@ -749,6 +667,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
                       path={activePath}
                       value={files[activePath]}
                       readOnly={isReadOnly(activePath) || Boolean(job) || !canEdit}
+                      reveal={reveal}
                       onChange={(path, value) => {
                         if (isReadOnly(path) || !canEdit || !(path in original)) return;
                         setDrafts((d) => ({ ...d, [path]: value }));
@@ -762,10 +681,17 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             <p className="p-6 text-sm text-zinc-500">The code appears here once it is generated.</p>
           )}
         </div>
+        )}
 
-        <div className="h-[70vh] lg:h-auto lg:min-h-0">
+        <div className="h-[70vh] lg:h-auto lg:min-h-0 lg:min-w-0 lg:flex-1">
           <Preview
             files={files}
+            autoEdit
+            onShowCode={(file, line) => {
+              setMode("code");
+              setActivePath(file);
+              setReveal((r) => ({ line, n: (r?.n ?? 0) + 1 }));
+            }}
             stack={stack}
             assets={loadedAssets}
             editing={current ? {

@@ -64,7 +64,7 @@ type Viewport = keyof typeof VIEWPORTS;
  * Live preview of the current (possibly unsaved) files. Rebuilds after a
  * short pause in typing so the iframe does not reload on every keystroke.
  */
-export function Preview({ files, stack = "react", assets = [], editing, comments }: {
+export function Preview({ files, stack = "react", assets = [], editing, comments, autoEdit = false, onShowCode }: {
   files: Record<string, string> | null;
   stack?: string;
   /** The project's site files (logo, fonts…), shown where the code uses /assets/<name>. */
@@ -73,6 +73,10 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   editing?: VisualEditing;
   /** Turns on feedback pins. */
   comments?: PreviewComments;
+  /** Start with visual editing on (Design mode). */
+  autoEdit?: boolean;
+  /** "View in code": open the element's file at its line. */
+  onShowCode?: (file: string, line: number) => void;
 }) {
   const [debounced, setDebounced] = useState(files);
   const [viewport, setViewport] = useState<Viewport>("desktop");
@@ -85,11 +89,12 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   // Visual editing: on/off, the parser it needs (loaded on first use), the
   // selected element, and the last edit's problem.
   const canVisualEdit = Boolean(editing) && isEditStack(stack);
-  const [editMode, setEditMode] = useState(false);
+  const [editMode, setEditMode] = useState(autoEdit);
   const [parserFor, setParserFor] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const editing_ = canVisualEdit && editMode && parserFor === stack;
+  const editOn = canVisualEdit && editMode;
   // Undo/redo of visual edits, the element to select once an edit lands,
   // typing in the page, which inspector section to open, and short notes.
   const undoRef = useRef<Step[]>([]);
@@ -465,16 +470,16 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
               setTesting(false);
               setPopups([]);
             }}
-            aria-pressed={editMode}
+            aria-pressed={editOn}
             title="Click an element in the preview to change its text, look, image or link"
-            className={`rounded px-2 py-0.5 text-xs ${editMode
+            className={`rounded px-2 py-0.5 text-xs ${editOn
               ? "bg-blue-600 text-white"
               : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
           >
-            {editMode ? "Editing" : "Edit visually"}
+            {editOn ? "Editing" : "Edit visually"}
           </button>
         )}
-        {editMode && editing_ && (
+        {editOn && editing_ && (
           <>
             <button
               onClick={() => {
@@ -522,7 +527,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         ) : (
           <p className="p-6 text-sm text-zinc-500">The preview appears here once code is generated.</p>
         )}
-        {editMode && editing_ && !testing && popups.length > 0 && (
+        {editOn && editing_ && !testing && popups.length > 0 && (
           <div role="status" className="absolute top-2 left-1/2 z-20 flex max-w-[92%] -translate-x-1/2 flex-col gap-1">
             {popups.map((popup) => (
               <p key={popup.key} className="flex items-center gap-2 rounded-full bg-zinc-900/90 px-3 py-1 text-xs text-white shadow">
@@ -565,6 +570,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             onEdit={edit}
             onStartTyping={() => frameRef.current?.contentWindow?.postMessage({ source: "v2c-editor", type: "edit-text" }, "*")}
             onAskAi={editing.onAskAi}
+            onShowCode={onShowCode ? () => onShowCode(selected.file, selected.line) : undefined}
             error={editError}
             onClose={() => setSelectedId(null)}
           />
@@ -574,7 +580,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             Click the spot your feedback is about
           </p>
         )}
-        {editMode && (notice || typing || testing || !selected) && (
+        {editOn && build && (notice || typing || testing || !selected) && (
           <p role="status" className={`pointer-events-none absolute bottom-3 left-1/2 max-w-[90%] -translate-x-1/2 rounded-full px-3 py-1 text-center text-xs text-white shadow ${testing ? "bg-violet-600" : typing ? "bg-emerald-600" : "bg-blue-600"}`}>
             {notice ?? (testing
               ? "Testing: use the page like a visitor. Your edits are kept."

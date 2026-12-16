@@ -71,6 +71,8 @@ type Props = {
   /** Starts typing in the page itself. */
   onStartTyping: () => void;
   onAskAi: (request: string) => Promise<boolean>;
+  /** Opens this element in the code editor, when there is one. */
+  onShowCode?: () => void;
   error: string | null;
   onClose: () => void;
 };
@@ -257,7 +259,12 @@ export function VisualInspector(props: Props) {
         <details className="rounded border border-zinc-200 px-2 py-1 dark:border-zinc-800">
           <summary className="cursor-pointer text-xs text-zinc-500">Advanced (code)</summary>
           <div className="mt-2 space-y-2">
-            <p className="font-mono text-xs text-zinc-500">&lt;{element.tag}&gt; · {element.file}:{element.line}</p>
+            <p className="flex items-center gap-2 font-mono text-xs text-zinc-500">
+              &lt;{element.tag}&gt; · {element.file}:{element.line}
+              {props.onShowCode && (
+                <button type="button" onClick={props.onShowCode} className="ml-auto font-sans text-blue-700 underline dark:text-blue-400">View in code</button>
+              )}
+            </p>
             {classes !== null && (
               <label className="block space-y-0.5">
                 <span className="text-xs text-zinc-500">All classes</span>

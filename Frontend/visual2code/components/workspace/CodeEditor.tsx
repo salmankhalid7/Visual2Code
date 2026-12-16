@@ -1,7 +1,7 @@
 "use client";
 
 import Editor, { type OnMount } from "@monaco-editor/react";
-import { useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 function languageFor(path: string): string {
   if (path.endsWith(".css")) return "css";
@@ -29,15 +29,30 @@ export function CodeEditor({
   value,
   readOnly,
   onChange,
+  reveal,
 }: {
   path: string;
   value: string;
   readOnly: boolean;
+  /** A line to show and put the cursor on (n changes for each new request). */
+  reveal?: { line: number; n: number } | null;
   /** Called with the path of the file that actually changed. */
   onChange: (path: string, value: string) => void;
 }) {
   const dark = useSyncExternalStore(subscribeTheme, () => window.matchMedia(darkQuery).matches, () => false);
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const goTo = (line: number) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.revealLineInCenter(line);
+    editor.setPosition({ lineNumber: line, column: 1 });
+    editor.focus();
+  };
+  const revealRef = useRef(reveal);
+  useEffect(() => {
+    revealRef.current = reveal;
+    if (reveal) goTo(reveal.line);
+  }, [reveal]);
 
   return (
     <Editor
@@ -48,6 +63,7 @@ export function CodeEditor({
       theme={dark ? "vs-dark" : "light"}
       onMount={(editor) => {
         editorRef.current = editor;
+        if (revealRef.current) goTo(revealRef.current.line);
       }}
       // While switching files, Monaco can report a change before React has
       // passed the new `path`, so read the path from the model that changed.
