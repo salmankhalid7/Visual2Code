@@ -100,6 +100,10 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   const [typing, setTyping] = useState(false);
   const [focus, setFocus] = useState<InspectorFocus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Popups in the page (hidden while editing unless shown to edit), and test mode.
+  const [popups, setPopups] = useState<{ key: string; label: string; shown: boolean }[]>([]);
+  const [shownPopups, setShownPopups] = useState<string[]>([]);
+  const [testing, setTesting] = useState(false);
   const revealRef = useRef(false);
   // Handles the page editor's messages (set below with the latest state).
   const editorMessageRef = useRef<((data: Record<string, unknown>) => void) | null>(null);
@@ -201,7 +205,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       if (data?.source !== "v2c-preview") return;
       if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
       if (data.type === "ready") setRuntimeError(null);
-      if (["select", "text", "action", "drop-image", "typing"].includes(data.type ?? "")) {
+      if (["select", "text", "action", "drop-image", "typing", "popups"].includes(data.type ?? "")) {
         editorMessageRef.current?.(data as Record<string, unknown>);
         return;
       }
@@ -240,7 +244,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     if (!frame || !editing_) return;
     const reveal = revealRef.current;
     revealRef.current = false;
-    const post = () => frame.contentWindow?.postMessage({ source: "v2c-editor", type: "select", id: selectedId, caps, texts: textIds, reveal }, "*");
+    const post = () => frame.contentWindow?.postMessage({ source: "v2c-editor", type: "select", id: selectedId, caps, texts: textIds, reveal, shownPopups, testing }, "*");
     post();
     // Pages render after load; send again shortly after.
     const later = setTimeout(post, 500);
@@ -249,7 +253,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       clearTimeout(later);
       frame.removeEventListener("load", post);
     };
-  }, [selectedId, editing_, build, caps, textIds]);
+  }, [selectedId, editing_, build, caps, textIds, shownPopups, testing]);
 
   // Tell the page where the pins are and whether a click places one (again after each reload).
   const pinState = useMemo(
@@ -384,6 +388,14 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         case "typing":
           setTyping(Boolean(data.on));
           break;
+        case "popups":
+          if (Array.isArray(data.items)) {
+            setPopups((data.items as { key?: unknown; label?: unknown; shown?: unknown }[])
+              .filter((item) => typeof item.key === "string")
+              .slice(0, 5)
+              .map((item) => ({ key: String(item.key), label: typeof item.label === "string" ? item.label : "Popup", shown: Boolean(item.shown) })));
+          }
+          break;
         case "text":
           if (id && typeof data.value === "string") runEdits([{ type: "text", value: data.value }], id);
           break;
@@ -450,6 +462,8 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
               setEditMode((on) => !on);
               setSelectedId(null);
               setEditError(null);
+              setTesting(false);
+              setPopups([]);
             }}
             aria-pressed={editMode}
             title="Click an element in the preview to change its text, look, image or link"
@@ -462,6 +476,17 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         )}
         {editMode && editing_ && (
           <>
+            <button
+              onClick={() => {
+                setTesting((on) => !on);
+                setSelectedId(null);
+              }}
+              aria-pressed={testing}
+              title={testing ? "Go back to editing" : "Use the page like a visitor: close popups, click links, try forms"}
+              className={testing ? "rounded bg-violet-600 px-2 py-0.5 text-xs text-white" : toolbarButton}
+            >
+              {testing ? "Back to editing" : "Test"}
+            </button>
             <button onClick={() => travel("undo")} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo" className={toolbarButton}>↶</button>
             <button onClick={() => travel("redo")} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" className={toolbarButton}>↷</button>
             {editing?.save && (
@@ -497,7 +522,24 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         ) : (
           <p className="p-6 text-sm text-zinc-500">The preview appears here once code is generated.</p>
         )}
-        {editing_ && editing && selected && isEditStack(stack) && (
+        {editMode && editing_ && !testing && popups.length > 0 && (
+          <div role="status" className="absolute top-2 left-1/2 z-20 flex max-w-[92%] -translate-x-1/2 flex-col gap-1">
+            {popups.map((popup) => (
+              <p key={popup.key} className="flex items-center gap-2 rounded-full bg-zinc-900/90 px-3 py-1 text-xs text-white shadow">
+                <span className="truncate">
+                  {popup.shown ? "Editing popup" : "Popup hidden while you edit"}: <q>{popup.label}</q>
+                </span>
+                <button
+                  onClick={() => setShownPopups((list) => (popup.shown ? list.filter((k) => k !== popup.key) : [...list, popup.key]))}
+                  className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 font-medium hover:bg-white/25"
+                >
+                  {popup.shown ? "Hide it" : "Show it to edit"}
+                </button>
+              </p>
+            ))}
+          </div>
+        )}
+        {editing_ && editing && selected && !testing && isEditStack(stack) && (
           <VisualInspector
             key={selected.id}
             element={selected}
@@ -532,9 +574,11 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             Click the spot your feedback is about
           </p>
         )}
-        {editMode && (notice || typing || !selected) && (
-          <p role="status" className={`pointer-events-none absolute bottom-3 left-1/2 max-w-[90%] -translate-x-1/2 rounded-full px-3 py-1 text-center text-xs text-white shadow ${typing ? "bg-emerald-600" : "bg-blue-600"}`}>
-            {notice ?? (typing
+        {editMode && (notice || typing || testing || !selected) && (
+          <p role="status" className={`pointer-events-none absolute bottom-3 left-1/2 max-w-[90%] -translate-x-1/2 rounded-full px-3 py-1 text-center text-xs text-white shadow ${testing ? "bg-violet-600" : typing ? "bg-emerald-600" : "bg-blue-600"}`}>
+            {notice ?? (testing
+              ? "Testing: use the page like a visitor. Your edits are kept."
+              : typing
               ? "Typing: press Enter to keep it, Esc to cancel"
               : !selected && editError ? editError
                 : editing_ ? "Click anything to change it · double-click text to type · drag a photo onto an image"

@@ -656,6 +656,70 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
   let caps = {};
   let texts = new Set();
   let hovered = null, selectedId = null, editingEl = null, original = "", dropTarget = null;
+  // Test mode: the page works like for a visitor (nothing is selected).
+  let testing = false;
+
+  // Popups (a sign-up box, a sale banner, a cookie notice…) cover the page
+  // and can't be closed while clicks select things, and every rebuild
+  // opens them again. While editing they're hidden, with the scroll lock
+  // they put on the page, unless the workspace asks to show one to edit it.
+  const POPUP = "data-v2c-popup";
+  const popupStyle = document.createElement("style");
+  popupStyle.setAttribute("data-v2c-overlay", "");
+  popupStyle.textContent = "[" + POPUP + "=hidden]{display:none !important}html.v2c-unlock,html.v2c-unlock body{overflow:auto !important;position:static !important}";
+  let shownPopups = new Set();
+  let sentPopups = "";
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const isPopup = (el) => {
+    if (el.hasAttribute("data-v2c-overlay") || el === host) return false;
+    if (el.getAttribute(POPUP) === "hidden") return true;
+    if (el.matches("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")) return visible(el);
+    const st = getComputedStyle(el);
+    if (st.position !== "fixed" || st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+    // A fixed background (behind the page, or not clickable) isn't in the way.
+    if (st.pointerEvents === "none" || Number(st.zIndex) < 0) return false;
+    const r = el.getBoundingClientRect();
+    // Big enough to be in the way (not a sticky menu bar or a chat bubble).
+    return r.width * r.height >= innerWidth * innerHeight * 0.2;
+  };
+  const popupKey = (el, index) => el.getAttribute(ATTR) || (el.querySelector("[" + ATTR + "]") || el).getAttribute(ATTR) || "popup-" + index;
+  const popupLabel = (el) => {
+    const title = el.querySelector("h1,h2,h3,h4,strong,p");
+    const text = (title ? title.textContent : el.textContent || "").replace(/ +/g, " ").trim();
+    return text ? text.slice(0, 40) : "Popup";
+  };
+  const scanPopups = () => {
+    if (!document.body) return;
+    const found = [];
+    for (const el of document.body.querySelectorAll("*")) {
+      if (found.some((f) => f.contains(el))) continue;
+      if (isPopup(el)) found.push(el);
+    }
+    let anyHidden = false;
+    const items = found.map((el, index) => {
+      const key = popupKey(el, index);
+      const show = testing || shownPopups.has(key);
+      if (show) {
+        if (el.getAttribute(POPUP) === "hidden") {
+          el.removeAttribute(POPUP);
+          if (el.v2cClosed) { el.v2cClosed = false; try { el.show(); } catch (e) {} }
+        }
+      } else {
+        if (el.tagName === "DIALOG" && el.open) { el.close(); el.v2cClosed = true; }
+        el.setAttribute(POPUP, "hidden");
+        anyHidden = true;
+      }
+      return { key: key, label: popupLabel(el), shown: show };
+    });
+    document.documentElement.classList.toggle("v2c-unlock", anyHidden);
+    if (!popupStyle.isConnected) document.documentElement.append(popupStyle);
+    const summary = JSON.stringify(items);
+    if (summary !== sentPopups) { sentPopups = summary; post({ type: "popups", items: items }); }
+  };
+  new MutationObserver(() => { clearTimeout(scanPopups.timer); scanPopups.timer = setTimeout(scanPopups, 60); })
+    .observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "open", "hidden"] });
+  addEventListener("DOMContentLoaded", scanPopups);
+  setInterval(scanPopups, 1000);
   const renderBar = (el) => {
     bar.textContent = "";
     bar.dataset.shown = el ? "1" : "0";
@@ -696,6 +760,10 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
   const selected = () => (selectedId ? document.querySelector("[" + ATTR + '="' + selectedId + '"]') : null);
   const refresh = () => {
     mount();
+    if (testing) {
+      for (const el of [hoverBox, selectBox, dropBox, hoverLabel, dropLabel, host]) el.style.display = "none";
+      return;
+    }
     const sel = selected();
     const hov = hovered && hovered !== sel && !editingEl ? hovered : null;
     tag(hoverLabel, place(hoverBox, hov), hov ? nameOf(hov) : "");
@@ -765,11 +833,11 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
     post({ type: "action", action: action });
   };
 
-  document.addEventListener("mouseover", (event) => { if (ours(event)) return; hovered = find(event.target); refresh(); }, true);
+  document.addEventListener("mouseover", (event) => { if (testing || ours(event)) return; hovered = find(event.target); refresh(); }, true);
   document.addEventListener("mouseleave", () => { hovered = null; refresh(); });
   for (const type of ["click", "submit", "auxclick"]) {
     window.addEventListener(type, (event) => {
-      if (ours(event)) return;
+      if (testing || ours(event)) return;
       if (editingEl && editingEl.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -783,7 +851,7 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
     }, true);
   }
   window.addEventListener("dblclick", (event) => {
-    if (ours(event) || editingEl) return;
+    if (testing || ours(event) || editingEl) return;
     event.preventDefault();
     const el = find(event.target);
     if (!el) return;
@@ -792,6 +860,7 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
   }, true);
 
   document.addEventListener("keydown", (event) => {
+    if (testing) return;
     const mod = event.ctrlKey || event.metaKey;
     if (editingEl) {
       if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); finish(true); }
@@ -849,6 +918,14 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
       selectedId = data.id;
       caps = data.caps || {};
       texts = new Set(data.texts || []);
+      const nextShown = new Set(data.shownPopups || []);
+      const nextTesting = Boolean(data.testing);
+      if (nextTesting !== testing || [...nextShown].join() !== [...shownPopups].join()) {
+        if (nextTesting && editingEl) finish(true);
+        testing = nextTesting;
+        shownPopups = nextShown;
+        scanPopups();
+      }
       renderBar(selected());
       if (changed && data.reveal) { const el = selected(); if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
       refresh();

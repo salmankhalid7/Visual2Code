@@ -99,6 +99,13 @@ code details sit under **Advanced**.
   versions get a caption such as "Visual edits: text, photos".
 - **Shortcuts:** Delete, Ctrl+D (duplicate), Alt+↑/↓ (move), Shift+Enter
   (the box around it), Esc (deselect).
+- **Popups stay out of the way:** while editing, anything that covers the
+  page (a sign-up box, a sale banner, a cookie notice, `<dialog>`s) is hidden
+  with the scroll lock it adds, also when it appears later or after each
+  rebuild. A note at the top names it, with **Show it to edit** / **Hide it**.
+  Fixed backgrounds and small bars (menus, chat bubbles) are left alone.
+- **Test** uses the page like a visitor (close popups, click links, try
+  forms); **Back to editing** returns to selecting. Edits are kept.
 
 `npm test` runs the editing logic's tests (`lib/visualEdit.test.mjs`).
 
