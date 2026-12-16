@@ -1,3 +1,4 @@
+import { editModeScript } from "./editModeScript.ts";
 /**
  * The visual editor's link between the preview and the code. Every element
  * written in the source (a JSX tag, a Vue template tag, an HTML tag) gets an
@@ -33,6 +34,8 @@ export type SourceElement = {
   end: number;
   /** Where new attributes go: just after the tag name. */
   nameEnd: number;
+  /** Just after the opening tag's ">" (where its content starts). */
+  openEnd: number;
   attrs: Attr[];
   /** The element's content when it's only plain text (no tags, no code). */
   text: { start: number; end: number; value: string } | null;
@@ -64,11 +67,6 @@ export async function loadEditParser(stack: EditStack): Promise<void> {
 
 export const isEditStack = (stack: string): stack is EditStack => stack === "react" || stack === "vue" || stack === "html";
 
-function lineOf(source: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset; i += 1) if (source.charCodeAt(i) === 10) line += 1;
-  return line;
-}
 
 const decodeEntities = (value: string) =>
   value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -77,7 +75,7 @@ const decodeEntities = (value: string) =>
 /* Markup (Vue templates, HTML pages)                                  */
 /* ------------------------------------------------------------------ */
 
-type Partial = Omit<SourceElement, "id" | "file" | "line"> & { openEnd: number; children: number };
+type Partial = Omit<SourceElement, "id" | "file" | "line"> & { children: number };
 
 /**
  * Scans tags between `from` and `to`, nesting them, and returns the ones
@@ -285,14 +283,42 @@ export function editableSourceFiles(files: Record<string, string>, stack: EditSt
 }
 
 /** Finds every element in the editable files. Ids are "<file number>.<element number>". */
+// Parsed files by content: an edit re-parses only the file it changed.
+const parseCache = new Map<string, { found: Partial[]; lines: number[] }>();
+function parsed(stack: EditStack, src: string) {
+  const key = `${stack}\u0000${src}`;
+  let hit = parseCache.get(key);
+  if (hit) {
+    parseCache.delete(key);
+    parseCache.set(key, hit);
+    return hit;
+  }
+  const found = stack === "react" ? jsxElements(src) : stack === "vue" ? vueElements(src) : htmlElements(src);
+  // Line numbers by binary search over line starts (not a scan per element).
+  const lines = [0];
+  for (let i = 0; i < src.length; i += 1) if (src.charCodeAt(i) === 10) lines.push(i + 1);
+  hit = { found, lines };
+  parseCache.set(key, hit);
+  if (parseCache.size > 200) parseCache.delete(parseCache.keys().next().value as string);
+  return hit;
+}
+function lineAt(lines: number[], offset: number) {
+  let lo = 0, hi = lines.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lines[mid] <= offset) lo = mid; else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
 export function analyse(files: Record<string, string>, stack: EditStack): Analysis {
   const elements = new Map<string, SourceElement>();
   editableSourceFiles(files, stack).forEach((file, fileIndex) => {
     const src = files[file];
-    const found = stack === "react" ? jsxElements(src) : stack === "vue" ? vueElements(src) : htmlElements(src);
+    const { found, lines } = parsed(stack, src);
     found.forEach((el, index) => {
       const id = `${fileIndex}.${index}`;
-      elements.set(id, { id, file, tag: el.tag, line: lineOf(src, el.start), start: el.start, end: el.end, nameEnd: el.nameEnd, attrs: el.attrs, text: el.text, removable: el.removable });
+      elements.set(id, { id, file, tag: el.tag, line: lineAt(lines, el.start), start: el.start, end: el.end, nameEnd: el.nameEnd, openEnd: el.openEnd, attrs: el.attrs, text: el.text, removable: el.removable });
     });
   });
   return { stack, elements };
@@ -325,14 +351,18 @@ export type Edit =
   | { type: "duplicate" }
   /** Swap places with the element before or after it (same parent). */
   | { type: "move"; direction: "up" | "down" }
-  /** Drag and drop: put it before, after or inside another element (same file). */
-  | { type: "moveTo"; target: string; position: DropPosition };
+  /** Drag and drop: put it (and `others`) before, after or inside another element. */
+  | { type: "moveTo"; target: string; position: DropPosition; others?: string[] }
+  /** Add markup before, after or inside this element. */
+  | { type: "insert"; markup: string; position: DropPosition }
+  /** Replace its formatted text (bold, links, coloured words). */
+  | { type: "rich"; nodes: RichNode[] };
 
 export type DropPosition = "before" | "after" | "inside";
 
 /** An applied edit: the file's new content, and where the edited element now starts (to keep it selected). */
 /** The changed file (where the element now is), and a second one when it moved between files. */
-export type EditResult = { file: string; content: string; selectStart: number | null; also?: { file: string; content: string } };
+export type EditResult = { file: string; content: string; selectStart: number | null; also?: Record<string, string> };
 
 export const classAttribute = (stack: EditStack) => (stack === "react" ? "className" : "class");
 
@@ -361,7 +391,11 @@ function quoteAttr(value: string, stack: EditStack) {
 export function applyEdit(files: Record<string, string>, analysis: Analysis, id: string, edit: Edit): EditResult {
   const el = analysis.elements.get(id);
   if (el && edit.type === "move") return moveElement(files, analysis, el, edit.direction);
-  if (el && edit.type === "moveTo") return moveElementTo(files, analysis, el, edit.target, edit.position);
+  if (el && edit.type === "moveTo") {
+    const others = (edit.others ?? []).map((other) => analysis.elements.get(other)).filter((o): o is SourceElement => Boolean(o));
+    return moveElementsTo(files, analysis, [el, ...others], edit.target, edit.position);
+  }
+  if (el && edit.type === "insert") return insertMarkup(files, el, edit.position, edit.markup);
   const result = applySimpleEdit(files, analysis, id, edit);
   return { ...result, selectStart: edit.type === "delete" || !el ? null : el.start };
 }
@@ -416,9 +450,17 @@ function applySimpleEdit(files: Record<string, string>, analysis: Analysis, id: 
       const indent = /^\s*$/.test(src.slice(lineStart, el.start)) ? src.slice(lineStart, el.start) : "";
       return { file: el.file, content: replace(el.end, el.end, `\n${indent}${src.slice(el.start, el.end)}`) };
     }
+    case "rich": {
+      const range = richRange(files, analysis, el);
+      if (!range) throw new Error("This text is worked out in code; edit it in the code or ask the AI.");
+      const body = buildRich(edit.nodes, stack, el.tag === "a");
+      if (!body) throw new Error("The text can't be empty. Delete the element instead.");
+      return { file: el.file, content: replace(range.start, range.end, body) };
+    }
     case "move":
     case "moveTo":
-      throw new Error("Moving is handled separately.");
+    case "insert":
+      throw new Error("Moving and adding are handled separately.");
   }
 }
 
@@ -556,84 +598,107 @@ const lineStartOf = (src: string, pos: number) => src.lastIndexOf("\n", pos - 1)
 const lineEndOf = (src: string, pos: number) => { const i = src.indexOf("\n", pos); return i < 0 ? src.length : i; };
 const aloneOnLine = (src: string, s: number, e: number) => !src.slice(lineStartOf(src, s), s).trim() && !src.slice(e, lineEndOf(src, e)).trim();
 const indentAt = (src: string, pos: number) => /^[ \t]*/.exec(src.slice(lineStartOf(src, pos), pos))![0];
-/** Re-indents the lines after the first from one indent to another. */
+/** Re-indents the lines after the first from one indent to another (blank lines stay blank). */
 function reindent(text: string, from: string, to: string) {
   if (from === to) return text;
-  return text.split("\n").map((line, i) => (i === 0 ? line : line.startsWith(from) ? to + line.slice(from.length) : line)).join("\n");
+  return text.split("\n").map((line, i) => (i === 0 || !line.trim() ? line : line.startsWith(from) ? to + line.slice(from.length) : to + line.trimStart())).join("\n");
 }
 
-/**
- * Drag and drop: cuts the element out of the code and puts it before or
- * after another element, or at the end of one's content, in the same file
- * or another one (another section's component).
- */
-function moveElementTo(files: Record<string, string>, analysis: Analysis, el: SourceElement, targetId: string, position: DropPosition): EditResult {
-  const target = analysis.elements.get(targetId);
-  if (!target) throw new Error("That spot is no longer in the code. Try again.");
-  if (!el.removable) throw new Error("This one holds a whole part of the site, so it can't be dragged. Drag what's inside it, or ask the AI.");
-  const sameFile = target.file === el.file;
-  if (target.id === el.id || (sameFile && target.start >= el.start && target.end <= el.end)) throw new Error("It can't go inside itself.");
-  const free = isSelfContained(files, analysis, el);
-  if (!free) {
-    if (!sameFile) throw new Error("It shows data from its own part of the site, so it can't go to another part. Ask the AI to move it.");
-    const newRoom = position === "inside" && !target.removable ? target.id : roomOf(analysis, target);
-    if (newRoom !== roomOf(analysis, el)) throw new Error("It can't move out of its group (it shows data from there). Ask the AI to move it.");
-  }
-
-  const src = files[el.file];
+/** Where new code goes, before/after an element or at the end of its content, and how it's laid out there. */
+function spotFor(files: Record<string, string>, target: SourceElement, position: DropPosition) {
   const dest = files[target.file];
-  const fromIndent = indentAt(src, el.start);
-  const raw = src.slice(el.start, el.end);
-
-  // Where it goes in the destination file (positions in its current text).
-  let insertAt: number;
-  let before = "";
-  let after = "";
-  let indent: string;
   if (position === "inside") {
     if (!canHoldChildren(files, target)) throw new Error("Nothing can go inside this one.");
     const closing = dest.lastIndexOf("</", target.end - 1);
     const closeLine = lineStartOf(dest, closing);
     if (!dest.slice(closeLine, closing).trim()) {
-      indent = `${indentAt(dest, closing)}  `;
-      insertAt = closeLine;
-      before = indent;
-      after = "\n";
-    } else {
-      indent = indentAt(dest, target.start);
-      insertAt = closing;
+      const indent = `${indentAt(dest, closing)}  `;
+      return { insertAt: closeLine, before: indent, after: "\n", indent, block: true };
     }
-  } else {
-    if (!target.removable) throw new Error("It can't go next to that one: drop it inside it instead.");
-    indent = indentAt(dest, target.start);
-    if (aloneOnLine(dest, target.start, target.end)) {
-      if (position === "before") { insertAt = lineStartOf(dest, target.start); before = indent; after = "\n"; }
-      else { insertAt = lineEndOf(dest, target.end); before = `\n${indent}`; }
-    } else {
-      insertAt = position === "before" ? target.start : target.end;
+    // "<div>Text</div>" on one line: open it up so the new part gets its own line.
+    if (!dest.slice(target.openEnd, closing).trim()) {
+      const indent = `${indentAt(dest, target.start)}  `;
+      return { insertAt: closing, before: `\n${indent}`, after: `\n${indentAt(dest, target.start)}`, indent, block: true };
     }
+    return { insertAt: closing, before: "", after: "", indent: indentAt(dest, target.start), block: false };
   }
-  const text = reindent(raw, fromIndent, indent);
-  const insertText = before + text + after;
+  if (!target.removable) throw new Error("It can't go next to that one: drop it inside it instead.");
+  const indent = indentAt(dest, target.start);
+  if (aloneOnLine(dest, target.start, target.end)) {
+    return position === "before"
+      ? { insertAt: lineStartOf(dest, target.start), before: indent, after: "\n", indent, block: true }
+      : { insertAt: lineEndOf(dest, target.end), before: `\n${indent}`, after: "", indent, block: true };
+  }
+  return { insertAt: position === "before" ? target.start : target.end, before: "", after: "", indent, block: false };
+}
 
-  // Cut it out (its whole line when it's alone on it).
-  let cutStart = el.start;
-  let cutEnd = el.end;
-  if (aloneOnLine(src, el.start, el.end)) {
-    cutStart = lineStartOf(src, el.start);
-    const end = src.indexOf("\n", el.end);
-    cutEnd = end < 0 ? src.length : end + 1;
+type Replacement = { start: number; end: number; text: string };
+/** Applies non-overlapping replacements from the end backwards (cuts before an insert at the same spot). */
+function replaceAll(src: string, reps: Replacement[]) {
+  const ordered = [...reps].sort((a, b) => b.start - a.start || (b.end - b.start) - (a.end - a.start));
+  let out = src;
+  for (const r of ordered) out = out.slice(0, r.start) + r.text + out.slice(r.end);
+  return out;
+}
+
+/**
+ * Drag and drop: cuts the elements out of the code and puts them, in page
+ * order, before or after another element or at the end of one's content,
+ * in the same file or another one (another section's component).
+ */
+function moveElementsTo(files: Record<string, string>, analysis: Analysis, picked: SourceElement[], targetId: string, position: DropPosition): EditResult {
+  const target = analysis.elements.get(targetId);
+  if (!target) throw new Error("That spot is no longer in the code. Try again.");
+  const els = outermost(picked);
+  for (const el of els) {
+    if (!el.removable) throw new Error("This one holds a whole part of the site, so it can't be dragged. Drag what's inside it, or ask the AI.");
+    if (target.id === el.id || (target.file === el.file && target.start >= el.start && target.end <= el.end)) throw new Error("It can't go inside itself.");
+    if (!isSelfContained(files, analysis, el)) {
+      if (target.file !== el.file) throw new Error("It shows data from its own part of the site, so it can't go to another part. Ask the AI to move it.");
+      const newRoom = position === "inside" && !target.removable ? target.id : roomOf(analysis, target);
+      if (newRoom !== roomOf(analysis, el)) throw new Error("It can't move out of its group (it shows data from there). Ask the AI to move it.");
+    }
   }
-  const without = src.slice(0, cutStart) + src.slice(cutEnd);
-  if (!sameFile) {
-    const content = dest.slice(0, insertAt) + insertText + dest.slice(insertAt);
-    return { file: target.file, content, selectStart: insertAt + before.length, also: { file: el.file, content: without } };
+  const spot = spotFor(files, target, position);
+  const pieces = els.map((el) => reindent(files[el.file].slice(el.start, el.end), indentAt(files[el.file], el.start), spot.indent));
+  const insertText = spot.before + pieces.join(spot.block ? `\n${spot.indent}` : "") + spot.after;
+
+  const reps = new Map<string, Replacement[]>();
+  const add = (file: string, r: Replacement) => reps.set(file, [...(reps.get(file) ?? []), r]);
+  let insertAt = spot.insertAt;
+  for (const el of els) {
+    const src = files[el.file];
+    let cutStart = el.start;
+    let cutEnd = el.end;
+    if (aloneOnLine(src, el.start, el.end)) {
+      cutStart = lineStartOf(src, el.start);
+      const end = src.indexOf("\n", el.end);
+      cutEnd = end < 0 ? src.length : end + 1;
+    }
+    if (el.file === target.file && insertAt > cutStart && insertAt < cutEnd) insertAt = insertAt <= el.start ? cutStart : cutEnd;
+    add(el.file, { start: cutStart, end: cutEnd, text: "" });
   }
-  if (insertAt > cutStart && insertAt < cutEnd) insertAt = insertAt <= el.start ? cutStart : cutEnd;
-  const at = insertAt >= cutEnd ? insertAt - (cutEnd - cutStart) : insertAt;
-  const content = without.slice(0, at) + insertText + without.slice(at);
-  if (content === src) throw new Error("It's already there.");
-  return { file: el.file, content, selectStart: at + before.length };
+  add(target.file, { start: insertAt, end: insertAt, text: insertText });
+  const out: Record<string, string> = {};
+  for (const [file, list] of reps) out[file] = replaceAll(files[file], list);
+  // Where the moved code starts now (cuts before it shift it back).
+  const shift = (reps.get(target.file) ?? []).filter((r) => r.text === "" && r.end <= insertAt).reduce((n, r) => n + (r.end - r.start), 0);
+  const content = out[target.file];
+  delete out[target.file];
+  if (content === files[target.file] && Object.keys(out).every((f) => out[f] === files[f])) throw new Error("It's already there.");
+  return { file: target.file, content, selectStart: insertAt - shift + spot.before.length, ...(Object.keys(out).length ? { also: out } : {}) };
+}
+
+/** Adds new markup (from the Add panel or the clipboard) before/after/inside an element. */
+function insertMarkup(files: Record<string, string>, target: SourceElement, position: DropPosition, markup: string): EditResult {
+  const spot = spotFor(files, target, position);
+  const lines = markup.trim().split("\n");
+  const text = spot.block
+    ? lines.map((line, i) => (i === 0 || !line.trim() ? line : spot.indent + line)).join("\n")
+    : lines.join(" ");
+  const dest = files[target.file];
+  const content = dest.slice(0, spot.insertAt) + spot.before + text + spot.after + dest.slice(spot.insertAt);
+  return { file: target.file, content, selectStart: spot.insertAt + spot.before.length };
 }
 
 /** Finds the element starting at a position (after an edit, to keep it selected). */
@@ -730,6 +795,14 @@ export const CLASS_GROUPS = {
   rounded: { label: "Corners", pattern: /^rounded(-(none|sm|md|lg|xl|2xl|3xl|full))?$/, options: ["rounded-none", "rounded-sm", "rounded", "rounded-md", "rounded-lg", "rounded-xl", "rounded-2xl", "rounded-full"] },
   spaceBelow: { label: "Space below", pattern: /^mb-(\d+(\.5)?|px|auto)$/, options: ["mb-0", "mb-2", "mb-4", "mb-6", "mb-8", "mb-12", "mb-16", "mb-24"] },
   shadow: { label: "Shadow", pattern: /^shadow(-(none|xs|sm|md|lg|xl|2xl|inner))?$/, options: ["shadow-none", "shadow-sm", "shadow", "shadow-md", "shadow-lg", "shadow-xl", "shadow-2xl"] },
+  spaceAbove: { label: "Space above", pattern: /^mt-(\d+(\.5)?|px|auto)$/, options: ["mt-0", "mt-2", "mt-4", "mt-6", "mt-8", "mt-12", "mt-16", "mt-24"] },
+  borderWidth: { label: "Border", pattern: /^border(-(0|2|4|8))?$/, options: ["border-0", "border", "border-2", "border-4"] },
+  borderColor: { label: "Border colour", pattern: new RegExp(`^border-${COLOR}$`), options: [] as string[] },
+  direction: { label: "Direction", pattern: /^flex-(row|col)(-reverse)?$/, options: ["flex-row", "flex-col"] },
+  gap: { label: "Gap", pattern: /^gap-(\d+(\.5)?|px)$/, options: ["gap-0", "gap-2", "gap-4", "gap-6", "gap-8", "gap-12", "gap-16"] },
+  alignItems: { label: "Align items", pattern: /^items-(start|center|end|stretch|baseline)$/, options: ["items-start", "items-center", "items-end", "items-stretch"] },
+  justify: { label: "Spread", pattern: /^justify-(start|center|end|between|around|evenly)$/, options: ["justify-start", "justify-center", "justify-end", "justify-between", "justify-around"] },
+  columns: { label: "Columns", pattern: /^grid-cols-(\d+|none)$/, options: ["grid-cols-1", "grid-cols-2", "grid-cols-3", "grid-cols-4"] },
 } as const;
 
 export type ClassGroup = keyof typeof CLASS_GROUPS;
@@ -745,13 +818,13 @@ export const SWATCHES: [string, string][] = [
 ];
 
 /** A colour class for any hex colour (Tailwind's bracket form): "bg-[#1d4ed8]". */
-export const hexClass = (prefix: "text" | "bg", hex: string) => `${prefix}-[${hex.toLowerCase()}]`;
+export const hexClass = (prefix: "text" | "bg" | "border", hex: string) => `${prefix}-[${hex.toLowerCase()}]`;
 
 /** The CSS colour of a colour class, for showing it ("bg-[#1d4ed8]" → "#1d4ed8"; named ones from the swatches). */
 export function colorOfClass(value: string): string | null {
   const hex = /\[(#[0-9a-fA-F]{3,8})\]$/.exec(value);
   if (hex) return hex[1];
-  const suffix = value.replace(/^(text|bg)-/, "");
+  const suffix = value.replace(/^(text|bg|border)-/, "");
   return SWATCHES.find(([name]) => name === suffix)?.[1] ?? null;
 }
 
@@ -768,603 +841,411 @@ export function setInGroup(classes: string[], group: ClassGroup, value: string):
 /* In the preview                                                      */
 /* ------------------------------------------------------------------ */
 
-/**
- * Runs inside the preview in edit mode. Outlines the element under the
- * pointer with its plain name; a click selects it (links and buttons do
- * nothing while editing) and shows a small toolbar over it. Text can be
- * typed straight into the page (double-click, or Enter), a photo dragged
- * from the computer onto an image replaces it, and the usual shortcuts
- * work (Ctrl+Z, Ctrl+D, Delete, Alt+↑/↓, Esc). Everything is sent to the
- * workspace, which changes the code; the workspace sends back what the
- * selected element allows, so the toolbar only offers what will work.
- */
-const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
-  const ATTR = "ATTR_PLACEHOLDER";
-  const NAMES = { h1: "Main heading", h2: "Heading", h3: "Heading", h4: "Small heading", h5: "Small heading", h6: "Small heading", p: "Text", span: "Text", strong: "Bold text", b: "Bold text", em: "Italic text", i: "Italic text", small: "Small text", blockquote: "Quote", a: "Link", button: "Button", img: "Image", picture: "Image", figure: "Picture", video: "Video", iframe: "Map or video", svg: "Icon", nav: "Menu", header: "Header", footer: "Footer", section: "Section", main: "Page", aside: "Side panel", article: "Card", form: "Form", input: "Form field", textarea: "Form field", select: "Form field", label: "Label", ul: "List", ol: "List", li: "List item", table: "Table", div: "Box" };
-  const nameOf = (el) => { const tag = el.tagName.toLowerCase(); if (tag === "a" && /(^|\s)bg-/.test(el.getAttribute("class") || "")) return "Button"; return NAMES[tag] || "Element"; };
-  const post = (data) => parent.postMessage(Object.assign({ source: "v2c-preview" }, data), "*");
-  const box = (style) => { const el = document.createElement("div"); el.setAttribute("data-v2c-overlay", ""); el.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;display:none;border-radius:3px;" + style; return el; };
-  const hoverBox = box("outline:1px dashed #2563eb;outline-offset:1px;");
-  const selectBox = box("outline:2px solid #2563eb;outline-offset:1px;");
-  const dropBox = box("outline:3px dashed #16a34a;outline-offset:-3px;background:rgba(22,163,74,.15);");
-  const label = (bg) => { const el = document.createElement("div"); el.setAttribute("data-v2c-overlay", ""); el.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;display:none;color:#fff;font:600 11px/1.5 system-ui,sans-serif;padding:0 6px;border-radius:3px;white-space:nowrap;background:" + bg; return el; };
-  const hoverLabel = label("rgba(37,99,235,.85)");
-  const dropLabel = label("#16a34a");
-  dropLabel.textContent = "Drop to use this photo";
-  // Drag to move: a line where it will land (or a box when it goes inside), and a tag by the pointer.
-  const dropLine = box("background:#2563eb;border-radius:2px;box-shadow:0 0 0 1px #fff;");
-  const insideBox = box("outline:2px solid #2563eb;outline-offset:-2px;background:rgba(37,99,235,.08);");
-  const moveTag = label("#1e293b");
-  const guideX = box("background:#db2777;border-radius:0;");
-  const guideY = box("background:#db2777;border-radius:0;");
 
-  // The toolbar over the selected element, in its own shadow root so the page's styles can't touch it.
-  const host = document.createElement("div");
-  host.setAttribute("data-v2c-overlay", "");
-  host.style.cssText = "position:fixed;z-index:2147483647;display:none;";
-  const shadow = host.attachShadow({ mode: "open" });
-  shadow.innerHTML = "<style>.bar{display:flex;align-items:center;gap:2px;background:#1e293b;color:#fff;border-radius:8px;padding:3px;box-shadow:0 4px 14px rgba(0,0,0,.25);font:600 12px/1 system-ui,sans-serif}.name{padding:0 8px 0 6px;opacity:.85;white-space:nowrap}button{all:unset;cursor:pointer;min-width:26px;height:26px;padding:0 6px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;gap:4px;font:600 12px/1 system-ui,sans-serif;color:#fff;white-space:nowrap}button:hover{background:#334155}button:focus-visible{outline:2px solid #60a5fa}button.main{background:#2563eb}button.main:hover{background:#1d4ed8}button.danger:hover{background:#b91c1c}.sep{width:1px;height:18px;background:#475569;margin:0 2px}</style><div class='bar' role='toolbar' aria-label='Edit the selected element'></div>";
-  const bar = shadow.querySelector(".bar");
-  const BUTTONS = [
-    ["edit-text", "✎ Edit text", "Type new text (Enter, or double-click it)", "text", "main"],
-    ["image", "🖼 Replace", "Upload, pick a free photo, or drag one onto it", "image", "main"],
-    ["link", "🔗 Link", "Where it goes when clicked", "link", ""],
-    ["sep"],
-    ["drag", "✥", "Drag to move it anywhere (or drag the element itself)", "drag", ""],
-    ["reset", "⤺", "Put it back in its place (undo free moves)", "reset", ""],
-    ["up", "↑", "Move up (Alt+↑)", "up", ""],
-    ["down", "↓", "Move down (Alt+↓)", "down", ""],
-    ["duplicate", "⧉", "Duplicate (Ctrl+D)", "remove", ""],
-    ["delete", "🗑", "Delete (Del)", "remove", "danger"],
-    ["parent", "⬑", "Select the box around it (Shift+Enter)", "parent", ""],
-    ["sep"],
-    ["ask", "✨ AI", "Ask the AI to change it", "ask", ""],
-  ];
-  let caps = {};
-  let texts = new Set();
-  let hovered = null, selectedId = null, editingEl = null, original = "", dropTarget = null;
-  // Test mode: the page works like for a visitor (nothing is selected).
-  let testing = false;
-  // Drag to move: which elements can move, and where (same "room" in the code).
-  let room = {};
-  let movable = new Set();
-  let free = new Set();
-  let freeMode = false;
-  let holders = new Set();
-  let drag = null; // { el, id, x, y, on, target, position }
-  let ignoreClick = false;
-  let restored = false;
-  let scrollTimer = 0;
-  addEventListener("scroll", () => { if (!scrollTimer) scrollTimer = setTimeout(() => { scrollTimer = 0; post({ type: "scroll", y: scrollY }); }, 100); });
+/* ------------------------------------------------------------------ */
+/* Screens: every screen, or phones only                               */
+/* ------------------------------------------------------------------ */
 
-  // Popups (a sign-up box, a sale banner, a cookie notice…) cover the page
-  // and can't be closed while clicks select things, and every rebuild
-  // opens them again. While editing they're hidden, with the scroll lock
-  // they put on the page, unless the workspace asks to show one to edit it.
-  const POPUP = "data-v2c-popup";
-  const popupStyle = document.createElement("style");
-  popupStyle.setAttribute("data-v2c-overlay", "");
-  popupStyle.textContent = "[" + POPUP + "=hidden]{display:none !important}html.v2c-unlock,html.v2c-unlock body{overflow:auto !important;position:static !important}";
-  let shownPopups = new Set();
-  let sentPopups = "";
-  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const isPopup = (el) => {
-    if (el.hasAttribute("data-v2c-overlay") || el === host) return false;
-    if (el.getAttribute(POPUP) === "hidden") return true;
-    if (el.matches("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")) return visible(el);
-    const st = getComputedStyle(el);
-    if (st.position !== "fixed" || st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
-    // A fixed background (behind the page, or not clickable) isn't in the way.
-    if (st.pointerEvents === "none" || Number(st.zIndex) < 0) return false;
-    const r = el.getBoundingClientRect();
-    // Big enough to be in the way (not a sticky menu bar or a chat bubble).
-    return r.width * r.height >= innerWidth * innerHeight * 0.2;
-  };
-  const popupKey = (el, index) => el.getAttribute(ATTR) || (el.querySelector("[" + ATTR + "]") || el).getAttribute(ATTR) || "popup-" + index;
-  const popupLabel = (el) => {
-    const title = el.querySelector("h1,h2,h3,h4,strong,p");
-    const text = (title ? title.textContent : el.textContent || "").replace(/ +/g, " ").trim();
-    return text ? text.slice(0, 40) : "Popup";
-  };
-  const scanPopups = () => {
-    if (!document.body) return;
-    const found = [];
-    for (const el of document.body.querySelectorAll("*")) {
-      if (found.some((f) => f.contains(el))) continue;
-      if (isPopup(el)) found.push(el);
-    }
-    let anyHidden = false;
-    const items = found.map((el, index) => {
-      const key = popupKey(el, index);
-      const show = testing || shownPopups.has(key);
-      if (show) {
-        if (el.getAttribute(POPUP) === "hidden") {
-          el.removeAttribute(POPUP);
-          if (el.v2cClosed) { el.v2cClosed = false; try { el.show(); } catch (e) {} }
-        }
-      } else {
-        if (el.tagName === "DIALOG" && el.open) { el.close(); el.v2cClosed = true; }
-        el.setAttribute(POPUP, "hidden");
-        anyHidden = true;
-      }
-      return { key: key, label: popupLabel(el), shown: show };
-    });
-    document.documentElement.classList.toggle("v2c-unlock", anyHidden);
-    if (!popupStyle.isConnected) document.documentElement.append(popupStyle);
-    const summary = JSON.stringify(items);
-    if (summary !== sentPopups) { sentPopups = summary; post({ type: "popups", items: items }); }
-  };
-  new MutationObserver(() => { clearTimeout(scanPopups.timer); scanPopups.timer = setTimeout(scanPopups, 60); })
-    .observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "open", "hidden"] });
-  addEventListener("DOMContentLoaded", scanPopups);
-  setInterval(scanPopups, 1000);
-  const renderBar = (el) => {
-    bar.textContent = "";
-    bar.dataset.shown = el ? "1" : "0";
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = el ? nameOf(el) : "";
-    bar.append(name);
-    let lastSep = true;
-    for (const [action, text, title, cap, kind] of BUTTONS) {
-      if (action === "sep") { if (!lastSep) { const s = document.createElement("span"); s.className = "sep"; bar.append(s); lastSep = true; } continue; }
-      if (!caps[cap]) continue;
-      const b = document.createElement("button");
-      b.type = "button";
-      b.textContent = text;
-      b.title = title;
-      b.setAttribute("aria-label", title);
-      if (kind) b.className = kind;
-      if (action === "drag") {
-        b.style.cursor = "grab";
-        b.addEventListener("mousedown", (event) => { event.stopPropagation(); event.preventDefault(); const sel = selected(); if (sel) startDrag(sel, event, true); });
-        b.addEventListener("click", (event) => { event.stopPropagation(); event.preventDefault(); });
-      } else b.addEventListener("click", (event) => { event.stopPropagation(); event.preventDefault(); act(action); });
-      bar.append(b);
-      lastSep = false;
-    }
-    if (lastSep && bar.lastChild && bar.lastChild.className === "sep") bar.lastChild.remove();
-  };
-  const mount = () => { if (!host.isConnected) document.documentElement.append(hoverBox, selectBox, dropBox, hoverLabel, dropLabel, dropLine, insideBox, moveTag, guideX, guideY, host); };
-  const find = (node) => (node && node.closest ? node.closest("[" + ATTR + "]") : null);
-  const ours = (event) => event.composedPath().includes(host);
-  const place = (overlay, el) => {
-    if (!el) { overlay.style.display = "none"; return null; }
-    const r = el.getBoundingClientRect();
-    Object.assign(overlay.style, { display: "block", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
-    return r;
-  };
-  const tag = (lbl, r, text) => {
-    if (!r) { lbl.style.display = "none"; return; }
-    if (text !== undefined) lbl.textContent = text;
-    Object.assign(lbl.style, { display: "block", left: Math.max(0, r.left) + "px", top: Math.max(0, r.top - 20) + "px" });
-  };
-  const selected = () => (selectedId ? document.querySelector("[" + ATTR + '="' + selectedId + '"]') : null);
-  const refresh = () => {
-    mount();
-    if (testing) {
-      for (const el of [hoverBox, selectBox, dropBox, hoverLabel, dropLabel, dropLine, insideBox, moveTag, guideX, guideY, host]) el.style.display = "none";
-      return;
-    }
-    const sel = selected();
-    const dragging = drag && drag.on;
-    const hov = hovered && hovered !== sel && !editingEl && !dragging ? hovered : null;
-    tag(hoverLabel, place(hoverBox, hov), hov ? nameOf(hov) : "");
-    const r = place(selectBox, sel);
-    selectBox.style.outlineColor = editingEl ? "#16a34a" : "#2563eb";
-    if (r && !editingEl && !dragging) {
-      host.style.display = "block";
-      const w = host.offsetWidth || 200, h = host.offsetHeight || 32;
-      // Above it; with no room there, inside its top-right corner (never over the next element).
-      const above = r.top - h - 6 >= 0;
-      const top = above ? r.top - h - 6 : Math.max(0, r.top) + 4;
-      const left = above ? r.left : r.right - w - 4;
-      Object.assign(host.style, { left: Math.max(4, Math.min(innerWidth - w - 4, left)) + "px", top: Math.min(innerHeight - h, top) + "px" });
-    } else host.style.display = "none";
-    const d = place(dropBox, dropTarget);
-    tag(dropLabel, d);
-    showDrop();
-  };
+/** Where a style change applies: every screen, or phones only (Tailwind's max-md:). */
+export type Scope = "all" | "phone";
+const BREAKPOINT = /^(sm|md|lg|xl|2xl):/;
+const PHONE = "max-md:";
+const DISPLAY = /^(block|inline-block|inline|flex|inline-flex|grid|inline-grid|table|flow-root|contents)$/;
+const uniq = (list: string[]) => [...new Set(list)];
 
-  // Drag to move. Press on an element (or the toolbar's ✥) and move the
-  // mouse. Snap: a blue line shows where it lands in the layout (before or
-  // after another element, or a blue box when it goes into an empty box);
-  // the code is reordered so the page works on every screen. Free: it
-  // follows the mouse and stays exactly where it's dropped (on tablets and
-  // computers), with pink guides to line it up.
-  const idOf = (el) => el.getAttribute(ATTR);
-  const canMoveEl = (el) => Boolean(el) && movable.has(idOf(el)) && !/^(HTML|BODY|HEAD)$/.test(el.tagName);
-  const startDrag = (el, event, now) => {
-    if (!canMoveEl(el)) { if (now) post({ type: "action", action: "cant-drag" }); return; }
-    // Free placement shows from tablet width up (md); a narrower page drags with Snap.
-    const narrow = freeMode && innerWidth < 768;
-    drag = { el: el, id: idOf(el), x: event.clientX, y: event.clientY, on: false, target: null, position: null, px: event.clientX, py: event.clientY, free: freeMode && !narrow, narrow: narrow, ox: 0, oy: 0, dx: 0, dy: 0, axis: new Map() };
-    if (now) begin();
-  };
-  const begin = () => {
-    drag.on = true;
-    if (drag.narrow) post({ type: "action", action: "free-narrow" });
-    if (drag.free) {
-      const t = getComputedStyle(drag.el).translate;
-      if (/%/.test(t)) { post({ type: "action", action: "cant-free" }); drag = null; return; }
-      const parts = t === "none" ? [] : t.split(" ");
-      drag.ox = parseFloat(parts[0]) || 0;
-      drag.oy = parseFloat(parts[1]) || 0;
-      // Inline things (a link, a bit of text) only shift as inline blocks.
-      drag.inline = getComputedStyle(drag.el).display === "inline";
-      if (drag.inline) drag.el.style.setProperty("display", "inline-block", "important");
-      drag.base = drag.el.getBoundingClientRect();
-      // Edges and centres to line up with: the box around it and its neighbours.
-      const others = [];
-      const parent = drag.el.parentElement;
-      if (parent) {
-        others.push(parent.getBoundingClientRect());
-        for (const sib of parent.children) if (sib !== drag.el && sib.hasAttribute(ATTR)) others.push(sib.getBoundingClientRect());
-      }
-      drag.lines = { x: [], y: [] };
-      for (const r of others) { drag.lines.x.push(r.left, r.left + r.width / 2, r.right); drag.lines.y.push(r.top, r.top + r.height / 2, r.bottom); }
-      drag.scroll0 = scrollY;
-    } else drag.el.style.setProperty("opacity", "0.35", "important");
-    document.documentElement.style.setProperty("cursor", "grabbing", "important");
-    document.documentElement.style.setProperty("user-select", "none", "important");
-    if (drag.id !== selectedId) select(drag.id, true);
-    refresh();
-  };
-  const endDrag = (drop) => {
-    const d = drag;
-    drag = null;
-    if (!d) return;
-    if (d.on) {
-      document.documentElement.style.removeProperty("cursor");
-      document.documentElement.style.removeProperty("user-select");
-      ignoreClick = true;
-      setTimeout(() => { ignoreClick = false; }, 80);
-      if (d.free) {
-        const x = Math.round(d.ox + d.dx), y = Math.round(d.oy + d.dy);
-        if (drop && (d.dx || d.dy)) post({ type: "nudge", id: d.id, x: x, y: y, inline: Boolean(d.inline) });
-        else { d.el.style.removeProperty("translate"); if (d.inline) d.el.style.removeProperty("display"); }
-      } else {
-        d.el.style.removeProperty("opacity");
-        if (drop && d.target) {
-          // Show it there at once; the rebuilt page follows.
-          try {
-            if (d.position === "before") d.target.before(d.el);
-            else if (d.position === "after") d.target.after(d.el);
-            else d.target.append(d.el);
-          } catch (e) {}
-          post({ type: "move-to", id: d.id, target: idOf(d.target), position: d.position });
-        }
-      }
-    }
-    refresh();
-  };
-  // Elements laid out side by side (a row of cards, menu links) use left/right.
-  const sideBySide = (el) => {
-    if (drag.axis.has(el)) return drag.axis.get(el);
-    let across = false;
-    const parent = el.parentElement;
-    if (parent) {
-      const st = getComputedStyle(parent);
-      if (st.display.includes("flex")) across = !st.flexDirection.startsWith("column");
-      else {
-        const r = el.getBoundingClientRect();
-        for (const sib of [el.previousElementSibling, el.nextElementSibling]) {
-          if (!sib) continue;
-          const s = sib.getBoundingClientRect();
-          if (s.width && Math.abs(s.top - r.top) < Math.min(r.height, s.height) / 2) across = true;
-        }
-      }
-    }
-    drag.axis.set(el, across);
-    return across;
-  };
-  // Code that shows data stays in its group; plain markup goes anywhere.
-  const fits = (r) => free.has(drag.id) || r === room[drag.id];
-  const canInside = (el) => { const id = idOf(el); return holders.has(id) && fits(movable.has(id) ? room[id] : id); };
-  const canBeside = (el) => { const id = idOf(el); return movable.has(id) && fits(room[id]); };
-  const half = (el, x, y) => {
-    const r = el.getBoundingClientRect();
-    return sideBySide(el) ? (x < r.left + r.width / 2 ? "before" : "after") : (y < r.top + r.height / 2 ? "before" : "after");
-  };
-  const dropAt = (x, y) => {
-    const dragged = drag.el;
-    let el = find(document.elementFromPoint(x, y));
-    while (el) {
-      if (el === dragged || dragged.contains(el)) { el = find(dragged.parentElement); continue; }
-      const r = el.getBoundingClientRect();
-      const across = sideBySide(el);
-      // Near an edge of something movable: next to it.
-      const edge = across ? Math.min(x - r.left, r.right - x) : Math.min(y - r.top, r.bottom - y);
-      const size = across ? r.width : r.height;
-      // A box with things in it: only its rim means "next to it". A box with just text: its outer thirds.
-      const hasKids = Array.prototype.some.call(el.children, (kid) => kid !== dragged && kid.hasAttribute(ATTR));
-      const rim = hasKids ? 10 : size / 3;
-      if (canBeside(el) && (edge < rim || !canInside(el))) return { target: el, position: half(el, x, y) };
-      if (canInside(el)) {
-        // In a box: next to the closest thing in it (exact spot), or into it when it's empty.
-        let best = null, bestDist = Infinity;
-        for (const kid of el.children) {
-          if (kid === dragged || !kid.hasAttribute(ATTR) || !canBeside(kid)) continue;
-          const k = kid.getBoundingClientRect();
-          if (!k.width && !k.height) continue;
-          const dx = Math.max(k.left - x, 0, x - k.right), dy = Math.max(k.top - y, 0, y - k.bottom);
-          const dist = dx * dx + dy * dy;
-          if (dist < bestDist) { best = kid; bestDist = dist; }
-        }
-        if (best) return { target: best, position: half(best, x, y) };
-        return { target: el, position: "inside" };
-      }
-      el = find(el.parentElement);
-    }
-    return null;
-  };
-  const SNAP = 6;
-  const moveFree = () => {
-    let dx = drag.px - drag.x, dy = drag.py - drag.y + (scrollY - drag.scroll0);
-    const b = drag.base;
-    let gx = null, gy = null;
-    const snap = (pos, lines) => { for (const line of lines) for (const p of pos) if (Math.abs(line - p.v) <= SNAP) return { shift: line - p.v, at: line }; return null; };
-    const sx = snap([{ v: b.left + dx }, { v: b.left + b.width / 2 + dx }, { v: b.right + dx }], drag.lines.x);
-    if (sx) { dx += sx.shift; gx = sx.at; }
-    const top = b.top - (scrollY - drag.scroll0);
-    const sy = snap([{ v: top + dy }, { v: top + b.height / 2 + dy }, { v: top + b.height + dy }], drag.lines.y.map((v) => v - (scrollY - drag.scroll0)));
-    if (sy) { dy += sy.shift; gy = sy.at; }
-    drag.dx = dx;
-    drag.dy = dy;
-    drag.el.style.setProperty("translate", (drag.ox + dx) + "px " + (drag.oy + dy) + "px", "important");
-    guideX.style.display = gx === null ? "none" : "block";
-    if (gx !== null) Object.assign(guideX.style, { left: gx + "px", top: "0px", width: "1px", height: innerHeight + "px" });
-    guideY.style.display = gy === null ? "none" : "block";
-    if (gy !== null) Object.assign(guideY.style, { left: "0px", top: gy + "px", width: innerWidth + "px", height: "1px" });
-  };
-  const showDrop = () => {
-    const on = drag && drag.on;
-    if (!on || !drag.free) guideX.style.display = guideY.style.display = "none";
-    const show = on && !drag.free && drag.target;
-    if (!show) dropLine.style.display = insideBox.style.display = "none";
-    if (on) {
-      const text = drag.free ? Math.round(drag.ox + drag.dx) + ", " + Math.round(drag.oy + drag.dy) : show ? (drag.position === "inside" ? "Put inside " + nameOf(drag.target) : "Move here") : "Moving: " + nameOf(drag.el);
-      tag(moveTag, { left: drag.px + 14, top: drag.py + 34 }, text);
-    } else moveTag.style.display = "none";
-    if (!show) return;
-    if (drag.position === "inside") { dropLine.style.display = "none"; place(insideBox, drag.target); return; }
-    insideBox.style.display = "none";
-    const r = drag.target.getBoundingClientRect();
-    const edge = drag.position === "before" ? 0 : 1;
-    if (sideBySide(drag.target)) {
-      const x = r.left + r.width * edge;
-      Object.assign(dropLine.style, { display: "block", left: x - 2 + "px", top: r.top + "px", width: "4px", height: r.height + "px" });
-    } else {
-      const y = r.top + r.height * edge;
-      Object.assign(dropLine.style, { display: "block", left: r.left + "px", top: y - 2 + "px", width: r.width + "px", height: "4px" });
-    }
-  };
-  let frame = 0;
-  const step = () => {
-    frame = 0;
-    if (!drag || !drag.on) return;
-    if (drag.free) moveFree();
-    else {
-      const spot = dropAt(drag.px, drag.py);
-      drag.target = spot ? spot.target : null;
-      drag.position = spot ? spot.position : null;
-    }
-    refresh();
-  };
-  document.addEventListener("mousedown", (event) => {
-    if (testing || ours(event) || editingEl || event.button !== 0) return;
-    let el = find(event.target);
-    const sel = selected();
-    // Pressing inside the selected element drags it (select a whole card, then drag it).
-    if (sel && sel.contains(event.target)) el = sel;
-    while (el && !canMoveEl(el)) el = find(el.parentElement);
-    if (el) startDrag(el, event, false);
-  }, true);
-  document.addEventListener("mousemove", (event) => {
-    if (!drag) return;
-    drag.px = event.clientX;
-    drag.py = event.clientY;
-    if (!drag.on) {
-      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
-      begin();
-      if (!drag) return;
-    }
-    event.preventDefault();
-    // At most once per frame: smooth on long pages.
-    if (!frame) frame = requestAnimationFrame(step);
-  }, true);
-  document.addEventListener("mouseup", (event) => {
-    if (!drag) return;
-    // Where it was let go, even if the last move hasn't been drawn yet.
-    if (drag.on) {
-      drag.px = event.clientX;
-      drag.py = event.clientY;
-      if (frame) { cancelAnimationFrame(frame); frame = 0; }
-      step();
-    }
-    endDrag(event.button === 0);
-  }, true);
-  // Near the top or bottom edge, scroll while dragging.
-  setInterval(() => {
-    if (!drag || !drag.on) return;
-    const edge = 50;
-    const dy = drag.py < edge ? -18 : drag.py > innerHeight - edge ? 18 : 0;
-    if (!dy) return;
-    scrollBy(0, dy);
-    if (!frame) frame = requestAnimationFrame(step);
-  }, 30);
-  // The browser's own dragging of images and links would get in the way.
-  document.addEventListener("dragstart", (event) => { if (!testing) event.preventDefault(); }, true);
-  const select = (id, fromPage) => {
-    if (editingEl) finish(true);
-    selectedId = id;
-    if (fromPage) post({ type: "select", id });
-    refresh();
-  };
-
-  // Typing straight into the page.
-  const startEdit = () => {
-    const el = selected();
-    if (!el || !texts.has(selectedId) || editingEl) return;
-    editingEl = el;
-    original = el.textContent;
-    el.setAttribute("contenteditable", "plaintext-only");
-    if (el.contentEditable !== "plaintext-only") el.setAttribute("contenteditable", "true");
-    el.setAttribute("spellcheck", "true");
-    el.focus();
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const sel = getSelection();
-    sel.removeAllRanges();
-    sel.addRange(range);
-    post({ type: "typing", on: true });
-    refresh();
-  };
-  const finish = (save) => {
-    const el = editingEl;
-    if (!el) return;
-    editingEl = null;
-    el.removeAttribute("contenteditable");
-    el.removeAttribute("spellcheck");
-    const value = el.innerText.replace(/\s+/g, " ").trim();
-    const before = original.replace(/\s+/g, " ").trim();
-    if (!save || !value) el.textContent = original;
-    else if (value !== before) post({ type: "text", id: el.getAttribute(ATTR), value: value });
-    post({ type: "typing", on: false });
-    refresh();
-  };
-  document.addEventListener("focusout", (event) => { if (editingEl && event.target === editingEl) finish(true); }, true);
-  document.addEventListener("paste", (event) => {
-    if (!editingEl) return;
-    event.preventDefault();
-    const text = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
-    document.execCommand("insertText", false, text.replace(/\s+/g, " "));
-  }, true);
-
-  const act = (action) => {
-    if (action === "edit-text") return startEdit();
-    if (action === "parent") return post({ type: "action", action: "parent" });
-    post({ type: "action", action: action });
-  };
-
-  document.addEventListener("mouseover", (event) => { if (testing || ours(event)) return; hovered = find(event.target); refresh(); }, true);
-  document.addEventListener("mouseleave", () => { hovered = null; refresh(); });
-  for (const type of ["click", "submit", "auxclick"]) {
-    window.addEventListener(type, (event) => {
-      if (testing || ours(event)) return;
-      if (editingEl && editingEl.contains(event.target)) return;
-      if (ignoreClick && type === "click") { event.preventDefault(); event.stopPropagation(); return; }
-      event.preventDefault();
-      event.stopPropagation();
-      if (type !== "click") return;
-      const el = find(event.target);
-      if (!el) return select(null, true);
-      const id = el.getAttribute(ATTR);
-      // A second click on selected text starts typing, like in a slide editor.
-      if (id === selectedId && texts.has(id)) return startEdit();
-      select(id, true);
-    }, true);
+/** The group's value on the screens being edited, and whether phones just follow computers. */
+export function readGroup(classes: string[], group: ClassGroup, scope: Scope): { value: string; inherited: boolean } {
+  const { pattern } = CLASS_GROUPS[group];
+  const base = classes.find((c) => pattern.test(c)) ?? "";
+  if (scope === "phone") {
+    const phone = classes.find((c) => c.startsWith(PHONE) && pattern.test(c.slice(PHONE.length)));
+    return phone ? { value: phone.slice(PHONE.length), inherited: false } : { value: base, inherited: true };
   }
-  window.addEventListener("dblclick", (event) => {
-    if (testing || ours(event) || editingEl) return;
-    event.preventDefault();
-    const el = find(event.target);
-    if (!el) return;
-    select(el.getAttribute(ATTR), true);
-    startEdit();
-  }, true);
+  // On a computer the widest breakpoint wins (md:text-6xl over text-4xl).
+  for (const bp of ["lg:", "md:"]) {
+    const hit = classes.find((c) => c.startsWith(bp) && pattern.test(c.slice(bp.length)));
+    if (hit) return { value: hit.slice(bp.length), inherited: false };
+  }
+  return { value: base, inherited: false };
+}
 
-  document.addEventListener("keydown", (event) => {
-    if (testing) return;
-    const mod = event.ctrlKey || event.metaKey;
-    if (drag && drag.on && event.key === "Escape") { event.preventDefault(); return endDrag(false); }
-    if (editingEl) {
-      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); finish(true); }
-      else if (event.key === "Escape") { event.preventDefault(); finish(false); }
-      return;
+/**
+ * Sets the group for the screens being edited ("" removes it). On every
+ * screen it replaces the base and computer-size values, so what you see is
+ * what you get; if phones had their own size before, they keep it.
+ */
+export function writeGroup(classes: string[], group: ClassGroup, value: string, scope: Scope): string[] {
+  const { pattern } = CLASS_GROUPS[group];
+  const isPhone = (c: string) => c.startsWith(PHONE) && pattern.test(c.slice(PHONE.length));
+  const base = classes.find((c) => pattern.test(c)) ?? "";
+  if (scope === "phone") {
+    const kept = classes.filter((c) => !isPhone(c));
+    return value && value !== base ? uniq([...kept, PHONE + value]) : kept;
+  }
+  const responsive = classes.filter((c) => BREAKPOINT.test(c) && pattern.test(c.replace(BREAKPOINT, "")));
+  const next = classes.filter((c) => !pattern.test(c) && !responsive.includes(c));
+  if (value) next.push(value);
+  if (responsive.length > 0 && base && base !== value && !classes.some(isPhone)) next.push(PHONE + base);
+  return uniq(next);
+}
+
+/** Whether it shows on phones and on computers. */
+export function shownOn(classes: string[]): { phone: boolean; computer: boolean } {
+  const baseHidden = classes.includes("hidden");
+  const wideDisplay = classes.some((c) => /^(md|lg):/.test(c) && DISPLAY.test(c.replace(/^(md|lg):/, "")));
+  return {
+    phone: !classes.includes("max-md:hidden") && !baseHidden,
+    computer: !classes.includes("md:hidden") && !classes.includes("lg:hidden") && (!baseHidden || wideDisplay),
+  };
+}
+
+/** Shows or hides it on phones or on computers. */
+export function setShownOn(classes: string[], device: "phone" | "computer", show: boolean): string[] {
+  let next = [...classes];
+  const drop = (c: string) => { next = next.filter((x) => x !== c); };
+  const wide = () => next.find((c) => /^(md|lg):/.test(c) && DISPLAY.test(c.replace(/^(md|lg):/, "")));
+  if (device === "phone") {
+    if (!show) return uniq([...next, "max-md:hidden"]);
+    drop("max-md:hidden");
+    if (next.includes("hidden")) {
+      drop("hidden");
+      const w = wide();
+      if (w) { drop(w); next.push(w.replace(/^(md|lg):/, "")); } // "hidden md:flex" → "flex"
+      else next.push("md:hidden"); // it was hidden everywhere: computers stay as they were
     }
-    const key = event.key.toLowerCase();
-    let action = null;
-    if (mod && key === "z") action = event.shiftKey ? "redo" : "undo";
-    else if (mod && key === "y") action = "redo";
-    else if (mod && key === "s") action = "save";
-    else if (!selectedId) return;
-    else if (mod && key === "d") action = "duplicate";
-    else if (event.altKey && event.key === "ArrowUp") action = "up";
-    else if (event.altKey && event.key === "ArrowDown") action = "down";
-    else if (event.key === "Delete" || event.key === "Backspace") action = "delete";
-    else if (event.key === "Enter" && event.shiftKey) action = "parent";
-    else if (event.key === "Enter") action = "edit-text";
-    else if (event.key === "Escape") { event.preventDefault(); return select(null, true); }
-    if (!action) return;
-    event.preventDefault();
-    act(action);
-  }, true);
+    return uniq(next);
+  }
+  if (!show) return uniq([...next, "md:hidden"]);
+  drop("md:hidden");
+  drop("lg:hidden");
+  if (next.includes("hidden") && !wide()) { drop("hidden"); next.push("max-md:hidden"); }
+  return uniq(next);
+}
 
-  // Drag a photo from the computer onto an image to use it.
-  const imageAt = (node) => { const el = find(node); return el && el.tagName === "IMG" && caps.dropImages ? el : null; };
-  const hasFiles = (event) => event.dataTransfer && Array.prototype.includes.call(event.dataTransfer.types || [], "Files");
-  document.addEventListener("dragover", (event) => {
-    if (!hasFiles(event)) return;
-    event.preventDefault();
-    dropTarget = imageAt(event.target);
-    event.dataTransfer.dropEffect = dropTarget ? "copy" : "none";
-    refresh();
-  }, true);
-  document.addEventListener("dragleave", (event) => { if (!event.relatedTarget) { dropTarget = null; refresh(); } }, true);
-  document.addEventListener("drop", (event) => {
-    if (!hasFiles(event)) return;
-    event.preventDefault();
-    const img = imageAt(event.target);
-    dropTarget = null;
-    refresh();
-    const file = event.dataTransfer.files[0];
-    if (!img) return;
-    if (!file || !/^image\//.test(file.type)) return post({ type: "action", action: "not-an-image" });
-    select(img.getAttribute(ATTR), true);
-    post({ type: "drop-image", id: img.getAttribute(ATTR), file: file });
-  }, true);
+/** A size from the resize handles: pixels, or the whole width of the box around it. */
+export type SizeChange = { width?: number | "full"; height?: number; inline?: boolean; image?: boolean; current?: { width: number; height: number } };
 
-  window.addEventListener("message", (event) => {
-    const data = event.data;
-    if (!data || data.source !== "v2c-editor") return;
-    if (data.type === "select") {
-      const changed = data.id !== selectedId;
-      if (editingEl && changed) finish(true);
-      selectedId = data.id;
-      caps = data.caps || {};
-      texts = new Set(data.texts || []);
-      freeMode = Boolean(data.free);
-      // A freshly built page: back to where the person was, and report popups again.
-      if (typeof data.scroll === "number" && !restored) { restored = true; const want = data.scroll; let tries = 0; const go = () => { scrollTo(0, want); if (Math.abs(scrollY - want) > 2 && ++tries < 12) setTimeout(go, 40); }; go(); sentPopups = ""; setTimeout(scanPopups, 100); }
-      if (data.drag) {
-        room = data.drag.room || {};
-        movable = new Set(data.drag.movable || []);
-        free = new Set(data.drag.free || []);
-        holders = new Set(data.drag.holders || []);
-      }
-      const nextShown = new Set(data.shownPopups || []);
-      const nextTesting = Boolean(data.testing);
-      if (nextTesting !== testing || [...nextShown].join() !== [...shownPopups].join()) {
-        if (nextTesting && editingEl) finish(true);
-        testing = nextTesting;
-        shownPopups = nextShown;
-        scanPopups();
-      }
-      renderBar(selected());
-      if (changed && data.reveal) { const el = selected(); if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
-      refresh();
+/** The classes for a new size (on the screens being edited). Phones never get wider than the screen. */
+export function sizeClasses(classes: string[], change: SizeChange, scope: Scope): string[] {
+  const pre = scope === "phone" ? PHONE : "";
+  const on = (c: string, re: RegExp) => scope === "phone"
+    ? c.startsWith(PHONE) && re.test(c.slice(PHONE.length))
+    : (BREAKPOINT.test(c) || !c.includes(":")) && re.test(c.replace(BREAKPOINT, ""));
+  let next = [...classes];
+  let { width, height } = change;
+  if (next.some((c) => on(c, /^size-/))) {
+    next = next.filter((c) => !on(c, /^size-/));
+    if (width === undefined && change.current) width = change.current.width;
+    if (height === undefined && change.current) height = change.current.height;
+  }
+  if (width !== undefined) {
+    next = next.filter((c) => !on(c, /^(w|min-w|max-w)-/));
+    if (width === "full") next.push(`${pre}w-full`);
+    else next.push(`${pre}w-[${Math.max(1, Math.round(width))}px]`, `${pre}max-w-full`);
+  }
+  if (height !== undefined) {
+    next = next.filter((c) => !on(c, /^(h|min-h|max-h)-/));
+    next.push(`${pre}h-[${Math.max(1, Math.round(height))}px]`);
+    if (change.image && !next.some((c) => /^object-/.test(c))) next.push("object-cover");
+  }
+  // Inline things (a link) only take a size as inline blocks.
+  if (change.inline && !next.some((c) => DISPLAY.test(c) && c !== "inline")) next = [...next.filter((c) => c !== "inline"), "inline-block"];
+  return uniq(next);
+}
+
+/** Free placement offsets: md: so phones keep the tidy layout. */
+export const isOffsetClass = (c: string) => /^md:translate-[xy]-\[-?\d+(\.\d+)?px\]$/.test(c);
+
+/** The classes that put it x/y pixels from its place (0, 0 puts it back). Null when its design already moves it. */
+export function offsetClasses(classes: string[], x: number, y: number, inline: boolean): string[] | null {
+  if (classes.some((c) => /(^|:)-?translate-/.test(c) && !isOffsetClass(c))) return null;
+  const next = classes.filter((c) => !isOffsetClass(c));
+  if (x) next.push(`md:translate-x-[${Math.round(x)}px]`);
+  if (y) next.push(`md:translate-y-[${Math.round(y)}px]`);
+  if ((x || y) && inline && !next.includes("md:inline-block")) next.push("md:inline-block");
+  return next;
+}
+
+/** The look of an element, to copy onto others ("copy style"). */
+export const STYLE_GROUPS: ClassGroup[] = ["fontSize", "fontWeight", "textAlign", "textColor", "background", "padding", "rounded", "shadow", "borderWidth", "borderColor"];
+export function styleOf(classes: string[]): Record<string, string> {
+  return Object.fromEntries(STYLE_GROUPS.map((group) => [group, readGroup(classes, group, "all").value]));
+}
+export function applyStyle(classes: string[], style: Record<string, string>): string[] {
+  let next = classes;
+  for (const group of STYLE_GROUPS) if (typeof style[group] === "string") next = writeGroup(next, group, style[group], "all");
+  return next;
+}
+
+/* ------------------------------------------------------------------ */
+/* Adding things                                                       */
+/* ------------------------------------------------------------------ */
+
+export type InsertKind = "heading" | "text" | "button" | "image" | "icon" | "divider" | "spacer" | "columns2" | "columns3" | "card" | "section" | "video" | "map";
+
+/** What the Add panel offers, in plain words. */
+export const INSERT_ITEMS: { kind: InsertKind; label: string; icon: string; hint: string }[] = [
+  { kind: "heading", label: "Heading", icon: "H", hint: "A title for a part of the page" },
+  { kind: "text", label: "Text", icon: "¶", hint: "A paragraph" },
+  { kind: "button", label: "Button", icon: "▭", hint: "A button that goes somewhere" },
+  { kind: "image", label: "Photo", icon: "🖼", hint: "A photo (replace it after adding)" },
+  { kind: "icon", label: "Icon", icon: "★", hint: "A small star icon" },
+  { kind: "card", label: "Card", icon: "▢", hint: "A box with a title and text" },
+  { kind: "columns2", label: "2 columns", icon: "▥", hint: "Side by side on computers, stacked on phones" },
+  { kind: "columns3", label: "3 columns", icon: "▦", hint: "Side by side on computers, stacked on phones" },
+  { kind: "section", label: "Section", icon: "▤", hint: "A new part of the page" },
+  { kind: "divider", label: "Divider", icon: "—", hint: "A thin line" },
+  { kind: "spacer", label: "Space", icon: "↕", hint: "Empty space" },
+  { kind: "video", label: "Video", icon: "▶", hint: "A YouTube video (paste its link after adding)" },
+  { kind: "map", label: "Map", icon: "⌖", hint: "A Google map (type the address after adding)" },
+];
+
+const column = (title: string) => `  <div class="rounded-lg bg-zinc-50 p-6">
+    <h3 class="text-lg font-semibold">${title}</h3>
+    <p class="mt-2 text-zinc-600">Add your text here.</p>
+  </div>`;
+
+// Written as HTML (class=, self-closed empty tags) and converted per stack.
+const SNIPPETS: Record<InsertKind, string> = {
+  heading: `<h2 class="text-3xl font-bold">A new heading</h2>`,
+  text: `<p class="leading-relaxed">Write something here. Double-click to type.</p>`,
+  button: `<a href="#" class="inline-block rounded-lg bg-blue-600 px-5 py-2.5 font-medium text-white">Click here</a>`,
+  image: `<img src="https://placehold.co/800x500?text=Your+photo" alt="" class="h-auto w-full max-w-xl rounded-lg object-cover" />`,
+  icon: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="size-10 text-amber-500"><path d="M12 2l2.9 6.6 7.1.6-5.4 4.7 1.6 7-6.2-3.7-6.2 3.7 1.6-7L2 9.2l7.1-.6z" /></svg>`,
+  card: `<div class="rounded-xl border border-zinc-200 p-6 shadow-sm">
+  <h3 class="text-lg font-semibold">Card title</h3>
+  <p class="mt-2 text-zinc-600">A short description.</p>
+</div>`,
+  columns2: `<div class="grid gap-6 md:grid-cols-2">
+${column("First column")}
+${column("Second column")}
+</div>`,
+  columns3: `<div class="grid gap-6 md:grid-cols-3">
+${column("First column")}
+${column("Second column")}
+${column("Third column")}
+</div>`,
+  section: `<section class="px-6 py-16">
+  <div class="mx-auto max-w-5xl">
+    <h2 class="text-3xl font-bold">New section</h2>
+    <p class="mt-4 text-zinc-600">Tell visitors more here.</p>
+  </div>
+</section>`,
+  divider: `<hr class="my-8 border-zinc-200" />`,
+  spacer: `<div class="h-12" aria-hidden="true"></div>`,
+  video: `<iframe src="https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ" title="Video" class="aspect-video w-full max-w-3xl rounded-lg" allow="encrypted-media; picture-in-picture; fullscreen" loading="lazy"></iframe>`,
+  map: `<iframe src="https://maps.google.com/maps?q=London&amp;output=embed" title="Map" class="h-80 w-full rounded-lg" loading="lazy"></iframe>`,
+};
+
+/** The markup to add for a kind, written for the project's stack. */
+export function snippet(kind: InsertKind, stack: EditStack): string {
+  return convertMarkup(SNIPPETS[kind], "html", stack) ?? SNIPPETS[kind];
+}
+
+/** A YouTube link (or embed link) as an embed address, or null. */
+export function videoEmbed(url: string): string | null {
+  const m = /(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{11})/.exec(url.trim());
+  return m ? `https://www.youtube-nocookie.com/embed/${m[1]}` : null;
+}
+/** An address as a Google map embed. */
+export const mapEmbed = (address: string) => `https://maps.google.com/maps?q=${encodeURIComponent(address.trim())}&output=embed`;
+/** The address shown in a Google map embed, if it is one. */
+export function mapAddress(src: string): string | null {
+  const m = /^https:\/\/maps\.google\.com\/maps\?q=([^&]*)&(?:amp;)?output=embed$/.exec(src);
+  if (!m) return null;
+  try { return decodeURIComponent(m[1].replace(/\+/g, " ")); } catch { return null; }
+}
+
+const REACT_ATTRS: Record<string, string> = {
+  class: "className", for: "htmlFor", tabindex: "tabIndex", readonly: "readOnly", maxlength: "maxLength", minlength: "minLength",
+  autocomplete: "autoComplete", autofocus: "autoFocus", srcset: "srcSet", crossorigin: "crossOrigin", viewbox: "viewBox",
+  "stroke-width": "strokeWidth", "stroke-linecap": "strokeLinecap", "stroke-linejoin": "strokeLinejoin", "fill-rule": "fillRule",
+  "clip-rule": "clipRule", "stroke-miterlimit": "strokeMiterlimit", "fill-opacity": "fillOpacity", "stroke-opacity": "strokeOpacity",
+  allowfullscreen: "allowFullScreen", frameborder: "frameBorder", colspan: "colSpan", rowspan: "rowSpan", enctype: "encType",
+};
+const HTML_ATTRS = Object.fromEntries(Object.entries(REACT_ATTRS).map(([a, b]) => [b, a]));
+const TAG = /<([a-zA-Z][\w-]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>/g;
+
+/**
+ * Markup from one stack written for another (copy and paste between
+ * projects): class ↔ className, for ↔ htmlFor, empty tags closed for JSX,
+ * braces in text as entities. Null when it can't be (inline styles or
+ * scripts in HTML going to React).
+ */
+export function convertMarkup(markup: string, from: EditStack, to: EditStack): string | null {
+  const jsxFrom = from === "react";
+  const jsxTo = to === "react";
+  if (jsxFrom === jsxTo) return markup;
+  let out = markup;
+  if (jsxTo) {
+    out = out.replace(/<!--[\s\S]*?-->/g, "");
+    if (/<[^>]*\s(style|on[a-z]+)\s*=/i.test(out)) return null;
+  }
+  const parts: string[] = [];
+  let last = 0;
+  for (const m of out.matchAll(TAG)) {
+    const text = out.slice(last, m.index);
+    parts.push(jsxTo ? text.replace(/\{/g, "&#123;").replace(/\}/g, "&#125;") : text);
+    const [, tag, attrs, slash] = m;
+    const renamed = attrs.replace(/(\s+)([^\s=>/]+)((?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)/g, (all, space: string, name: string, value: string) => {
+      const next = jsxTo ? REACT_ATTRS[name.toLowerCase()] : HTML_ATTRS[name];
+      return next ? `${space}${next}${value}` : all;
+    });
+    const empty = VOID.has(tag.toLowerCase());
+    parts.push(`<${tag}${renamed}${jsxTo && empty ? " /" : slash ? " /" : ""}>`);
+    last = (m.index ?? 0) + m[0].length;
+  }
+  parts.push(out.slice(last));
+  return parts.join("").replace(/ \/ \/>/g, " />");
+}
+
+/** The elements' code, ready to paste somewhere else (plain markup only). */
+export function copyMarkup(files: Record<string, string>, analysis: Analysis, ids: string[]): string {
+  const els = outermost(ids.map((id) => analysis.elements.get(id)).filter((el): el is SourceElement => Boolean(el)));
+  if (els.length === 0) throw new Error("Select something to copy first.");
+  for (const el of els) {
+    if (!isSelfContained(files, analysis, el)) throw new Error("This one shows data from its part of the site, so it can't be copied. Duplicate it instead (Ctrl+D).");
+  }
+  return els.map((el) => reindent(files[el.file].slice(el.start, el.end), indentAt(files[el.file], el.start), "")).join("\n");
+}
+
+/** Drops elements inside others in the list, and sorts them in page order. */
+function outermost(els: SourceElement[]): SourceElement[] {
+  return els
+    .filter((el) => !els.some((other) => other !== el && other.file === el.file && other.start <= el.start && other.end >= el.end))
+    .sort((a, b) => (a.file === b.file ? a.start - b.start : a.file < b.file ? -1 : 1));
+}
+
+/* ------------------------------------------------------------------ */
+/* Formatted text (bold, italic, links, colours)                       */
+/* ------------------------------------------------------------------ */
+
+/** Formatted text from the page: plain strings and inline tags. */
+export type RichNode = string | { tag: string; cls?: string; href?: string; color?: string; children: RichNode[] };
+const RICH_TAGS = new Set(["strong", "b", "em", "i", "u", "s", "a", "span", "br", "small", "mark", "sub", "sup", "code"]);
+const RICH_ATTRS = new Set(["class", "classname", "href", "target", "rel", "title"]);
+const SAFE_HREF = /^(https?:\/\/|mailto:|tel:|\/|#)/i;
+
+/**
+ * Where an element's formatted text is, when it's only text and inline
+ * formatting (bold, links, coloured words) with no code: then it can be
+ * typed into on the page, formatting and all.
+ */
+export function richRange(files: Record<string, string>, analysis: Analysis, el: SourceElement): { start: number; end: number } | null {
+  if (VOID.has(el.tag) || /^(svg|textarea|select|ul|ol|table|tr|tbody|thead)$/.test(el.tag) || /^[A-Z]/.test(el.tag) || !el.openEnd) return null;
+  const src = files[el.file];
+  const close = src.lastIndexOf("</", el.end - 1);
+  if (close < el.openEnd) return null;
+  let inner = src.slice(el.openEnd, close);
+  if (!inner.trim()) return null;
+  if (analysis.stack === "react") {
+    inner = inner.replace(/\{\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*\}/g, " ");
+    if (/[{}]/.test(inner)) return null;
+  } else if (/\{\{/.test(inner)) return null;
+  // Only text and inline formatting tags with plain attributes.
+  const ANY_TAG = /<\/?([a-zA-Z][\w-]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*\/?>/g;
+  let last = 0;
+  for (const m of inner.matchAll(ANY_TAG)) {
+    if (inner.slice(last, m.index).includes("<")) return null;
+    if (!RICH_TAGS.has(m[1].toLowerCase())) return null;
+    for (const attr of m[2].matchAll(/\s+([^\s=>/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'))?/g)) if (!RICH_ATTRS.has(attr[1].toLowerCase())) return null;
+    last = (m.index ?? 0) + m[0].length;
+  }
+  if (inner.slice(last).includes("<")) return null;
+  return { start: el.openEnd, end: close };
+}
+
+const escText = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\{/g, "&#123;").replace(/\}/g, "&#125;");
+const escAttr = (t: string) => t.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+/** Formatted text as code: only safe inline tags, safe links, plain class names. */
+export function buildRich(nodes: RichNode[], stack: EditStack, inLink = false): string {
+  const classAttr = stack === "react" ? "className" : "class";
+  const walk = (list: RichNode[], link: boolean, depth: number): string => list.map((node) => {
+    if (typeof node === "string") return escText(node);
+    if (!node || typeof node !== "object" || !Array.isArray(node.children) || depth > 12) return "";
+    let tag = String(node.tag).toLowerCase();
+    if (tag === "b") tag = "strong";
+    if (tag === "i") tag = "em";
+    if (tag === "br") return "<br />";
+    const inner = () => walk(node.children, link || tag === "a", depth + 1);
+    if (!RICH_TAGS.has(tag)) return inner();
+    const classes: string[] = [];
+    if (typeof node.cls === "string") classes.push(...node.cls.split(/\s+/).filter((c) => /^[\w:[\]#/.%-]+$/.test(c) && !c.startsWith("data-")));
+    if (typeof node.color === "string" && /^#[0-9a-f]{3,8}$/i.test(node.color)) {
+      const kept = classes.filter((c) => !new RegExp(`^text-${COLOR}$`).test(c));
+      classes.length = 0;
+      classes.push(...kept, `text-[${node.color.toLowerCase()}]`);
     }
-    if (data.type === "edit-text") startEdit();
-  });
-  // Layout changes (fonts, images, late renders) move things: keep up.
-  setInterval(() => { if (selectedId && bar.dataset.shown !== "1" && selected()) renderBar(selected()); refresh(); }, 300);
-  addEventListener("scroll", refresh, true);
-  addEventListener("resize", refresh);
-})();
-`.replace("ATTR_PLACEHOLDER", ID_ATTRIBUTE)}</script>`;
+    let attrs = "";
+    if (tag === "a") {
+      if (link || typeof node.href !== "string" || !SAFE_HREF.test(node.href.trim())) return inner();
+      attrs += ` href="${escAttr(node.href.trim())}"`;
+      if (/^https?:/i.test(node.href.trim())) attrs += ` target="_blank" rel="noopener noreferrer"`;
+      if (!classes.some((c) => /underline/.test(c))) classes.push("underline");
+    }
+    if (tag === "span" && classes.length === 0) return inner();
+    if (classes.length) attrs += ` ${classAttr}="${escAttr(uniq(classes).join(" "))}"`;
+    const body = inner();
+    return body ? `<${tag}${attrs}>${body}</${tag}>` : "";
+  }).join("");
+  return walk(nodes, inLink, 0).trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* Several elements at once                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Simple edits (look, text, delete, duplicate) on several elements as one
+ * change. Works from the end of each file backwards, so each element's
+ * place in the code is still right when its turn comes.
+ */
+export function applyToMany(files: Record<string, string>, analysis: Analysis, items: { id: string; edit: Edit }[]): Record<string, string> {
+  const structural = items.some((item) => item.edit.type === "delete" || item.edit.type === "duplicate");
+  const els = items.map((item) => ({ el: analysis.elements.get(item.id), edit: item.edit }))
+    .filter((x): x is { el: SourceElement; edit: Edit } => Boolean(x.el));
+  const kept = structural ? new Set(outermost(els.map((x) => x.el))) : null;
+  const ordered = els.filter((x) => !kept || kept.has(x.el)).sort((a, b) => (a.el.file === b.el.file ? b.el.start - a.el.start : a.el.file < b.el.file ? -1 : 1));
+  let working = files;
+  for (const { el, edit } of ordered) {
+    if (!["classes", "attr", "text", "rich", "delete", "duplicate"].includes(edit.type)) throw new Error("That can't be done to several at once.");
+    const result = applySimpleEdit(working, analysis, el.id, edit);
+    working = { ...working, [result.file]: result.content };
+  }
+  const changed: Record<string, string> = {};
+  for (const file of Object.keys(working)) if (working[file] !== files[file]) changed[file] = working[file];
+  return changed;
+}
+
+/** Puts side-by-side elements (same box, next to each other in the code) into a new row or column. */
+export function wrapElements(files: Record<string, string>, analysis: Analysis, ids: string[], kind: "row" | "column"): EditResult {
+  const els = outermost(ids.map((id) => analysis.elements.get(id)).filter((el): el is SourceElement => Boolean(el)));
+  if (els.length < 2) throw new Error("Select two or more things (Shift+click) to group them.");
+  const file = els[0].file;
+  const parent = parentOf(analysis, els[0].id)?.id ?? null;
+  const src = files[file];
+  for (const [index, el] of els.entries()) {
+    if (el.file !== file || (parentOf(analysis, el.id)?.id ?? null) !== parent || !el.removable) {
+      throw new Error("Only things next to each other in the same box can be grouped. Move them together first.");
+    }
+    if (index > 0 && src.slice(els[index - 1].end, el.start).trim()) throw new Error("Only things right next to each other can be grouped. Move them together first.");
+  }
+  const first = els[0];
+  const last = els[els.length - 1];
+  const attr = classAttribute(analysis.stack);
+  const cls = kind === "row" ? "flex flex-wrap items-center gap-4" : "flex flex-col gap-4";
+  const indent = indentAt(src, first.start);
+  const block = src.slice(first.start, last.end);
+  const multiLine = aloneOnLine(src, first.start, first.end) || block.includes("\n");
+  const wrapped = multiLine
+    ? `<div ${attr}="${cls}">\n${indent}  ${reindent(block, indent, `${indent}  `)}\n${indent}</div>`
+    : `<div ${attr}="${cls}">${block}</div>`;
+  return { file, content: src.slice(0, first.start) + wrapped + src.slice(last.end), selectStart: first.start };
+}
 
 /** The preview page with the edit-mode script added. */
 export function withEditMode(html: string): string {
-  return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (head) => `${head}${EDIT_MODE_SCRIPT}`) : `${EDIT_MODE_SCRIPT}${html}`;
+  const script = editModeScript(ID_ATTRIBUTE);
+  return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (head) => `${head}${script}`) : `${script}${html}`;
 }

@@ -93,8 +93,36 @@ plain choices ("Large", "Bold", "Very rounded") instead of class names. The
 code details sit under **Advanced**.
 
 - **Type on the page:** double-click any text (or select it and press Enter,
-  or click it a second time) and type. Enter keeps it, Esc cancels. Pasted
-  text arrives as plain text.
+  or click it a second time) and type. Enter keeps it, Shift+Enter adds a
+  line break, Esc cancels. Pasted text arrives as plain text. While typing,
+  select words to make them **bold**, *italic*, underlined, a link (only
+  safe addresses; other websites open in a new tab) or a colour (brand
+  colours first). It's written as clean code (`<strong>`, `<em>`,
+  `text-[#hex]`); anything else is dropped.
+- **＋ Add** panel: drag a heading, text, button, photo, icon, card, 2 or 3
+  columns, section, divider, space, YouTube video or Google map onto the
+  page (the same blue line shows where), or click one to add it after the
+  selection. Written for the project (`className` in React and so on).
+  "Contact form, bookings…" opens the ready-made sections that really work.
+- **Layers** panel: everything on the page as a tree (fast on big pages);
+  click to select (Shift+click for several), drag to reorder, find by name,
+  and hide one for now (not saved) to reach what's behind it.
+- **Resize handles** on the selection: right edge (width), bottom (height),
+  corner (both; photos keep their shape, Shift for anything). Snaps to the
+  full width of the box around it ("Full width" → `w-full`), 4px steps (Alt
+  for exact). Saved as `w-[Npx] max-w-full`, so it never overflows a phone.
+- **Phone-only edits:** in the Mobile view, look and size changes apply to
+  phones only (`max-md:`), with a note saying so. "Show on" phones /
+  tablets & computers, and "Stack on phones" for rows and grids.
+- **Several at once:** Shift+click to select more; change their look
+  together, duplicate, copy or delete them, put them in a new row or
+  column, drag them together, and in Free mode line them up (edges,
+  middles) or space them evenly.
+- **Apply to similar:** after changing a look, "N more look like this one
+  did · Change them too" does the same to the matching elements.
+- **Copy and paste:** Ctrl+C / Ctrl+X / Ctrl+V copy elements between pages
+  and projects (React and HTML are converted); Ctrl+Alt+C / Ctrl+Alt+V copy
+  and paste a look.
 - **A toolbar over the selected element** offers only what will work for it:
   Edit text, Replace photo, Link, Move up and down, Duplicate, Delete,
   "select the box around it", and Ask the AI.
@@ -106,8 +134,9 @@ code details sit under **Advanced**.
   website, call a phone number (`tel:`), send an email (`mailto:`), or a
   WhatsApp chat (`wa.me`), with a check of what was typed and "open in a new
   tab".
-- **Look:** text size, weight, alignment, space below, padding, corners and
-  shadow; text and background colours with the **brand kit's colours first**,
+- **Look:** text size, weight, alignment, space above and below, padding,
+  corners, shadow and border; for rows and grids, direction, columns, gap
+  and alignment; text, border and background colours with the **brand kit's colours first**,
   a few swatches, and any colour (saved as Tailwind's `bg-[#hex]`).
 - **Drag to move**, two ways (switch in the preview's header):
   - **Snap** (default): drop it anywhere in the layout. A blue line shows
@@ -120,7 +149,8 @@ code details sit under **Advanced**.
     with pink guides to line it up with the box around it and its
     neighbours. Saved as `md:translate-x/y-[Npx]`, so on tablets and
     computers it's where you put it and on phones the page keeps its tidy
-    layout. ⤺ on the toolbar puts it back.
+    layout. ⤺ on the toolbar puts it back. Arrow keys nudge the selection
+    1px (Shift: 10px).
   - Smooth on long pages (one update per frame); the result shows at once,
     and a rebuilt page loads behind the shown one and swaps in at the same
     scroll spot, with no flash and no jump to the top. Esc cancels a drag;
@@ -131,12 +161,15 @@ code details sit under **Advanced**.
 - **Undo and redo** (buttons and Ctrl+Z / Ctrl+Shift+Z; typing in a box is
   one step), **Save changes** (and Ctrl+S) right in the preview, and saved
   versions get a caption such as "Visual edits: text, photos".
-- **Shortcuts:** Delete, Ctrl+D (duplicate), Alt+↑/↓ (move), Shift+Enter
-  (the box around it), Esc (deselect).
+- **Shortcuts:** Delete, Ctrl+D (duplicate), Ctrl+C/X/V, Ctrl+Alt+C/V
+  (style), Alt+↑/↓ (move), arrows (nudge in Free), Shift+Enter (the box
+  around it), Esc (deselect).
 - **Popups stay out of the way:** while editing, anything that covers the
   page (a sign-up box, a sale banner, a cookie notice, `<dialog>`s) is hidden
   with the scroll lock it adds, also when it appears later or after each
   rebuild. A note at the top names it, with **Show it to edit** / **Hide it**.
+  Found cheaply (dialog roles and what covers a few points of the screen), so
+  big pages stay smooth.
   Fixed backgrounds and small bars (menus, chat bubbles) are left alone.
 - **Test** uses the page like a visitor (close popups, click links, try
   forms); **Back to editing** returns to selecting. Edits are kept.

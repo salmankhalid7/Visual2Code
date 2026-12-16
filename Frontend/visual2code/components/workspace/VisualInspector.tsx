@@ -8,14 +8,19 @@ import {
   classesOf,
   CLASS_GROUPS,
   colorOfClass,
-  currentInGroup,
   hexClass,
   LINK_KINDS,
   linkProblem,
+  mapAddress,
+  mapEmbed,
   parseLink,
-  setInGroup,
+  readGroup,
+  setShownOn,
+  shownOn,
   SWATCHES,
+  videoEmbed,
   type ClassGroup,
+  type Scope,
   type Edit,
   type EditStack,
   type LinkKind,
@@ -39,12 +44,46 @@ const WORDS: Record<string, string> = {
   "rounded-none": "Square", "rounded-sm": "Slight", rounded: "Small", "rounded-md": "Medium", "rounded-lg": "Rounded", "rounded-xl": "More rounded", "rounded-2xl": "Very rounded", "rounded-full": "Pill / circle",
   "mb-0": "None", "mb-2": "Tiny", "mb-4": "Small", "mb-6": "Medium", "mb-8": "Large", "mb-12": "Larger", "mb-16": "Huge", "mb-24": "Huge+",
   "shadow-none": "None", "shadow-sm": "Soft", shadow: "Small", "shadow-md": "Medium", "shadow-lg": "Large", "shadow-xl": "Larger", "shadow-2xl": "Huge",
+  "mt-0": "None", "mt-2": "Tiny", "mt-4": "Small", "mt-6": "Medium", "mt-8": "Large", "mt-12": "Larger", "mt-16": "Huge", "mt-24": "Huge+",
+  "border-0": "None", border: "Thin", "border-2": "Medium", "border-4": "Thick",
+  "flex-row": "Side by side", "flex-col": "Stacked", "flex-row-reverse": "Side by side (reversed)", "flex-col-reverse": "Stacked (reversed)",
+  "gap-0": "None", "gap-2": "Tiny", "gap-4": "Small", "gap-6": "Medium", "gap-8": "Large", "gap-12": "Larger", "gap-16": "Huge",
+  "items-start": "Top / start", "items-center": "Middle", "items-end": "Bottom / end", "items-stretch": "Fill", "items-baseline": "Text line",
+  "justify-start": "Start", "justify-center": "Centre", "justify-end": "End", "justify-between": "Spread out", "justify-around": "Even space", "justify-evenly": "Even space",
+  "grid-cols-1": "1", "grid-cols-2": "2", "grid-cols-3": "3", "grid-cols-4": "4", "grid-cols-5": "5", "grid-cols-6": "6",
 };
+const LABELS: Partial<Record<ClassGroup, string>> = { fontSize: "Text size" };
+const groupLabel = (group: ClassGroup) => LABELS[group] ?? CLASS_GROUPS[group].label;
+
+/** One look setting as a dropdown, for the screens being edited. */
+function GroupSelect({ group, classesList, scope, disabled, onPick }: {
+  group: ClassGroup; classesList: (string[] | null)[]; scope: Scope; disabled: boolean; onPick: (group: ClassGroup, value: string) => void;
+}) {
+  const values = classesList.map((c) => (c ? readGroup(c, group, scope) : { value: "", inherited: false }));
+  const same = values.every((v) => v.value === values[0].value);
+  const current = same ? values[0].value : "";
+  const inherited = values.length === 1 && values[0].inherited && scope === "phone";
+  const options = [...new Set([current, ...CLASS_GROUPS[group].options].filter(Boolean))];
+  return (
+    <label className="block space-y-0.5">
+      <span className="text-xs text-zinc-500">{groupLabel(group)}{inherited && current ? " (as computers)" : ""}</span>
+      <select value={same ? current : "\u0000"} disabled={disabled} onChange={(event) => onPick(group, event.target.value)} className={field}>
+        {!same && <option value={"\u0000"} disabled>Mixed</option>}
+        <option value="">Default</option>
+        {options.map((option) => <option key={option} value={option}>{word(option)}</option>)}
+      </select>
+    </label>
+  );
+}
 const word = (value: string) => WORDS[value] ?? value;
 
 type Props = {
   element: SourceElement;
   stack: EditStack;
+  /** Which screens look changes apply to (phones only on a phone-sized preview). */
+  scope: Scope;
+  /** Its text has bold, links or colours in it (typed on the page). */
+  rich: boolean;
   /** Its plain name ("Heading") and the boxes around it, outermost first. */
   name: string;
   trail: { id: string; name: string }[];
@@ -68,6 +107,16 @@ type Props = {
   routes: string[];
   focus: InspectorFocus | null;
   onEdit: (edit: Edit | Edit[]) => boolean;
+  /** A look setting, on the screens being edited. */
+  onStyle: (group: ClassGroup, value: string) => void;
+  /** How many others looked like it before the last look change (offered to change them too). */
+  similarCount: number;
+  onApplySimilar: () => void;
+  onCopyStyle: () => void;
+  onPasteStyle: () => void;
+  onCopy: () => void;
+  onCut: () => void;
+  onPaste: () => void;
   /** Starts typing in the page itself. */
   onStartTyping: () => void;
   onAskAi: (request: string) => Promise<boolean>;
@@ -83,7 +132,7 @@ type Props = {
  * code as an unsaved edit, like typing in the code editor.
  */
 export function VisualInspector(props: Props) {
-  const { element, stack, name, trail, canMove, onSelect, disabledReason, askBlockedReason, onEdit, onAskAi, error, onClose, focus } = props;
+  const { element, stack, scope, name, trail, canMove, onSelect, disabledReason, askBlockedReason, onEdit, onStyle, onAskAi, error, onClose, focus } = props;
   const disabled = Boolean(disabledReason);
   const classes = classesOf(element, stack);
   const [text, setText] = useState(element.text?.value ?? "");
@@ -102,9 +151,8 @@ export function VisualInspector(props: Props) {
     target.querySelector<HTMLElement>("input, textarea, select, button")?.focus();
   }, [focus]);
 
-  const setGroup = (group: ClassGroup, value: string) => {
-    if (classes) onEdit({ type: "classes", value: setInGroup(classes, group, value).join(" ") });
-  };
+  const shown = classes ? shownOn(classes) : null;
+  const layout = classes ? layoutOf(classes) : null;
 
   async function ask() {
     if (!request.trim()) return;
@@ -158,11 +206,27 @@ export function VisualInspector(props: Props) {
               {" "}(double-click the text).
             </p>
           </section>
-        ) : element.tag !== "img" && (
+        ) : props.rich ? (
+          <section className="space-y-1">
+            <h3 className={heading}>Text</h3>
+            <p className="text-xs text-zinc-500">It has bold words, links or colours.</p>
+            <button type="button" className={button} disabled={disabled} onClick={props.onStartTyping}>✎ Type on the page</button>
+            <p className="text-xs text-zinc-500">Select words while typing to make them bold, italic, a link or a colour.</p>
+          </section>
+        ) : element.tag !== "img" && element.tag !== "iframe" && (
           <p className="text-xs text-zinc-500">
             Its text is mixed with other parts. Click the words themselves to change them, or ask the AI below.
           </p>
         )}
+
+        {props.similarCount > 0 && (
+          <p role="status" className="flex items-center gap-2 rounded bg-blue-50 px-2 py-1.5 text-xs text-blue-900 dark:bg-blue-950 dark:text-blue-200">
+            <span>{props.similarCount} more {props.similarCount === 1 ? "looks" : "look"} like this one did.</span>
+            <button type="button" disabled={disabled} onClick={props.onApplySimilar} className="ml-auto shrink-0 rounded bg-blue-600 px-2 py-0.5 font-medium text-white hover:bg-blue-700">Change them too</button>
+          </p>
+        )}
+
+        {element.tag === "iframe" && <EmbedSection element={element} disabled={disabled} onEdit={onEdit} />}
 
         {element.tag === "img" && (
           <section ref={imageRef} className="space-y-2">
@@ -179,49 +243,85 @@ export function VisualInspector(props: Props) {
         )}
 
         <section className="space-y-2">
-          <h3 className={heading}>Look</h3>
+          <h3 className={heading}>Look{scope === "phone" && <span className="ml-1 rounded bg-amber-100 px-1 normal-case tracking-normal text-amber-900 dark:bg-amber-900 dark:text-amber-100">phones only</span>}</h3>
           {classes === null ? (
             <p className="text-xs text-zinc-500">Its look is worked out in code: ask the AI below, or change it in the code.</p>
           ) : (
             <>
               <div className="grid grid-cols-2 gap-2">
-                {(["fontSize", "fontWeight", "textAlign", "spaceBelow", "padding", "rounded", "shadow"] as const).map((group) => (
-                  <label key={group} className="block space-y-0.5">
-                    <span className="text-xs text-zinc-500">{group === "fontSize" ? "Text size" : CLASS_GROUPS[group].label}</span>
-                    <select
-                      value={currentInGroup(classes, group)}
-                      disabled={disabled}
-                      onChange={(event) => setGroup(group, event.target.value)}
-                      className={field}
-                    >
-                      <option value="">Default</option>
-                      {[...new Set([currentInGroup(classes, group), ...CLASS_GROUPS[group].options].filter(Boolean))].map((option) => (
-                        <option key={option} value={option}>{word(option)}</option>
-                      ))}
-                    </select>
-                  </label>
+                {(["fontSize", "fontWeight", "textAlign", "padding", "spaceAbove", "spaceBelow", "rounded", "shadow", "borderWidth"] as const).map((group) => (
+                  <GroupSelect key={group} group={group} classesList={[classes]} scope={scope} disabled={disabled} onPick={onStyle} />
                 ))}
               </div>
-              {(["textColor", "background"] as const).map((group) => (
+              {(["textColor", "background", "borderColor"] as const).map((group) => (
                 <ColorRow
                   key={group}
-                  label={group === "textColor" ? "Text colour" : "Background"}
-                  prefix={group === "textColor" ? "text" : "bg"}
-                  current={currentInGroup(classes, group)}
+                  label={groupLabel(group)}
+                  prefix={group === "textColor" ? "text" : group === "background" ? "bg" : "border"}
+                  current={readGroup(classes, group, scope).value}
                   brandColors={props.brandColors}
                   disabled={disabled}
-                  onPick={(value) => setGroup(group, value)}
+                  onPick={(value) => onStyle(group, value)}
                 />
               ))}
+              <div className="flex flex-wrap gap-1.5">
+                <button className={button} disabled={disabled} onClick={props.onCopyStyle} title="Copy its look (Ctrl+Alt+C)">Copy style</button>
+                <button className={button} disabled={disabled} onClick={props.onPasteStyle} title="Give it a copied look (Ctrl+Alt+V)">Paste style</button>
+              </div>
             </>
           )}
         </section>
+
+        {classes !== null && layout && (
+          <section className="space-y-2">
+            <h3 className={heading}>Layout of what&apos;s inside</h3>
+            <div className="grid grid-cols-2 gap-2">
+              {(layout === "grid" ? ["columns", "gap", "alignItems"] as const : ["direction", "gap", "alignItems", "justify"] as const).map((group) => (
+                <GroupSelect key={group} group={group} classesList={[classes]} scope={scope} disabled={disabled} onPick={onStyle} />
+              ))}
+            </div>
+            {scope === "all" && (
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={stacksOnPhones(classes, layout)}
+                  onChange={(event) => onEdit({ type: "classes", value: setStackOnPhones(classes, layout, event.target.checked).join(" ") })}
+                />
+                Stack on phones (one under the other)
+              </label>
+            )}
+          </section>
+        )}
+
+        {shown && (
+          <section className="space-y-1">
+            <h3 className={heading}>Show on</h3>
+            <div className="flex gap-4 text-xs">
+              {(["phone", "computer"] as const).map((device) => (
+                <label key={device} className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    disabled={disabled || (shown[device] && !shown[device === "phone" ? "computer" : "phone"])}
+                    checked={shown[device]}
+                    onChange={(event) => onEdit({ type: "classes", value: setShownOn(classes!, device, event.target.checked).join(" ") })}
+                  />
+                  {device === "phone" ? "Phones" : "Tablets & computers"}
+                </label>
+              ))}
+            </div>
+            {(!shown.phone || !shown.computer) && <p className="text-xs text-zinc-500">Hidden on {shown.phone ? "tablets and computers" : "phones"}. Switch the preview size to see it.</p>}
+          </section>
+        )}
 
         <section className="space-y-2">
           <h3 className={heading}>Arrange</h3>
           <div className="flex flex-wrap gap-1.5">
             <button className={button} disabled={disabled || !canMove.up} onClick={() => onEdit({ type: "move", direction: "up" })} title="Swap with the one before it (Alt+↑)">↑ Move up</button>
             <button className={button} disabled={disabled || !canMove.down} onClick={() => onEdit({ type: "move", direction: "down" })} title="Swap with the one after it (Alt+↓)">↓ Move down</button>
+            <button className={button} disabled={disabled || !element.removable} onClick={props.onCopy} title="Copy it, to paste on any page (Ctrl+C)">Copy</button>
+            <button className={button} disabled={disabled || !element.removable} onClick={props.onCut} title="Cut it, to paste somewhere else (Ctrl+X)">Cut</button>
+            <button className={button} disabled={disabled} onClick={props.onPaste} title="Paste what you copied after this (Ctrl+V)">Paste after</button>
             <button className={button} disabled={disabled || !element.removable} onClick={() => onEdit({ type: "duplicate" })} title={element.removable ? "Add a copy right after it (Ctrl+D)" : "This one holds a whole part of the site: copy it in the code"}>Duplicate</button>
             <button
               className={`${button} text-red-700 dark:text-red-400`}
@@ -310,7 +410,7 @@ function AttrField({ element, name, label, placeholder, disabled, onEdit }: {
 
 /** Text or background colour: brand colours, a few swatches, any colour. */
 function ColorRow({ label, prefix, current, brandColors, disabled, onPick }: {
-  label: string; prefix: "text" | "bg"; current: string; brandColors: string[]; disabled: boolean; onPick: (value: string) => void;
+  label: string; prefix: "text" | "bg" | "border"; current: string; brandColors: string[]; disabled: boolean; onPick: (value: string) => void;
 }) {
   const shown = current ? colorOfClass(current) : null;
   const swatch = (value: string, css: string, title: string) => (
@@ -585,5 +685,163 @@ function LinkSection({ element, routes, disabled, onEdit }: { element: SourceEle
         </label>
       )}
     </div>
+  );
+}
+
+/** Whether its children are laid out as a flex row/column or a grid. */
+function layoutOf(classes: string[]): "flex" | "grid" | null {
+  const plain = classes.map((c) => c.replace(/^(sm|md|lg|xl|2xl|max-md):/, ""));
+  if (plain.some((c) => c === "grid" || c === "inline-grid")) return "grid";
+  if (plain.some((c) => c === "flex" || c === "inline-flex")) return "flex";
+  return null;
+}
+const isStacked = (value: string, layout: "flex" | "grid") => (layout === "grid" ? value === "grid-cols-1" || value === "" : value.startsWith("flex-col"));
+function stacksOnPhones(classes: string[], layout: "flex" | "grid") {
+  return isStacked(readGroup(classes, layout === "grid" ? "columns" : "direction", "phone").value, layout);
+}
+function setStackOnPhones(classes: string[], layout: "flex" | "grid", stack: boolean): string[] {
+  const group = layout === "grid" ? "columns" : "direction";
+  const phone = layout === "grid" ? "grid-cols-1" : "flex-col";
+  const without = classes.filter((c) => !(c.startsWith("max-md:") && CLASS_GROUPS[group].pattern.test(c.slice(7))));
+  if (!stack) {
+    // Phones follow computers: if the plain value is already stacked (mobile-first), put the computer value there.
+    const base = readGroup(without, group, "phone").value;
+    if (!isStacked(base, layout)) return without;
+    const wide = readGroup(without, group, "all").value;
+    return wide && !isStacked(wide, layout) ? [...without, `max-md:${wide}`] : [...without, `max-md:${layout === "grid" ? "grid-cols-2" : "flex-row"}`];
+  }
+  if (isStacked(readGroup(without, group, "phone").value, layout)) return without;
+  return [...without, `max-md:${phone}`];
+}
+
+/** A video or map: its YouTube link or the address shown. */
+function EmbedSection({ element, disabled, onEdit }: { element: SourceElement; disabled: boolean; onEdit: Props["onEdit"] }) {
+  const src = attrValue(element, "src");
+  const address = src ? mapAddress(src) : null;
+  const isVideo = Boolean(src && /youtube|youtu\.be|vimeo/.test(src));
+  const [value, setValue] = useState(address ?? (isVideo ? src ?? "" : ""));
+  const [problem, setProblem] = useState<string | null>(null);
+  if (src === null) return <p className="text-xs text-zinc-500">Its address is worked out in code.</p>;
+  const kind = address !== null ? "map" : isVideo ? "video" : null;
+  if (!kind) return null;
+  const save = () => {
+    if (kind === "map") {
+      if (!value.trim()) return setProblem("Type an address.");
+      setProblem(null);
+      onEdit({ type: "attr", name: "src", value: mapEmbed(value) });
+    } else {
+      const embed = videoEmbed(value);
+      if (!embed) return setProblem("Paste a YouTube link, like https://youtu.be/…");
+      setProblem(null);
+      onEdit({ type: "attr", name: "src", value: embed });
+    }
+  };
+  return (
+    <section className="space-y-1">
+      <label htmlFor="inspector-embed" className={heading}>{kind === "map" ? "Map address" : "YouTube video"}</label>
+      <input
+        id="inspector-embed"
+        value={value}
+        disabled={disabled}
+        placeholder={kind === "map" ? "12 High Street, London" : "https://youtu.be/…"}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={save}
+        onKeyDown={(event) => event.key === "Enter" && save()}
+        className={field}
+      />
+      {problem && <p role="alert" className="text-xs text-red-700 dark:text-red-400">{problem}</p>}
+    </section>
+  );
+}
+
+/** Several things selected (Shift+click): change their look together, group, line up. */
+export function MultiInspector({ count, classesList, scope, free, brandColors, disabledReason, error, onStyle, onGroup, onDuplicate, onDelete, onAlign, onCopy, onPasteStyle, onClose }: {
+  count: number;
+  classesList: (string[] | null)[];
+  scope: Scope;
+  /** Free placement is on: they can be lined up exactly. */
+  free: boolean;
+  brandColors: string[];
+  disabledReason: string | null;
+  error: string | null;
+  onStyle: (group: ClassGroup, value: string) => void;
+  onGroup: (kind: "row" | "column") => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onAlign: (how: string) => void;
+  onCopy: () => void;
+  onPasteStyle: () => void;
+  onClose: () => void;
+}) {
+  const disabled = Boolean(disabledReason);
+  const styled = classesList.filter((c): c is string[] => c !== null);
+  const ALIGN: [string, string, string][] = [
+    ["left", "⇤", "Line up left edges"], ["center", "↔", "Line up centres (across)"], ["right", "⇥", "Line up right edges"],
+    ["top", "⤒", "Line up tops"], ["middle", "↕", "Line up middles"], ["bottom", "⤓", "Line up bottoms"],
+    ["spread-x", "⋯", "Space evenly across"], ["spread-y", "⋮", "Space evenly down"],
+  ];
+  return (
+    <aside aria-label={`${count} selected`} className="absolute inset-y-0 right-0 z-10 flex w-80 max-w-full flex-col border-l border-zinc-200 bg-white text-sm shadow-lg dark:border-zinc-800 dark:bg-zinc-950">
+      <header className="flex items-center gap-2 border-b border-zinc-200 px-3 py-2 dark:border-zinc-800">
+        <h2 className="font-semibold">{count} selected</h2>
+        <button onClick={onClose} aria-label="Close" title="Close (Esc)" className="ml-auto rounded px-1.5 text-base leading-none hover:bg-zinc-100 dark:hover:bg-zinc-800">×</button>
+      </header>
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
+        <p className="text-xs text-zinc-500">Shift+click to add or remove one. Changes apply to all of them.</p>
+        {disabledReason && <p className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-300">{disabledReason}</p>}
+        {error && <p role="alert" className="rounded bg-red-50 px-2 py-1 text-xs text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
+        <section className="space-y-2">
+          <h3 className={heading}>Together</h3>
+          <div className="flex flex-wrap gap-1.5">
+            <button className={button} disabled={disabled} onClick={() => onGroup("row")} title="Put them side by side in a new row (they must be next to each other)">⇆ Make a row</button>
+            <button className={button} disabled={disabled} onClick={() => onGroup("column")} title="Stack them in a new column (they must be next to each other)">⇅ Make a column</button>
+            <button className={button} disabled={disabled} onClick={onDuplicate} title="Duplicate them (Ctrl+D)">Duplicate</button>
+            <button className={button} disabled={disabled} onClick={onCopy} title="Copy them (Ctrl+C)">Copy</button>
+            <button className={`${button} text-red-700 dark:text-red-400`} disabled={disabled} onClick={onDelete} title="Delete them (Delete)">Delete</button>
+          </div>
+        </section>
+        <section className="space-y-2">
+          <h3 className={heading}>Line up</h3>
+          {free ? (
+            <div className="flex flex-wrap gap-1">
+              {ALIGN.map(([how, icon, title]) => (
+                <button key={how} className={`${button} min-w-8`} disabled={disabled || (how.startsWith("spread") && count < 3)} onClick={() => onAlign(how)} title={title} aria-label={title}>{icon}</button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-zinc-500">Switch the preview to <strong>Free</strong> to line them up exactly. Or make them a row or column above.</p>
+          )}
+        </section>
+        <section className="space-y-2">
+          <h3 className={heading}>Look{scope === "phone" && <span className="ml-1 rounded bg-amber-100 px-1 normal-case tracking-normal text-amber-900 dark:bg-amber-900 dark:text-amber-100">phones only</span>}</h3>
+          {styled.length === 0 ? (
+            <p className="text-xs text-zinc-500">Their look is worked out in code.</p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                {(["fontSize", "fontWeight", "textAlign", "padding", "rounded", "shadow"] as const).map((group) => (
+                  <GroupSelect key={group} group={group} classesList={styled} scope={scope} disabled={disabled} onPick={onStyle} />
+                ))}
+              </div>
+              {(["textColor", "background"] as const).map((group) => {
+                const values = styled.map((c) => readGroup(c, group, scope).value);
+                return (
+                  <ColorRow
+                    key={group}
+                    label={groupLabel(group)}
+                    prefix={group === "textColor" ? "text" : "bg"}
+                    current={values.every((v) => v === values[0]) ? values[0] : "\u0000"}
+                    brandColors={brandColors}
+                    disabled={disabled}
+                    onPick={(value) => onStyle(group, value)}
+                  />
+                );
+              })}
+              <button className={button} disabled={disabled} onClick={onPasteStyle} title="Give them a copied look (Ctrl+Alt+V)">Paste style</button>
+            </>
+          )}
+        </section>
+      </div>
+    </aside>
   );
 }

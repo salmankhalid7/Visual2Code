@@ -715,6 +715,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               } : undefined,
               brandColors,
               save: canEdit ? { dirty, saving, onSave: () => void save() } : undefined,
+              onOpenBlocks: project && canEdit && versions.length > 0 ? () => setBlocksOpen(true) : undefined,
             } : undefined}
           />
         </div>
