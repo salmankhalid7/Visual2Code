@@ -6,7 +6,7 @@ import { withSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { withCommentLayer, type CommentPin, type CommentPoint } from "@/lib/commentLayer";
 import { sendRelayedForm, withFormRelay } from "@/lib/formRelay";
 import {
-  analyse, ancestorsOf, applyEdit, classesOf, elementAt, friendlyName, instrument, isEditStack, loadEditParser, moveTarget, parentOf, withEditMode,
+  analyse, ancestorsOf, applyEdit, classesOf, dragMap, elementAt, friendlyName, instrument, isEditStack, loadEditParser, moveTarget, parentOf, withEditMode,
   type Analysis, type Edit, type EditStack,
 } from "@/lib/visualEdit";
 import type { StockPhoto } from "@/lib/api";
@@ -155,7 +155,13 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     parent: Boolean(structure?.parent),
     ask: Boolean(selected) && !editing?.askBlockedReason,
     dropImages: Boolean(editing?.media && !editing.disabledReason),
+    drag: canChange && Boolean(selected?.removable),
   }), [canChange, selected, structure, editing]);
+  // Where things can be dragged (sent to the page once per change).
+  const dragInfo = useMemo(() => {
+    if (!analysis || !files || !editing || editing.disabledReason) return { room: {}, movable: [], holders: [] };
+    return dragMap(files, analysis, editing.canEditFile);
+  }, [analysis, files, editing]);
   const textIds = useMemo(() => {
     if (!analysis || !editing || editing.disabledReason) return [];
     return [...analysis.elements.values()].filter((el) => el.text && editing.canEditFile(el.file)).map((el) => el.id);
@@ -210,7 +216,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       if (data?.source !== "v2c-preview") return;
       if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
       if (data.type === "ready") setRuntimeError(null);
-      if (["select", "text", "action", "drop-image", "typing", "popups"].includes(data.type ?? "")) {
+      if (["select", "text", "action", "drop-image", "move-to", "typing", "popups"].includes(data.type ?? "")) {
         editorMessageRef.current?.(data as Record<string, unknown>);
         return;
       }
@@ -249,7 +255,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     if (!frame || !editing_) return;
     const reveal = revealRef.current;
     revealRef.current = false;
-    const post = () => frame.contentWindow?.postMessage({ source: "v2c-editor", type: "select", id: selectedId, caps, texts: textIds, reveal, shownPopups, testing }, "*");
+    const post = () => frame.contentWindow?.postMessage({ source: "v2c-editor", type: "select", id: selectedId, caps, texts: textIds, drag: dragInfo, reveal, shownPopups, testing }, "*");
     post();
     // Pages render after load; send again shortly after.
     const later = setTimeout(post, 500);
@@ -258,7 +264,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       clearTimeout(later);
       frame.removeEventListener("load", post);
     };
-  }, [selectedId, editing_, build, caps, textIds, shownPopups, testing]);
+  }, [selectedId, editing_, build, caps, textIds, dragInfo, shownPopups, testing]);
 
   // Tell the page where the pins are and whether a click places one (again after each reload).
   const pinState = useMemo(
@@ -404,6 +410,11 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         case "text":
           if (id && typeof data.value === "string") runEdits([{ type: "text", value: data.value }], id);
           break;
+        case "move-to":
+          if (id && typeof data.target === "string" && (data.position === "before" || data.position === "after" || data.position === "inside")) {
+            runEdits([{ type: "moveTo", target: data.target, position: data.position }], id);
+          }
+          break;
         case "drop-image":
           if (id && data.file instanceof File) void placeDroppedImage(id, data.file);
           break;
@@ -416,6 +427,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
           else if (action === "duplicate") runEdits([{ type: "duplicate" }]);
           else if (action === "delete") runEdits([{ type: "delete" }]);
           else if (action === "up" || action === "down") runEdits([{ type: "move", direction: action }]);
+          else if (action === "cant-drag") setEditError("This one holds a whole part of the site, so it can't be dragged. Drag what's inside it, or ask the AI.");
           else if (action === "parent" && current.analysis && current.selectedId) {
             const parent = parentOf(current.analysis, current.selectedId);
             if (parent) {
@@ -587,7 +599,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
               : typing
               ? "Typing: press Enter to keep it, Esc to cancel"
               : !selected && editError ? editError
-                : editing_ ? "Click anything to change it · double-click text to type · drag a photo onto an image"
+                : editing_ ? "Click anything to change it · drag it to move it · double-click text to type"
                   : "Loading the visual editor…")}
           </p>
         )}

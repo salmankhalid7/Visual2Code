@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  analyse, applyEdit, buildLink, colorOfClass, CLASS_GROUPS, elementAt, friendlyName, linkProblem, loadEditParser, moveTarget, parentOf, ancestorsOf, parseLink,
+  analyse, applyEdit, buildLink, colorOfClass, CLASS_GROUPS, dragMap, elementAt, friendlyName, linkProblem, loadEditParser, moveTarget, parentOf, ancestorsOf, parseLink,
 } from "./visualEdit.ts";
 
 const byText = (analysis, text) => [...analysis.elements.values()].find((el) => el.text?.value === text);
@@ -115,4 +115,88 @@ test("several attribute changes at once (open in a new tab)", () => {
   const a2 = analyse({ "index.html": one.content }, "html");
   const two = applyEdit({ "index.html": one.content }, a2, elementAt(a2, "index.html", one.selectStart).id, { type: "attr", name: "rel", value: "noopener noreferrer" });
   assert.match(two.content, /<a target="_blank" rel="noopener noreferrer" href="tel:\+15551234567"|<a rel="noopener noreferrer" target="_blank" href=/);
+});
+
+test("drag and drop: before, after or inside another element, and selectable after", () => {
+  const PAGE = `<!doctype html>
+<html><body>
+  <header class="p-4">
+    <h1>Bloom Bakery</h1>
+  </header>
+  <main class="p-4">
+    <p>Fresh bread every day</p>
+    <a href="#menu" class="bg-amber-500">See the menu</a>
+    <img src="https://placehold.co/600x400" alt="">
+  </main>
+</body></html>
+`;
+  const files = { "index.html": PAGE };
+  const a = analyse(files, "html");
+  const button = byTag(a, "a");
+  const h1 = byTag(a, "h1");
+  const img = byTag(a, "img");
+
+  // Into another section, after the heading.
+  const after = applyEdit(files, a, button.id, { type: "moveTo", target: h1.id, position: "after" });
+  assert.match(after.content, /<h1>Bloom Bakery<\/h1>\n    <a href="#menu" class="bg-amber-500">See the menu<\/a>\n  <\/header>/);
+  assert.doesNotMatch(after.content, /<\/p>\n    <a/);
+  assert.equal(elementAt(analyse({ "index.html": after.content }, "html"), "index.html", after.selectStart).tag, "a");
+
+  // Before the photo (later in the same box).
+  const before = applyEdit(files, a, byText(a, "Fresh bread every day").id, { type: "moveTo", target: img.id, position: "before" });
+  assert.match(before.content, /See the menu<\/a>\n    <p>Fresh bread every day<\/p>\n    <img/);
+
+  // Inside the header, at the end.
+  const inside = applyEdit(files, a, img.id, { type: "moveTo", target: byTag(a, "header").id, position: "inside" });
+  assert.match(inside.content, /<h1>Bloom Bakery<\/h1>\n    <img src="https:\/\/placehold.co\/600x400" alt="">\n  <\/header>/);
+  assert.equal(elementAt(analyse({ "index.html": inside.content }, "html"), "index.html", inside.selectStart).tag, "img");
+
+  assert.throws(() => applyEdit(files, a, byTag(a, "main").id, { type: "moveTo", target: byText(a, "Fresh bread every day").id, position: "before" }), /inside itself/);
+  assert.throws(() => applyEdit(files, a, h1.id, { type: "moveTo", target: img.id, position: "inside" }), /Nothing can go inside/);
+
+  const map = dragMap(files, a, () => true);
+  assert.ok(map.movable.includes(button.id));
+  assert.ok(map.holders.includes(byTag(a, "main").id));
+  assert.ok(!map.holders.includes(img.id));
+});
+
+test("React drag: moves within its group, never out of a loop or into another component", async () => {
+  await loadEditParser("react");
+  const APP = `function Card({ item }) {
+  return (
+    <div className="card">
+      <h3>{item.name}</h3>
+      <p>Tasty</p>
+    </div>
+  );
+}
+
+export default function App({ items }) {
+  return (
+    <main>
+      <h1>Menu</h1>
+      <p>Fresh daily</p>
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>
+            <span>{item.name}</span>
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+`;
+  const files = { "src/App.jsx": APP };
+  const a = analyse(files, "react");
+  const h1 = byText(a, "Menu");
+  const fresh = byText(a, "Fresh daily");
+  const moved = applyEdit(files, a, fresh.id, { type: "moveTo", target: h1.id, position: "before" });
+  assert.match(moved.content, /<main>\n      <p>Fresh daily<\/p>\n      <h1>Menu<\/h1>/);
+  const span = byTag(a, "span");
+  assert.throws(() => applyEdit(files, a, span.id, { type: "moveTo", target: h1.id, position: "after" }), /out of its group/);
+  assert.throws(() => applyEdit(files, a, byText(a, "Tasty").id, { type: "moveTo", target: h1.id, position: "after" }), /out of its group/);
+  const map = dragMap(files, a, () => true);
+  assert.notEqual(map.room[span.id], map.room[h1.id]);
+  assert.equal(map.room[fresh.id], map.room[h1.id]);
 });

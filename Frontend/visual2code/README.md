@@ -109,6 +109,12 @@ code details sit under **Advanced**.
 - **Look:** text size, weight, alignment, space below, padding, corners and
   shadow; text and background colours with the **brand kit's colours first**,
   a few swatches, and any colour (saved as Tailwind's `bg-[#hex]`).
+- **Drag to move:** press on an element (or the toolbar's ✥) and drag it. A
+  blue line shows where it lands, before or after another element (left or
+  right in a row of cards), or a blue box when it goes inside one; Esc
+  cancels. It moves the code, not x/y positions, so the page stays right on
+  phones. It stays in its group: loop items and other components' parts are
+  left where the code needs them.
 - **Arrange:** move an element up or down among its neighbours (refused
   when code decides the order, like a list), duplicate, delete, and a
   "Inside: Section › Box" trail to select what's around it.

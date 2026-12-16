@@ -324,7 +324,11 @@ export type Edit =
   | { type: "delete" }
   | { type: "duplicate" }
   /** Swap places with the element before or after it (same parent). */
-  | { type: "move"; direction: "up" | "down" };
+  | { type: "move"; direction: "up" | "down" }
+  /** Drag and drop: put it before, after or inside another element (same file). */
+  | { type: "moveTo"; target: string; position: DropPosition };
+
+export type DropPosition = "before" | "after" | "inside";
 
 /** An applied edit: the file's new content, and where the edited element now starts (to keep it selected). */
 export type EditResult = { file: string; content: string; selectStart: number | null };
@@ -356,6 +360,7 @@ function quoteAttr(value: string, stack: EditStack) {
 export function applyEdit(files: Record<string, string>, analysis: Analysis, id: string, edit: Edit): EditResult {
   const el = analysis.elements.get(id);
   if (el && edit.type === "move") return moveElement(files, analysis, el, edit.direction);
+  if (el && edit.type === "moveTo") return moveElementTo(files, analysis, el, edit.target, edit.position);
   const result = applySimpleEdit(files, analysis, id, edit);
   return { ...result, selectStart: edit.type === "delete" || !el ? null : el.start };
 }
@@ -411,6 +416,7 @@ function applySimpleEdit(files: Record<string, string>, analysis: Analysis, id: 
       return { file: el.file, content: replace(el.end, el.end, `\n${indent}${src.slice(el.start, el.end)}`) };
     }
     case "move":
+    case "moveTo":
       throw new Error("Moving is handled separately.");
   }
 }
@@ -475,6 +481,121 @@ function moveElement(files: Record<string, string>, analysis: Analysis, el: Sour
   const content = `${src.slice(0, first.start)}${src.slice(second.start, second.end)}${between}${src.slice(first.start, first.end)}${src.slice(second.end)}`;
   const selectStart = direction === "up" ? first.start : first.start + (second.end - second.start) + between.length;
   return { file: el.file, content, selectStart };
+}
+
+/** Whether an element can hold others dropped inside it (has a closing tag; not an image, field…). */
+export function canHoldChildren(files: Record<string, string>, el: SourceElement): boolean {
+  if (VOID.has(el.tag) || /^(svg|path|circle|rect|line|polyline|polygon|ellipse|g|use|text|textarea|select|option|iframe|video|audio|canvas)$/.test(el.tag)) return false;
+  const src = files[el.file];
+  if (src.slice(el.end - 2, el.end) === "/>") return false;
+  return src.lastIndexOf("</", el.end - 1) > el.nameEnd;
+}
+
+/**
+ * The "room" an element lives in: its nearest ancestor that can't be moved
+ * (a component's outer element, a loop's item) or "" for the page. Moving
+ * only within one room keeps the code working (a loop item's text can't
+ * leave the loop, a component's part can't go into another component).
+ */
+function roomOf(analysis: Analysis, el: SourceElement): string {
+  let current = parentOf(analysis, el.id);
+  while (current && current.removable) current = parentOf(analysis, current.id);
+  return current ? current.id : `file:${el.file}`;
+}
+
+/** What the page needs to show valid drop spots while dragging. */
+export function dragMap(files: Record<string, string>, analysis: Analysis, canEditFile: (file: string) => boolean) {
+  const room: Record<string, string> = {};
+  const movable: string[] = [];
+  const holders: string[] = [];
+  const byFile = new Map<string, SourceElement[]>();
+  for (const el of analysis.elements.values()) {
+    if (!canEditFile(el.file)) continue;
+    const list = byFile.get(el.file) ?? [];
+    list.push(el);
+    byFile.set(el.file, list);
+  }
+  for (const [file, list] of byFile) {
+    list.sort((a, b) => a.start - b.start || b.end - a.end);
+    // Ancestors so far; the room is the nearest one that can't move.
+    const stack: SourceElement[] = [];
+    for (const el of list) {
+      while (stack.length && stack[stack.length - 1].end <= el.start) stack.pop();
+      let r = `file:${file}`;
+      for (let i = stack.length - 1; i >= 0; i--) if (!stack[i].removable) { r = stack[i].id; break; }
+      room[el.id] = r;
+      if (el.removable) movable.push(el.id);
+      if (canHoldChildren(files, el)) holders.push(el.id);
+      stack.push(el);
+    }
+  }
+  return { room, movable, holders };
+}
+
+/**
+ * Drag and drop: cuts the element out of the code and puts it before or
+ * after another element, or at the end of one's content. Both must be in
+ * the same file (another file is another component: its code would break).
+ */
+function moveElementTo(files: Record<string, string>, analysis: Analysis, el: SourceElement, targetId: string, position: DropPosition): EditResult {
+  const target = analysis.elements.get(targetId);
+  if (!target) throw new Error("That spot is no longer in the code. Try again.");
+  if (target.file !== el.file) throw new Error("It can only move within the same part of the site. Ask the AI to move it there.");
+  if (!el.removable) throw new Error("This one holds a whole part of the site, so it can't be dragged. Drag what's inside it, or ask the AI.");
+  if (target.id === el.id || (target.start >= el.start && target.end <= el.end)) throw new Error("It can't go inside itself.");
+  const newRoom = position === "inside" && !target.removable ? target.id : roomOf(analysis, target);
+  if (newRoom !== roomOf(analysis, el)) throw new Error("It can't move out of its group (it shows data from there). Ask the AI to move it.");
+  const src = files[el.file];
+  const text = src.slice(el.start, el.end);
+  const lineStart = (pos: number) => src.lastIndexOf("\n", pos - 1) + 1;
+  const lineEnd = (pos: number) => { const i = src.indexOf("\n", pos); return i < 0 ? src.length : i; };
+  const alone = (s: number, e: number) => !src.slice(lineStart(s), s).trim() && !src.slice(e, lineEnd(e)).trim();
+  const indentOf = (pos: number) => /^[ \t]*/.exec(src.slice(lineStart(pos), pos))![0];
+
+  let insertAt: number;
+  let insertText: string;
+  if (position === "inside") {
+    if (!canHoldChildren(files, target)) throw new Error("Nothing can go inside this one.");
+    const closing = src.lastIndexOf("</", target.end - 1);
+    const closeLine = lineStart(closing);
+    if (!src.slice(closeLine, closing).trim()) {
+      insertAt = closeLine;
+      insertText = `${indentOf(closing)}  ${text}\n`;
+    } else {
+      insertAt = closing;
+      insertText = text;
+    }
+  } else {
+    if (!target.removable) throw new Error("It can't go next to that one: drop it inside it instead.");
+    if (alone(target.start, target.end)) {
+      const indent = indentOf(target.start);
+      if (position === "before") {
+        insertAt = lineStart(target.start);
+        insertText = `${indent}${text}\n`;
+      } else {
+        insertAt = lineEnd(target.end);
+        insertText = `\n${indent}${text}`;
+      }
+    } else {
+      insertAt = position === "before" ? target.start : target.end;
+      insertText = text;
+    }
+  }
+
+  // Cut it out (its whole line when it's alone on it), then insert.
+  let cutStart = el.start;
+  let cutEnd = el.end;
+  if (alone(el.start, el.end)) {
+    cutStart = lineStart(el.start);
+    const end = src.indexOf("\n", el.end);
+    cutEnd = end < 0 ? src.length : end + 1;
+  }
+  if (insertAt > cutStart && insertAt < cutEnd) insertAt = insertAt <= el.start ? cutStart : cutEnd;
+  const without = src.slice(0, cutStart) + src.slice(cutEnd);
+  const at = insertAt >= cutEnd ? insertAt - (cutEnd - cutStart) : insertAt;
+  const content = without.slice(0, at) + insertText + without.slice(at);
+  if (content === src) throw new Error("It's already there.");
+  return { file: el.file, content, selectStart: at + insertText.indexOf(text) };
 }
 
 /** Finds the element starting at a position (after an edit, to keep it selected). */
@@ -632,6 +753,10 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
   const hoverLabel = label("rgba(37,99,235,.85)");
   const dropLabel = label("#16a34a");
   dropLabel.textContent = "Drop to use this photo";
+  // Drag to move: a line where it will land (or a box when it goes inside), and a tag by the pointer.
+  const dropLine = box("background:#2563eb;border-radius:2px;box-shadow:0 0 0 1px #fff;");
+  const insideBox = box("outline:2px solid #2563eb;outline-offset:-2px;background:rgba(37,99,235,.08);");
+  const moveTag = label("#1e293b");
 
   // The toolbar over the selected element, in its own shadow root so the page's styles can't touch it.
   const host = document.createElement("div");
@@ -645,6 +770,7 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
     ["image", "🖼 Replace", "Upload, pick a free photo, or drag one onto it", "image", "main"],
     ["link", "🔗 Link", "Where it goes when clicked", "link", ""],
     ["sep"],
+    ["drag", "✥", "Drag to move it anywhere (or drag the element itself)", "drag", ""],
     ["up", "↑", "Move up (Alt+↑)", "up", ""],
     ["down", "↓", "Move down (Alt+↓)", "down", ""],
     ["duplicate", "⧉", "Duplicate (Ctrl+D)", "remove", ""],
@@ -658,6 +784,12 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
   let hovered = null, selectedId = null, editingEl = null, original = "", dropTarget = null;
   // Test mode: the page works like for a visitor (nothing is selected).
   let testing = false;
+  // Drag to move: which elements can move, and where (same "room" in the code).
+  let room = {};
+  let movable = new Set();
+  let holders = new Set();
+  let drag = null; // { el, id, x, y, on, target, position }
+  let ignoreClick = false;
 
   // Popups (a sign-up box, a sale banner, a cookie notice…) cover the page
   // and can't be closed while clicks select things, and every rebuild
@@ -737,13 +869,17 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
       b.title = title;
       b.setAttribute("aria-label", title);
       if (kind) b.className = kind;
-      b.addEventListener("click", (event) => { event.stopPropagation(); event.preventDefault(); act(action); });
+      if (action === "drag") {
+        b.style.cursor = "grab";
+        b.addEventListener("mousedown", (event) => { event.stopPropagation(); event.preventDefault(); const sel = selected(); if (sel) startDrag(sel, event, true); });
+        b.addEventListener("click", (event) => { event.stopPropagation(); event.preventDefault(); });
+      } else b.addEventListener("click", (event) => { event.stopPropagation(); event.preventDefault(); act(action); });
       bar.append(b);
       lastSep = false;
     }
     if (lastSep && bar.lastChild && bar.lastChild.className === "sep") bar.lastChild.remove();
   };
-  const mount = () => { if (!host.isConnected) document.documentElement.append(hoverBox, selectBox, dropBox, hoverLabel, dropLabel, host); };
+  const mount = () => { if (!host.isConnected) document.documentElement.append(hoverBox, selectBox, dropBox, hoverLabel, dropLabel, dropLine, insideBox, moveTag, host); };
   const find = (node) => (node && node.closest ? node.closest("[" + ATTR + "]") : null);
   const ours = (event) => event.composedPath().includes(host);
   const place = (overlay, el) => {
@@ -761,15 +897,16 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
   const refresh = () => {
     mount();
     if (testing) {
-      for (const el of [hoverBox, selectBox, dropBox, hoverLabel, dropLabel, host]) el.style.display = "none";
+      for (const el of [hoverBox, selectBox, dropBox, hoverLabel, dropLabel, dropLine, insideBox, moveTag, host]) el.style.display = "none";
       return;
     }
     const sel = selected();
-    const hov = hovered && hovered !== sel && !editingEl ? hovered : null;
+    const dragging = drag && drag.on;
+    const hov = hovered && hovered !== sel && !editingEl && !dragging ? hovered : null;
     tag(hoverLabel, place(hoverBox, hov), hov ? nameOf(hov) : "");
     const r = place(selectBox, sel);
     selectBox.style.outlineColor = editingEl ? "#16a34a" : "#2563eb";
-    if (r && !editingEl) {
+    if (r && !editingEl && !dragging) {
       host.style.display = "block";
       const w = host.offsetWidth || 200, h = host.offsetHeight || 32;
       // Above it; with no room there, inside its top-right corner (never over the next element).
@@ -780,7 +917,133 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
     } else host.style.display = "none";
     const d = place(dropBox, dropTarget);
     tag(dropLabel, d);
+    showDrop();
   };
+
+  // Drag to move. Press on an element (or the toolbar's ✥) and move the
+  // mouse: a blue line shows where it lands, before or after another
+  // element, or a blue box when it goes inside one. The code is reordered,
+  // so the page stays tidy on every screen size.
+  const idOf = (el) => el.getAttribute(ATTR);
+  const canMoveEl = (el) => Boolean(el) && movable.has(idOf(el)) && !/^(HTML|BODY|HEAD)$/.test(el.tagName);
+  const startDrag = (el, event, now) => {
+    if (!canMoveEl(el)) { if (now) post({ type: "action", action: "cant-drag" }); return; }
+    drag = { el: el, id: idOf(el), x: event.clientX, y: event.clientY, on: false, target: null, position: null, px: event.clientX, py: event.clientY };
+    if (now) begin();
+  };
+  const begin = () => {
+    drag.on = true;
+    drag.el.style.setProperty("opacity", "0.35", "important");
+    document.documentElement.style.setProperty("cursor", "grabbing", "important");
+    document.documentElement.style.setProperty("user-select", "none", "important");
+    if (drag.id !== selectedId) select(drag.id, true);
+    moveTag.textContent = "Moving: " + nameOf(drag.el);
+    refresh();
+  };
+  const endDrag = (drop) => {
+    const d = drag;
+    drag = null;
+    if (!d) return;
+    if (d.on) {
+      d.el.style.removeProperty("opacity");
+      document.documentElement.style.removeProperty("cursor");
+      document.documentElement.style.removeProperty("user-select");
+      ignoreClick = true;
+      setTimeout(() => { ignoreClick = false; }, 0);
+      if (drop && d.target) post({ type: "move-to", id: d.id, target: idOf(d.target), position: d.position });
+    }
+    refresh();
+  };
+  // Elements laid out side by side (a row of cards, menu links) use left/right halves.
+  const sideBySide = (el) => {
+    const parent = el.parentElement;
+    if (!parent) return false;
+    const st = getComputedStyle(parent);
+    if (st.display.includes("flex")) return !st.flexDirection.startsWith("column");
+    const r = el.getBoundingClientRect();
+    for (const sib of [el.previousElementSibling, el.nextElementSibling]) {
+      if (!sib) continue;
+      const s = sib.getBoundingClientRect();
+      if (s.width && Math.abs(s.top - r.top) < Math.min(r.height, s.height) / 2) return true;
+    }
+    return false;
+  };
+  const dropAt = (x, y) => {
+    const dragged = drag.el;
+    const myRoom = room[drag.id];
+    let node = document.elementFromPoint(x, y);
+    let el = find(node);
+    while (el) {
+      if (el === dragged || dragged.contains(el)) { el = find(dragged.parentElement); continue; }
+      const id = idOf(el);
+      const r = el.getBoundingClientRect();
+      const across = sideBySide(el);
+      const t = across ? (x - r.left) / (r.width || 1) : (y - r.top) / (r.height || 1);
+      const inside = holders.has(id) && (movable.has(id) ? room[id] : id) === myRoom;
+      const beside = movable.has(id) && room[id] === myRoom;
+      // Middle of a box that can hold things: inside (at the end). Edges: before / after.
+      if (inside && (!beside || (t > 0.25 && t < 0.75))) return { target: el, position: "inside" };
+      if (beside) return { target: el, position: t < 0.5 ? "before" : "after" };
+      el = find(el.parentElement);
+    }
+    return null;
+  };
+  const showDrop = () => {
+    const show = drag && drag.on && drag.target;
+    if (!show) { dropLine.style.display = insideBox.style.display = "none"; }
+    if (drag && drag.on) tag(moveTag, { left: drag.px + 14, top: drag.py + 34 }, show ? (drag.position === "inside" ? "Put inside " + nameOf(drag.target) : "Move here") : "Moving: " + nameOf(drag.el));
+    else moveTag.style.display = "none";
+    if (!show) return;
+    if (drag.position === "inside") { dropLine.style.display = "none"; place(insideBox, drag.target); return; }
+    insideBox.style.display = "none";
+    const r = drag.target.getBoundingClientRect();
+    const edge = drag.position === "before" ? 0 : 1;
+    if (sideBySide(drag.target)) {
+      const x = r.left + r.width * edge;
+      Object.assign(dropLine.style, { display: "block", left: x - 2 + "px", top: r.top + "px", width: "4px", height: r.height + "px" });
+    } else {
+      const y = r.top + r.height * edge;
+      Object.assign(dropLine.style, { display: "block", left: r.left + "px", top: y - 2 + "px", width: r.width + "px", height: "4px" });
+    }
+  };
+  document.addEventListener("mousedown", (event) => {
+    if (testing || ours(event) || editingEl || event.button !== 0) return;
+    let el = find(event.target);
+    const sel = selected();
+    // Pressing inside the selected element drags it (select a whole card, then drag it).
+    if (sel && sel.contains(event.target)) el = sel;
+    while (el && !canMoveEl(el)) el = find(el.parentElement);
+    if (el) startDrag(el, event, false);
+  }, true);
+  document.addEventListener("mousemove", (event) => {
+    if (!drag) return;
+    drag.px = event.clientX;
+    drag.py = event.clientY;
+    if (!drag.on) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+      begin();
+    }
+    event.preventDefault();
+    const spot = dropAt(event.clientX, event.clientY);
+    drag.target = spot ? spot.target : null;
+    drag.position = spot ? spot.position : null;
+    refresh();
+  }, true);
+  document.addEventListener("mouseup", (event) => { if (drag) endDrag(event.button === 0); }, true);
+  // Near the top or bottom edge, scroll while dragging.
+  setInterval(() => {
+    if (!drag || !drag.on) return;
+    const edge = 50;
+    const dy = drag.py < edge ? -18 : drag.py > innerHeight - edge ? 18 : 0;
+    if (!dy) return;
+    scrollBy(0, dy);
+    const spot = dropAt(drag.px, drag.py);
+    drag.target = spot ? spot.target : null;
+    drag.position = spot ? spot.position : null;
+    refresh();
+  }, 30);
+  // The browser's own dragging of images and links would get in the way.
+  document.addEventListener("dragstart", (event) => { if (!testing) event.preventDefault(); }, true);
   const select = (id, fromPage) => {
     if (editingEl) finish(true);
     selectedId = id;
@@ -839,6 +1102,7 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
     window.addEventListener(type, (event) => {
       if (testing || ours(event)) return;
       if (editingEl && editingEl.contains(event.target)) return;
+      if (ignoreClick && type === "click") { event.preventDefault(); event.stopPropagation(); return; }
       event.preventDefault();
       event.stopPropagation();
       if (type !== "click") return;
@@ -862,6 +1126,7 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
   document.addEventListener("keydown", (event) => {
     if (testing) return;
     const mod = event.ctrlKey || event.metaKey;
+    if (drag && drag.on && event.key === "Escape") { event.preventDefault(); return endDrag(false); }
     if (editingEl) {
       if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); finish(true); }
       else if (event.key === "Escape") { event.preventDefault(); finish(false); }
@@ -918,6 +1183,11 @@ const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
       selectedId = data.id;
       caps = data.caps || {};
       texts = new Set(data.texts || []);
+      if (data.drag) {
+        room = data.drag.room || {};
+        movable = new Set(data.drag.movable || []);
+        holders = new Set(data.drag.holders || []);
+      }
       const nextShown = new Set(data.shownPopups || []);
       const nextTesting = Boolean(data.testing);
       if (nextTesting !== testing || [...nextShown].join() !== [...shownPopups].join()) {
