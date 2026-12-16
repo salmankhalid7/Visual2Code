@@ -164,13 +164,18 @@ code details sit under **Advanced**.
 - **Shortcuts:** Delete, Ctrl+D (duplicate), Ctrl+C/X/V, Ctrl+Alt+C/V
   (style), Alt+↑/↓ (move), arrows (nudge in Free), Shift+Enter (the box
   around it), Esc (deselect).
-- **Popups stay out of the way:** while editing, anything that covers the
-  page (a sign-up box, a sale banner, a cookie notice, `<dialog>`s) is hidden
-  with the scroll lock it adds, also when it appears later or after each
-  rebuild. A note at the top names it, with **Show it to edit** / **Hide it**.
-  Found cheaply (dialog roles and what covers a few points of the screen), so
-  big pages stay smooth.
-  Fixed backgrounds and small bars (menus, chat bubbles) are left alone.
+- **Popups stay out of the way:** while editing, sign-up boxes, sale
+  banners, cookie bars, corner "subscribe" boxes and `<dialog>`s are hidden
+  the moment they appear (on a timer, fading in, after a scroll, after each
+  rebuild, when the page re-renders them), before they're ever drawn. A
+  modal and its dark backdrop go together. What they do to the page is
+  undone too: scroll locks, a frozen page (`inert`, `pointer-events:none`),
+  a blocked mouse wheel and focus traps that steal the cursor while typing.
+  A note at the top names each one, with **Show it to edit** / **Hide it**.
+  Menus, headers, side bars, chat bubbles, a hero's overlay and fixed
+  backgrounds are left alone. Changes are checked as they happen; a full
+  look runs in small slices while the browser is idle, so big pages never
+  stutter.
 - **Test** uses the page like a visitor (close popups, click links, try
   forms); **Back to editing** returns to selecting. Edits are kept.
 

@@ -121,59 +121,203 @@ const SCRIPT = String.raw`(() => {
   let hiddenIds = [];
 
   /* ---------------- Popups ---------------- */
-  // Popups (a sign-up box, a sale banner, a cookie wall…) cover the page and
-  // can't be closed while clicks select things, and every rebuild opens them
-  // again. While editing they're hidden (and the scroll lock they put on the
-  // page), unless the workspace asks to show one to edit it. Found cheaply:
-  // dialogs by their roles, others by what covers a few points of the screen.
+  // Popups (a sign-up box, a sale banner, a cookie bar, a <dialog>…) cover
+  // the page, can't be closed while clicks select things, and every rebuild
+  // or timer opens them again. While editing they're hidden the moment they
+  // appear (before they're even drawn), along with what they do to the page:
+  // scroll locks, a frozen page (inert, pointer-events:none), blocked mouse
+  // wheel, focus traps that steal the cursor. The workspace can ask to show
+  // one to edit it; Test shows everything as a visitor sees it.
   const POPUP = "data-v2c-popup";
-  overlayStyle.textContent = "[" + POPUP + "=hidden],[data-v2c-hide]{display:none !important}html.v2c-unlock,html.v2c-unlock body{overflow:auto !important;position:static !important}";
+  overlayStyle.textContent = "[" + POPUP + "=hidden],[data-v2c-hide]{display:none !important}html.v2c-unlock,html.v2c-unlock body{overflow:auto !important;pointer-events:auto !important;touch-action:auto !important}html.v2c-unlock body{position:static !important}";
+  const PROMO = /cookie|consent|privacy|gdpr|subscribe|newsletter|sign ?up|offer|discount|% ?off|\bsale\b|\bdeal|coupon|promo|free shipping|limited|don.?t miss|exclusive|giveaway|claim/i;
+  const DIALOGS = "dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]";
   let shownPopups = new Set();
   let sentPopups = "";
-  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const isPopup = (el) => {
-    if (el.hasAttribute(OVERLAY) || el === document.body || el === document.documentElement) return false;
-    if (el.getAttribute(POPUP) === "hidden") return true;
-    if (el.matches("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")) return visible(el);
-    const st = getComputedStyle(el);
-    if (st.position !== "fixed" || st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
-    if (st.pointerEvents === "none" || Number(st.zIndex) < 0) return false;
-    const r = el.getBoundingClientRect();
-    return r.width * r.height >= innerWidth * innerHeight * 0.2;
+  const popups = new Set(); // every popup found (hidden by us, or shown to edit)
+  const unInerted = new Set(); // elements a popup made inert, freed while editing
+  let unlocked = false;
+  const area = (r) => {
+    const w = Math.min(r.right, innerWidth) - Math.max(r.left, 0), h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+    return w > 0 && h > 0 ? w * h : 0;
   };
+  // Whether it's what you'd see (and click) at some point of its box.
+  const onTop = (el, r) => {
+    const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth), top = Math.max(r.top, 0), bottom = Math.min(r.bottom, innerHeight);
+    const pts = [[0.5, 0.5], [0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]];
+    for (const p of pts) {
+      const hit = document.elementFromPoint(left + (right - left) * p[0], top + (bottom - top) * p[1]);
+      if (hit && (el === hit || el.contains(hit))) return true;
+    }
+    return false;
+  };
+  // A see-through wrapper (pointer-events:none) counts by the solid box inside it.
+  const solidPart = (el) => {
+    const kids = el.querySelectorAll("*");
+    for (let i = 0; i < kids.length && i < 60; i++) {
+      const k = kids[i];
+      if (getComputedStyle(k).pointerEvents !== "none" && area(k.getBoundingClientRect()) >= innerWidth * innerHeight * 0.03) return k;
+    }
+    return null;
+  };
+  const isBackdrop = (st) => {
+    if (st.backdropFilter && st.backdropFilter !== "none") return true;
+    const m = /rgba?\(([^)]+)\)/.exec(st.backgroundColor);
+    const alpha = m ? (m[1].split(",")[3] === undefined ? 1 : parseFloat(m[1].split(",")[3])) : 1;
+    return alpha > 0.04 && alpha < 0.97;
+  };
+  const isPopup = (el) => {
+    if (el.nodeType !== 1 || el === document.body || el === document.documentElement || el.hasAttribute(OVERLAY) || el.hasAttribute("data-v2c-hide")) return false;
+    if (el.closest("[" + OVERLAY + "]")) return false;
+    const st = getComputedStyle(el);
+    if (st.display === "none" || st.visibility === "hidden") return false;
+    const dialog = el.matches(DIALOGS);
+    let r = el.getBoundingClientRect();
+    if (dialog) return area(r) > 0;
+    // Popups are fixed to the screen (page parts like a hero's overlay scroll with the page).
+    if (st.position !== "fixed" || Number(st.zIndex) < 0) return false;
+    let target = el;
+    if (st.pointerEvents === "none") { target = solidPart(el); if (!target) return false; r = target.getBoundingClientRect(); }
+    // Invisible: only while it's fading in.
+    if (Number(st.opacity) === 0 && !/[1-9]/.test(st.transitionDuration) && !/[1-9]/.test(st.animationDuration)) return false;
+    const share = area(r) / (innerWidth * innerHeight);
+    if (share === 0) return false;
+    const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const tag = el.tagName;
+    const centred = share >= 0.03 && Math.abs(cx - innerWidth / 2) <= innerWidth * 0.15 && Math.abs(cy - innerHeight / 2) <= innerHeight * 0.25 && r.top > 4 && r.bottom < innerHeight - 4;
+    // A bar or box with an offer, a cookie notice… (not a menu: menus are mostly links).
+    const promo = share >= 0.015 && tag !== "HEADER" && tag !== "NAV" && !el.querySelector("nav") && el.querySelectorAll("a").length < 3
+      && (el.textContent || "").length < 800 && PROMO.test(el.textContent || "");
+    // A full-screen layer: with something in it, or a dimmed/blurred backdrop (a plain
+    // solid or see-through layer with nothing in it is the site's background).
+    const big = r.width >= innerWidth * 0.6 && r.height >= innerHeight * 0.5 && (hasContent(el) || isBackdrop(st));
+    if (!(big || centred || promo)) return false;
+    return onTop(target, r);
+  };
+  // Worth naming in the workspace (a backdrop alone isn't).
+  const hasContent = (el) => Boolean((el.textContent || "").trim() || el.querySelector("img,video,iframe,svg,picture"));
   const popupKey = (el, index) => el.getAttribute(ATTR) || (el.querySelector(SEL) || el).getAttribute(ATTR) || "popup-" + index;
   const popupLabel = (el) => {
     const title = el.querySelector("h1,h2,h3,h4,strong,p");
     const text = (title ? title.textContent : el.textContent || "").replace(/\s+/g, " ").trim();
     return text ? text.slice(0, 40) : "Popup";
   };
-  const POINTS = [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7], [0.5, 0.15], [0.5, 0.85]];
+  // Hides or shows each popup and keeps the page usable. Keeps the scroll spot.
+  const settle = () => {
+    const x = scrollX, y = scrollY;
+    for (const el of Array.from(popups)) if (!el.isConnected) popups.delete(el);
+    const list = Array.from(popups).filter((el) => !Array.from(popups).some((o) => o !== el && o.contains(el)));
+    const named = list.filter(hasContent);
+    const items = named.map((el, index) => ({ el: el, key: popupKey(el, index), label: popupLabel(el) }));
+    const anyShown = items.some((item) => shownPopups.has(item.key));
+    const showEl = (el) => {
+      if (el.getAttribute(POPUP) !== "shown") el.setAttribute(POPUP, "shown");
+      // Back to the page's own inline display.
+      if (el.v2cDisplay) { const d = el.v2cDisplay; el.v2cDisplay = null; if (d[0]) el.style.setProperty("display", d[0], d[1]); else el.style.removeProperty("display"); }
+      if (el.v2cClosed) { el.v2cClosed = false; try { el.show(); } catch (e) {} }
+    };
+    const hideEl = (el) => {
+      if (el.tagName === "DIALOG" && el.open) { el.close(); el.v2cClosed = true; }
+      if (el.getAttribute(POPUP) !== "hidden") el.setAttribute(POPUP, "hidden");
+      // Inline and !important: no stylesheet of the page can show it again.
+      if (!(el.style.getPropertyValue("display") === "none" && el.style.getPropertyPriority("display") === "important")) {
+        if (!el.v2cDisplay) el.v2cDisplay = [el.style.getPropertyValue("display"), el.style.getPropertyPriority("display")];
+        el.style.setProperty("display", "none", "important");
+      }
+    };
+    for (const el of list) {
+      const item = items.find((i) => i.el === el);
+      const show = testing || (item ? shownPopups.has(item.key) : anyShown);
+      if (show) showEl(el); else hideEl(el);
+    }
+    setUnlocked(!testing && list.length > 0);
+    if (scrollX !== x || scrollY !== y) scrollTo(x, y);
+    const report = items.filter((i) => i.el.getAttribute(POPUP) === "hidden" || i.el.getClientRects().length > 0)
+      .map((i) => ({ key: i.key, label: i.label, shown: testing || shownPopups.has(i.key) }));
+    const summary = JSON.stringify(report);
+    if (summary !== sentPopups) { sentPopups = summary; post({ type: "popups", items: report }); }
+  };
+  // What a popup does to the rest of the page, undone while editing (redone in Test).
+  const setUnlocked = (on) => {
+    if (on) {
+      for (const el of document.querySelectorAll("[inert]")) if (!el.closest("[" + POPUP + "]")) { el.removeAttribute("inert"); unInerted.add(el); }
+    } else if (testing) {
+      for (const el of unInerted) if (el.isConnected) el.setAttribute("inert", "");
+      unInerted.clear();
+    }
+    if (on === unlocked) return;
+    unlocked = on;
+    const body = document.body;
+    // A page locked with "position:fixed; top:-Npx" goes back to where it was.
+    const lockedTop = on && body && getComputedStyle(body).position === "fixed" ? -parseFloat(body.style.top || "0") : 0;
+    document.documentElement.classList.toggle("v2c-unlock", on);
+    if (lockedTop > 0) scrollTo(0, lockedTop);
+  };
+  // Scroll locks and focus traps listen on the document: stop them first.
+  for (const type of ["wheel", "touchmove", "focusin", "focusout"]) {
+    addEventListener(type, (event) => { if (unlocked) event.stopPropagation(); }, { capture: true, passive: true });
+  }
+  // Checks some elements (just changed, or all of them).
+  const check = (els) => {
+    let found = false;
+    for (const el of els) {
+      if (popups.has(el)) continue;
+      if (el.parentElement && el.parentElement.closest("[" + POPUP + "]")) continue;
+      if (isPopup(el)) { popups.add(el); found = true; }
+    }
+    return found;
+  };
+  const candidate = (el) => {
+    if (popups.has(el) || el.hasAttribute(OVERLAY)) return false;
+    return getComputedStyle(el).position === "fixed";
+  };
+  const dialogsNow = () => Array.prototype.filter.call(document.querySelectorAll(DIALOGS), (el) => !popups.has(el));
+  // The whole page at once: on load, and when a class on the page or body changes.
   const scanPopups = () => {
     if (!document.body) return;
-    const candidates = new Set(document.querySelectorAll("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true],[" + POPUP + "]"));
-    for (const p of POINTS) for (const el of document.elementsFromPoint(innerWidth * p[0], innerHeight * p[1])) candidates.add(el);
-    const found = [];
-    for (const el of candidates) if (document.body.contains(el) && isPopup(el)) found.push(el);
-    const outer = found.filter((el) => !found.some((other) => other !== el && other.contains(el)));
-    let anyHidden = false;
-    const items = outer.map((el, index) => {
-      const key = popupKey(el, index);
-      const show = testing || shownPopups.has(key);
-      if (show) {
-        if (el.getAttribute(POPUP) === "hidden") {
-          el.removeAttribute(POPUP);
-          if (el.v2cClosed) { el.v2cClosed = false; try { el.show(); } catch (e) {} }
-        }
-      } else {
-        if (el.tagName === "DIALOG" && el.open) { el.close(); el.v2cClosed = true; }
-        el.setAttribute(POPUP, "hidden");
-        anyHidden = true;
-      }
-      return { key: key, label: popupLabel(el), shown: show };
-    });
-    document.documentElement.classList.toggle("v2c-unlock", anyHidden);
-    const summary = JSON.stringify(items);
-    if (summary !== sentPopups) { sentPopups = summary; post({ type: "popups", items: items }); }
+    const all = document.body.getElementsByTagName("*");
+    const els = dialogsNow();
+    for (let i = 0; i < all.length && i < 20000; i++) if (candidate(all[i])) els.push(all[i]);
+    check(els);
+    settle();
+  };
+  // A safety net for popups that appear without a change to the page (a CSS
+  // delay, a media query): the whole page in small slices while the browser
+  // is idle, so it never holds up a frame.
+  let sweep = null;
+  const sweepStep = (deadline) => {
+    const sw = sweep;
+    if (!sw) return;
+    const until = performance.now() + (deadline && deadline.timeRemaining ? Math.max(2, Math.min(8, deadline.timeRemaining() - 1)) : 4);
+    while (sw.i < sw.all.length && performance.now() < until) { const el = sw.all[sw.i++]; if (candidate(el)) sw.found.push(el); }
+    if (sw.i < sw.all.length && sw.i < 20000) { idle(sweepStep); return; }
+    sweep = null;
+    if (testing || !document.body) return;
+    check(sw.found.concat(dialogsNow()));
+    settle();
+  };
+  const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 500 }) : setTimeout(fn, 16));
+  const sweepPopups = () => {
+    if (sweep || testing || !document.body) return;
+    sweep = { all: document.body.getElementsByTagName("*"), i: 0, found: [] };
+    idle(sweepStep);
+  };
+  // Changes the moment they happen (before the page is drawn): a popup never flashes.
+  const quickCheck = (records) => {
+    const els = [];
+    const add = (el, deep) => {
+      if (el.nodeType !== 1 || el === document.body || el === document.documentElement || el.hasAttribute(OVERLAY)) return;
+      els.push(el);
+      if (deep) { const kids = el.getElementsByTagName("*"); for (let i = 0; i < kids.length && i < 150; i++) els.push(kids[i]); }
+    };
+    for (const r of records) {
+      if (els.length > 600) break;
+      if (r.type === "childList") r.addedNodes.forEach((n) => add(n, true));
+      else if (r.attributeName === "inert") { if (unlocked && r.target.hasAttribute("inert") && !r.target.closest("[" + POPUP + "]")) { r.target.removeAttribute("inert"); unInerted.add(r.target); } }
+      else add(r.target, true);
+    }
+    // New popups, ones gone, or ones the page re-rendered (lost how we hid them).
+    if (check(els) || Array.from(popups).some((el) => !el.isConnected || !el.hasAttribute(POPUP) || (el.getAttribute(POPUP) === "hidden" && el.style.getPropertyPriority("display") !== "important"))) settle();
   };
 
   /* ---------------- Layers ---------------- */
@@ -218,13 +362,32 @@ const SCRIPT = String.raw`(() => {
 
   // One watcher for page changes (not our own overlays): popups, layers, hidden layers.
   let watchTimer = 0;
+  let lastFull = 0;
+  const onlyUnlock = (r) => r.target === document.documentElement && r.attributeName === "class"
+    && (r.oldValue || "").split(/\s+/).filter((c) => c && c !== "v2c-unlock").join(" ") === r.target.className.split(/\s+/).filter((c) => c && c !== "v2c-unlock").join(" ");
+  const ours_ = (r) => r.target.nodeType === 1 && (r.target.hasAttribute(OVERLAY) || r.attributeName === POPUP || r.attributeName === "data-v2c-hide" || onlyUnlock(r)
+    || (drag && drag.els && drag.els.indexOf(r.target) >= 0) || (resize && r.target === resize.el) || (editing && editing.el.contains(r.target)));
   new MutationObserver((records) => {
-    if (records.every((r) => r.target.nodeType === 1 && (r.target.hasAttribute(OVERLAY) || r.attributeName === POPUP || r.attributeName === "data-v2c-hide" || (drag && r.target === drag.el) || (resize && r.target === resize.el)))) return;
+    const page = records.filter((r) => !ours_(r));
+    if (page.length === 0) return;
+    if (!testing) {
+      // A class on the page or body can open a popup anywhere: look at everything now.
+      if (page.some((r) => r.type === "attributes" && (r.target === document.documentElement || r.target === document.body) && r.attributeName !== "inert")) {
+        // At once (no flash), but at most twice a second: some pages change these while scrolling.
+        if (performance.now() - lastFull > 500) { lastFull = performance.now(); scanPopups(); } else sweepPopups();
+      }
+      else quickCheck(page);
+    }
     clearTimeout(watchTimer);
-    watchTimer = setTimeout(() => { scanPopups(); applyHidden(); sendLayers(); schedule(); }, 120);
-  }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "open", "hidden"] });
+    watchTimer = setTimeout(() => { applyHidden(); sendLayers(); schedule(); }, 150);
+  }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "open", "hidden", "inert", "role", "aria-modal"], attributeOldValue: true });
   addEventListener("DOMContentLoaded", () => { scanPopups(); applyHidden(); sendLayers(); });
-  setInterval(scanPopups, 1500);
+  addEventListener("load", scanPopups);
+  // Fades and slide-ins: look again when they start and end.
+  for (const type of ["transitionend", "animationstart", "animationend"]) {
+    addEventListener(type, (event) => { if (!testing && event.target.nodeType === 1 && !event.target.hasAttribute(OVERLAY)) { if (check([event.target])) settle(); } }, true);
+  }
+  setInterval(() => { if (!drag && !resize && !editing && !document.hidden) sweepPopups(); }, 1500);
 
   /* ---------------- Drawing ---------------- */
   const mount = () => {
@@ -233,7 +396,8 @@ const SCRIPT = String.raw`(() => {
     }
   };
   const place = (overlay, el) => {
-    if (!el || !el.isConnected) { overlay.style.display = "none"; return null; }
+    // Not drawn (hidden popup or layer, closed menu): nothing to outline.
+    if (!el || !el.isConnected || el.getClientRects().length === 0) { overlay.style.display = "none"; return null; }
     const r = el.getBoundingClientRect();
     Object.assign(overlay.style, { display: "block", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
     return r;
@@ -461,7 +625,8 @@ const SCRIPT = String.raw`(() => {
     post({ type: "typing", on: false });
     schedule();
   };
-  document.addEventListener("focusout", (event) => { if (editing && !prompting && event.target === editing.el) finish(true); }, true);
+  // On the window: it runs even when a popup's focus trap is being kept out.
+  addEventListener("focusout", (event) => { if (editing && !prompting && event.target === editing.el) finish(true); }, true);
   document.addEventListener("paste", (event) => {
     if (!editing) return;
     event.preventDefault();
@@ -1009,7 +1174,7 @@ const SCRIPT = String.raw`(() => {
         const go = () => { scrollTo(0, want); if (Math.abs(scrollY - want) > 2 && ++tries < 12) setTimeout(go, 40); };
         go();
         sentPopups = "";
-        setTimeout(scanPopups, 100);
+        setTimeout(settle, 100);
       }
       renderBar();
       if (changed && data.reveal) { const el = selected(); if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
