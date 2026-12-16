@@ -23,6 +23,13 @@ export const searchStockPhotos = async (projectId: string, q: string, size: { wi
 export const fillWithPhotos = async (projectId: string, versionId: string) =>
   (await apiFetch<Data<{ version: VersionWithFiles; replaced: number; skipped: { url: string; query: string }[] }>>(`/projects/${projectId}/photos/fill`, { method: "POST", body: JSON.stringify({ versionId }) })).data;
 
+/** Credits a photo picked in the visual editor (the edit itself is unsaved code). */
+export const recordPhotoUse = (projectId: string, photo: StockPhoto) =>
+  apiFetch<unknown>(`/projects/${projectId}/photos/used`, {
+    method: "POST",
+    body: JSON.stringify({ url: photo.url, credit: photo.credit, ...(photo.download ? { download: photo.download } : {}) }),
+  });
+
 /** Puts a chosen photo in place of one image, as a new version. */
 export const replaceWithPhoto = async (projectId: string, versionId: string, from: string, photo: StockPhoto) =>
   (await apiFetch<Data<{ version: VersionWithFiles; replaced: number }>>(`/projects/${projectId}/photos/replace`, {

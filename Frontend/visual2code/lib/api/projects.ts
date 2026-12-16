@@ -213,7 +213,7 @@ export async function getVersion(projectId: string, versionId: string): Promise<
 
 export async function saveVersion(
   projectId: string,
-  input: { baseVersionId: string; files: Record<string, string> },
+  input: { baseVersionId: string; files: Record<string, string>; label?: string },
 ): Promise<VersionWithFiles> {
   return (await apiFetch<Data<VersionWithFiles>>(`/projects/${projectId}/versions`, {
     method: "POST",

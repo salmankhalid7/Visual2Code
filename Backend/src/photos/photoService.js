@@ -176,6 +176,27 @@ export async function searchProjectPhotos(access, projectId, query) {
 
 const cleanText = (value, max) => (typeof value === "string" ? value.replace(/[\u0000-\u001f]/g, "").trim().slice(0, max) : "");
 
+function cleanCredit(credit) {
+  return credit && typeof credit === "object"
+    ? { name: cleanText(credit.name, 100), link: /^https:\/\//.test(credit.link ?? "") ? cleanText(credit.link, 500) : "", license: cleanText(credit.license, 60) }
+    : null;
+}
+
+/**
+ * A photo picked in the visual editor: the edit itself is unsaved code, so
+ * this only credits the photographer (shown with the site's images) and
+ * tells Unsplash it was used, as its rules ask. { url, credit?, download? }.
+ */
+export async function recordPhotoUse(access, projectId, body) {
+  await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const url = typeof body?.url === "string" ? body.url.trim() : "";
+  if (!/^https:\/\/[^\s"'`<>\\]{4,1500}$/.test(url)) throw badRequest("Pick a photo to use.");
+  const credit = cleanCredit(body.credit);
+  if (credit?.name) await saveCredits(projectId, [{ url, credit }]);
+  if (typeof body.download === "string" && body.download.startsWith("https://api.unsplash.com/")) reportPhotoUse({ source: "unsplash", download: body.download });
+  return { url, credited: Boolean(credit?.name) };
+}
+
 /** Puts one chosen photo in place of an image: { versionId, from, to, credit?, download? }. */
 export async function replaceImage(access, projectId, body) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
@@ -187,9 +208,7 @@ export async function replaceImage(access, projectId, body) {
   const { files, count } = replaceInFiles(source, from, to);
   if (!from || count === 0) throw badRequest("That image isn't in this version any more.");
   const version = await saveManualVersion(access, projectId, { baseVersionId: versionId, files }, { label: "Changed a photo" });
-  const credit = body.credit && typeof body.credit === "object"
-    ? { name: cleanText(body.credit.name, 100), link: /^https:\/\//.test(body.credit.link ?? "") ? cleanText(body.credit.link, 500) : "", license: cleanText(body.credit.license, 60) }
-    : null;
+  const credit = cleanCredit(body.credit);
   if (credit?.name) await saveCredits(projectId, [{ url: to, credit }]);
   if (typeof body.download === "string" && body.download.startsWith("https://api.unsplash.com/")) reportPhotoUse({ source: "unsplash", download: body.download });
   return { version, replaced: count };

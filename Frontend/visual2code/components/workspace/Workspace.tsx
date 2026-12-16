@@ -22,6 +22,9 @@ import {
   restoreVersion,
   saveVersion,
   startGeneration,
+  getBrand,
+  recordPhotoUse,
+  searchStockPhotos,
   uploadAsset,
   isReference,
   isSiteAsset,
@@ -35,7 +38,7 @@ import { AppHeader } from "../AppHeader";
 import { StatusBadge } from "../StatusBadge";
 import { ChatPanel, type Attachment } from "./ChatPanel";
 import { FileTree } from "./FileTree";
-import { Preview } from "./Preview";
+import { Preview, type EditKind } from "./Preview";
 import { StackPicker } from "./StackPicker";
 import { isEditableFile, type ProjectStack } from "@/lib/stacks";
 import { SeoPanel } from "./SeoPanel";
@@ -154,6 +157,14 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     [drafts, original],
   );
   const dirty = modified.size > 0;
+  // What the unsaved visual edits changed, for the saved version's caption.
+  const [editKinds, setEditKinds] = useState<EditKind[]>([]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- nothing unsaved: start the list again
+    if (!dirty) setEditKinds([]);
+  }, [dirty]);
+  // The brand kit's colours, offered first by the visual editor (again after the kit panel closes).
+  const [brandColors, setBrandColors] = useState<string[]>([]);
   // versions come newest first.
   const viewingOld = Boolean(current && versions[0] && current.id !== versions[0].id);
 
@@ -170,6 +181,18 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     setVersions(list);
     if (openLatest && detail.latestVersion) await openVersion(detail.latestVersion.id);
   }, [projectId, openVersion]);
+
+  useEffect(() => {
+    if (brandOpen) return;
+    let active = true;
+    getBrand(projectId).then(
+      ({ brand }) => active && setBrandColors(brand ? [...new Set(Object.values(brand.colors).map((c) => c.toLowerCase()))] : []),
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [projectId, brandOpen]);
 
   const projectAssets = project?.assets;
   useEffect(() => {
@@ -295,7 +318,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     setError(null);
     try {
       const source = Object.fromEntries(Object.entries(files).filter(([path]) => !isReadOnly(path)));
-      const saved = await saveVersion(projectId, { baseVersionId: current.id, files: source });
+      const words: Record<EditKind, string> = { text: "text", photo: "photos", link: "links", style: "style", layout: "layout", undo: "" };
+      const changed = editKinds.map((kind) => words[kind]).filter(Boolean);
+      const saved = await saveVersion(projectId, { baseVersionId: current.id, files: source, ...(changed.length ? { label: `Visual edits: ${changed.join(", ")}` } : {}) });
       setCurrent(saved);
       setDrafts({});
       await refresh(false);
@@ -748,8 +773,22 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               askBlockedReason: job ? "Wait for the AI to finish first." : blockedReason,
               canEditFile: (path) => !isReadOnly(path) && path in original,
               // Like typing in the code editor: an unsaved edit until Save.
-              onChangeFile: (path, content) => setDrafts((d) => ({ ...d, [path]: content })),
+              onChangeFile: (path, content, kind) => {
+                setDrafts((d) => ({ ...d, [path]: content }));
+                if (kind && kind !== "undo") setEditKinds((list) => (list.includes(kind) ? list : [...list, kind]));
+              },
               onAskAi: (prompt) => send(prompt, [], savedAiChoice()),
+              media: canEdit ? {
+                upload: async (file) => {
+                  const asset = await uploadAsset(projectId, file, undefined, "site");
+                  setProject((p) => (p ? { ...p, assets: [...p.assets.filter((a) => a.id !== asset.id), asset] } : p));
+                  return asset.fileName ? `/assets/${asset.fileName}` : (asset.url ?? "");
+                },
+                search: async (query, size) => (await searchStockPhotos(projectId, query, size)).photos,
+                used: (photo) => void recordPhotoUse(projectId, photo).catch(() => undefined),
+              } : undefined,
+              brandColors,
+              save: canEdit ? { dirty, saving, onSave: () => void save() } : undefined,
             } : undefined}
           />
         </div>

@@ -322,7 +322,12 @@ export type Edit =
   | { type: "attr"; name: string; value: string | null }
   | { type: "classes"; value: string }
   | { type: "delete" }
-  | { type: "duplicate" };
+  | { type: "duplicate" }
+  /** Swap places with the element before or after it (same parent). */
+  | { type: "move"; direction: "up" | "down" };
+
+/** An applied edit: the file's new content, and where the edited element now starts (to keep it selected). */
+export type EditResult = { file: string; content: string; selectStart: number | null };
 
 export const classAttribute = (stack: EditStack) => (stack === "react" ? "className" : "class");
 
@@ -348,7 +353,14 @@ function quoteAttr(value: string, stack: EditStack) {
  * Applies one edit to the element's file. Returns the new file content, or
  * throws an Error explaining why it can't be done.
  */
-export function applyEdit(files: Record<string, string>, analysis: Analysis, id: string, edit: Edit): { file: string; content: string } {
+export function applyEdit(files: Record<string, string>, analysis: Analysis, id: string, edit: Edit): EditResult {
+  const el = analysis.elements.get(id);
+  if (el && edit.type === "move") return moveElement(files, analysis, el, edit.direction);
+  const result = applySimpleEdit(files, analysis, id, edit);
+  return { ...result, selectStart: edit.type === "delete" || !el ? null : el.start };
+}
+
+function applySimpleEdit(files: Record<string, string>, analysis: Analysis, id: string, edit: Edit): { file: string; content: string } {
   const el = analysis.elements.get(id);
   if (!el) throw new Error("That element is no longer in the code.");
   const src = files[el.file];
@@ -368,7 +380,7 @@ export function applyEdit(files: Record<string, string>, analysis: Analysis, id:
       return { file: el.file, content: replace(el.text.start, el.text.end, `${lead}${body}${trail}`) };
     }
     case "classes":
-      return applyEdit(files, analysis, id, { type: "attr", name: classAttribute(stack), value: edit.value.trim().replace(/\s+/g, " ") || null });
+      return applySimpleEdit(files, analysis, id, { type: "attr", name: classAttribute(stack), value: edit.value.trim().replace(/\s+/g, " ") || null });
     case "attr": {
       const attr = el.attrs.find((a) => a.name === edit.name);
       if (attr && attr.value === null) throw new Error(`This element's ${edit.name} is computed in code; change it in the code.`);
@@ -398,7 +410,147 @@ export function applyEdit(files: Record<string, string>, analysis: Analysis, id:
       const indent = /^\s*$/.test(src.slice(lineStart, el.start)) ? src.slice(lineStart, el.start) : "";
       return { file: el.file, content: replace(el.end, el.end, `\n${indent}${src.slice(el.start, el.end)}`) };
     }
+    case "move":
+      throw new Error("Moving is handled separately.");
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Structure: parents, neighbours, moving                              */
+/* ------------------------------------------------------------------ */
+
+/** The element directly around this one in the code (its parent), if any. */
+export function parentOf(analysis: Analysis, id: string): SourceElement | null {
+  const el = analysis.elements.get(id);
+  if (!el) return null;
+  let best: SourceElement | null = null;
+  for (const other of analysis.elements.values()) {
+    if (other.file !== el.file || other.id === el.id) continue;
+    const contains = other.start <= el.start && other.end >= el.end && (other.start < el.start || other.end > el.end);
+    if (contains && (!best || (other.start >= best.start && other.end <= best.end))) best = other;
+  }
+  return best;
+}
+
+/** The elements around this one, outermost first (for a "Section › Box › Heading" trail). */
+export function ancestorsOf(analysis: Analysis, id: string, max = 4): SourceElement[] {
+  const chain: SourceElement[] = [];
+  let current = parentOf(analysis, id);
+  while (current && chain.length < max) {
+    chain.unshift(current);
+    current = parentOf(analysis, current.id);
+  }
+  return chain;
+}
+
+/**
+ * The element it would swap places with, moving up or down: the nearest
+ * one with the same parent, when only spaces are between them and both
+ * can be moved (no code in between, like a condition or a list).
+ */
+export function moveTarget(files: Record<string, string>, analysis: Analysis, id: string, direction: "up" | "down"): SourceElement | null {
+  const el = analysis.elements.get(id);
+  if (!el || !el.removable) return null;
+  const parent = parentOf(analysis, id)?.id ?? null;
+  const siblings = [...analysis.elements.values()]
+    .filter((other) => other.file === el.file && other.id !== el.id && (parentOf(analysis, other.id)?.id ?? null) === parent)
+    .sort((a, b) => a.start - b.start);
+  const neighbour = direction === "up"
+    ? siblings.filter((other) => other.end <= el.start).at(-1)
+    : siblings.find((other) => other.start >= el.end);
+  if (!neighbour || !neighbour.removable) return null;
+  const src = files[el.file];
+  const between = direction === "up" ? src.slice(neighbour.end, el.start) : src.slice(el.end, neighbour.start);
+  return /^\s*$/.test(between) ? neighbour : null;
+}
+
+function moveElement(files: Record<string, string>, analysis: Analysis, el: SourceElement, direction: "up" | "down"): EditResult {
+  const neighbour = moveTarget(files, analysis, el.id, direction);
+  if (!neighbour) {
+    throw new Error(direction === "up" ? "It's already first here (or the code around it decides the order)." : "It's already last here (or the code around it decides the order).");
+  }
+  const src = files[el.file];
+  const [first, second] = direction === "up" ? [neighbour, el] : [el, neighbour];
+  const between = src.slice(first.end, second.start);
+  const content = `${src.slice(0, first.start)}${src.slice(second.start, second.end)}${between}${src.slice(first.start, first.end)}${src.slice(second.end)}`;
+  const selectStart = direction === "up" ? first.start : first.start + (second.end - second.start) + between.length;
+  return { file: el.file, content, selectStart };
+}
+
+/** Finds the element starting at a position (after an edit, to keep it selected). */
+export function elementAt(analysis: Analysis, file: string, start: number): SourceElement | null {
+  for (const el of analysis.elements.values()) if (el.file === file && el.start === start) return el;
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Plain names                                                         */
+/* ------------------------------------------------------------------ */
+
+const NAMES: Record<string, string> = {
+  h1: "Main heading", h2: "Heading", h3: "Heading", h4: "Small heading", h5: "Small heading", h6: "Small heading",
+  p: "Text", span: "Text", strong: "Bold text", b: "Bold text", em: "Italic text", i: "Italic text", small: "Small text", blockquote: "Quote",
+  a: "Link", button: "Button", img: "Image", picture: "Image", figure: "Picture", video: "Video", iframe: "Map or video", svg: "Icon",
+  nav: "Menu", header: "Header", footer: "Footer", section: "Section", main: "Page", aside: "Side panel", article: "Card",
+  form: "Form", input: "Form field", textarea: "Form field", select: "Form field", label: "Label",
+  ul: "List", ol: "List", li: "List item", table: "Table", tr: "Table row", td: "Table cell", th: "Table cell", div: "Box",
+};
+
+/** What a non-technical person would call it: "Heading", "Button", "Image"… */
+export function friendlyName(el: Pick<SourceElement, "tag" | "attrs">, classes: string[] | null = null): string {
+  if (el.tag === "a" && classes?.some((c) => /^bg-/.test(c))) return "Button";
+  if (/^[A-Z]/.test(el.tag)) return el.tag.replace(/([a-z])([A-Z])/g, "$1 $2");
+  return NAMES[el.tag] ?? "Element";
+}
+
+/* ------------------------------------------------------------------ */
+/* Links                                                               */
+/* ------------------------------------------------------------------ */
+
+export type LinkKind = "page" | "section" | "web" | "phone" | "email" | "whatsapp";
+
+export const LINK_KINDS: { id: LinkKind; label: string; placeholder: string }[] = [
+  { id: "page", label: "A page on this site", placeholder: "/about" },
+  { id: "section", label: "A part of this page", placeholder: "contact" },
+  { id: "web", label: "Another website", placeholder: "example.com" },
+  { id: "phone", label: "Call a phone number", placeholder: "+1 555 123 4567" },
+  { id: "email", label: "Send an email", placeholder: "hello@example.com" },
+  { id: "whatsapp", label: "WhatsApp chat", placeholder: "+1 555 123 4567" },
+];
+
+/** What a link does, in the editor's terms. */
+export function parseLink(href: string): { kind: LinkKind; value: string } {
+  const value = href.trim();
+  if (/^tel:/i.test(value)) return { kind: "phone", value: value.slice(4) };
+  if (/^mailto:/i.test(value)) return { kind: "email", value: value.slice(7).split("?")[0] };
+  const wa = /^https?:\/\/(?:wa\.me|api\.whatsapp\.com\/send\?phone=)\/?\+?(\d+)/i.exec(value);
+  if (wa) return { kind: "whatsapp", value: `+${wa[1]}` };
+  if (value.startsWith("#")) return { kind: "section", value: value.slice(1) };
+  if (/^(https?:)?\/\//i.test(value)) return { kind: "web", value };
+  return { kind: "page", value: value || "/" };
+}
+
+/** The link address for a kind and what was typed. */
+export function buildLink(kind: LinkKind, raw: string): string {
+  const value = raw.trim();
+  switch (kind) {
+    case "phone": return `tel:${value.replace(/[^\d+]/g, "")}`;
+    case "email": return `mailto:${value}`;
+    case "whatsapp": return `https://wa.me/${value.replace(/\D/g, "")}`;
+    case "section": return `#${value.replace(/^#/, "").trim().replace(/\s+/g, "-")}`;
+    case "web": return /^(https?:)?\/\//i.test(value) ? value : `https://${value}`;
+    case "page": return value.startsWith("/") || /\.html?$/i.test(value) ? value : `/${value}`;
+  }
+}
+
+/** Whether what was typed makes a usable link of that kind (else a hint). */
+export function linkProblem(kind: LinkKind, raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return "Fill this in.";
+  if ((kind === "phone" || kind === "whatsapp") && value.replace(/\D/g, "").length < 6) return "Type the full number, with the country code.";
+  if (kind === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return "That doesn't look like an email address.";
+  if (kind === "web" && !/^(https?:\/\/)?[^\s/]+\.[^\s]+/.test(value)) return "That doesn't look like a website address.";
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -406,7 +558,7 @@ export function applyEdit(files: Record<string, string>, analysis: Analysis, id:
 /* ------------------------------------------------------------------ */
 
 const COLOR_NAMES = "slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
-const COLOR = `(?:(?:${COLOR_NAMES})-(?:50|[1-9]00|950)|white|black|transparent)`;
+const COLOR = `(?:(?:${COLOR_NAMES})-(?:50|[1-9]00|950)|white|black|transparent|\\[#[0-9a-fA-F]{3,8}\\])`;
 
 /** Groups of mutually exclusive classes the inspector sets with one control. */
 export const CLASS_GROUPS = {
@@ -417,6 +569,8 @@ export const CLASS_GROUPS = {
   background: { label: "Background", pattern: new RegExp(`^bg-${COLOR}$`), options: [] as string[] },
   padding: { label: "Padding", pattern: /^p-(\d+(\.5)?|px)$/, options: ["p-0", "p-1", "p-2", "p-3", "p-4", "p-6", "p-8", "p-10", "p-12", "p-16"] },
   rounded: { label: "Corners", pattern: /^rounded(-(none|sm|md|lg|xl|2xl|3xl|full))?$/, options: ["rounded-none", "rounded-sm", "rounded", "rounded-md", "rounded-lg", "rounded-xl", "rounded-2xl", "rounded-full"] },
+  spaceBelow: { label: "Space below", pattern: /^mb-(\d+(\.5)?|px|auto)$/, options: ["mb-0", "mb-2", "mb-4", "mb-6", "mb-8", "mb-12", "mb-16", "mb-24"] },
+  shadow: { label: "Shadow", pattern: /^shadow(-(none|xs|sm|md|lg|xl|2xl|inner))?$/, options: ["shadow-none", "shadow-sm", "shadow", "shadow-md", "shadow-lg", "shadow-xl", "shadow-2xl"] },
 } as const;
 
 export type ClassGroup = keyof typeof CLASS_GROUPS;
@@ -430,6 +584,17 @@ export const SWATCHES: [string, string][] = [
   ["blue-600", "#2563eb"], ["indigo-600", "#4f46e5"], ["violet-600", "#7c3aed"], ["pink-600", "#db2777"],
   ["slate-100", "#f1f5f9"], ["amber-50", "#fffbeb"],
 ];
+
+/** A colour class for any hex colour (Tailwind's bracket form): "bg-[#1d4ed8]". */
+export const hexClass = (prefix: "text" | "bg", hex: string) => `${prefix}-[${hex.toLowerCase()}]`;
+
+/** The CSS colour of a colour class, for showing it ("bg-[#1d4ed8]" → "#1d4ed8"; named ones from the swatches). */
+export function colorOfClass(value: string): string | null {
+  const hex = /\[(#[0-9a-fA-F]{3,8})\]$/.exec(value);
+  if (hex) return hex[1];
+  const suffix = value.replace(/^(text|bg)-/, "");
+  return SWATCHES.find(([name]) => name === suffix)?.[1] ?? null;
+}
 
 /** The group's current class (unprefixed: md:… and hover:… are left alone). */
 export const currentInGroup = (classes: string[], group: ClassGroup) => classes.find((c) => CLASS_GROUPS[group].pattern.test(c)) ?? "";
@@ -445,51 +610,257 @@ export function setInGroup(classes: string[], group: ClassGroup, value: string):
 /* ------------------------------------------------------------------ */
 
 /**
- * Runs inside the preview in edit mode: outlines the element under the
- * pointer, and on click (which then does nothing else: no links, no
- * buttons) tells the workspace which element was picked. The workspace
- * sends back which one is selected, so it stays outlined across reloads.
+ * Runs inside the preview in edit mode. Outlines the element under the
+ * pointer with its plain name; a click selects it (links and buttons do
+ * nothing while editing) and shows a small toolbar over it. Text can be
+ * typed straight into the page (double-click, or Enter), a photo dragged
+ * from the computer onto an image replaces it, and the usual shortcuts
+ * work (Ctrl+Z, Ctrl+D, Delete, Alt+↑/↓, Esc). Everything is sent to the
+ * workspace, which changes the code; the workspace sends back what the
+ * selected element allows, so the toolbar only offers what will work.
  */
-const EDIT_MODE_SCRIPT = `<script>(() => {
-  const ATTR = "${ID_ATTRIBUTE}";
-  const box = (style) => { const el = document.createElement("div"); el.setAttribute("data-v2c-overlay", ""); el.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;display:none;border-radius:2px;" + style; return el; };
+const EDIT_MODE_SCRIPT = `<script>${String.raw`(() => {
+  const ATTR = "ATTR_PLACEHOLDER";
+  const NAMES = { h1: "Main heading", h2: "Heading", h3: "Heading", h4: "Small heading", h5: "Small heading", h6: "Small heading", p: "Text", span: "Text", strong: "Bold text", b: "Bold text", em: "Italic text", i: "Italic text", small: "Small text", blockquote: "Quote", a: "Link", button: "Button", img: "Image", picture: "Image", figure: "Picture", video: "Video", iframe: "Map or video", svg: "Icon", nav: "Menu", header: "Header", footer: "Footer", section: "Section", main: "Page", aside: "Side panel", article: "Card", form: "Form", input: "Form field", textarea: "Form field", select: "Form field", label: "Label", ul: "List", ol: "List", li: "List item", table: "Table", div: "Box" };
+  const nameOf = (el) => { const tag = el.tagName.toLowerCase(); if (tag === "a" && /(^|\s)bg-/.test(el.getAttribute("class") || "")) return "Button"; return NAMES[tag] || "Element"; };
+  const post = (data) => parent.postMessage(Object.assign({ source: "v2c-preview" }, data), "*");
+  const box = (style) => { const el = document.createElement("div"); el.setAttribute("data-v2c-overlay", ""); el.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;display:none;border-radius:3px;" + style; return el; };
   const hoverBox = box("outline:1px dashed #2563eb;outline-offset:1px;");
-  const selectBox = box("outline:2px solid #2563eb;outline-offset:1px;background:rgba(37,99,235,.06);");
-  const tagLabel = document.createElement("div");
-  tagLabel.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;display:none;background:#2563eb;color:#fff;font:11px/1.4 ui-monospace,monospace;padding:1px 4px;border-radius:2px;";
-  let hovered = null, selectedId = null;
-  const mount = () => { if (!hoverBox.isConnected) document.documentElement.append(hoverBox, selectBox, tagLabel); };
+  const selectBox = box("outline:2px solid #2563eb;outline-offset:1px;");
+  const dropBox = box("outline:3px dashed #16a34a;outline-offset:-3px;background:rgba(22,163,74,.15);");
+  const label = (bg) => { const el = document.createElement("div"); el.setAttribute("data-v2c-overlay", ""); el.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;display:none;color:#fff;font:600 11px/1.5 system-ui,sans-serif;padding:0 6px;border-radius:3px;white-space:nowrap;background:" + bg; return el; };
+  const hoverLabel = label("rgba(37,99,235,.85)");
+  const dropLabel = label("#16a34a");
+  dropLabel.textContent = "Drop to use this photo";
+
+  // The toolbar over the selected element, in its own shadow root so the page's styles can't touch it.
+  const host = document.createElement("div");
+  host.setAttribute("data-v2c-overlay", "");
+  host.style.cssText = "position:fixed;z-index:2147483647;display:none;";
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = "<style>.bar{display:flex;align-items:center;gap:2px;background:#1e293b;color:#fff;border-radius:8px;padding:3px;box-shadow:0 4px 14px rgba(0,0,0,.25);font:600 12px/1 system-ui,sans-serif}.name{padding:0 8px 0 6px;opacity:.85;white-space:nowrap}button{all:unset;cursor:pointer;min-width:26px;height:26px;padding:0 6px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;gap:4px;font:600 12px/1 system-ui,sans-serif;color:#fff;white-space:nowrap}button:hover{background:#334155}button:focus-visible{outline:2px solid #60a5fa}button.main{background:#2563eb}button.main:hover{background:#1d4ed8}button.danger:hover{background:#b91c1c}.sep{width:1px;height:18px;background:#475569;margin:0 2px}</style><div class='bar' role='toolbar' aria-label='Edit the selected element'></div>";
+  const bar = shadow.querySelector(".bar");
+  const BUTTONS = [
+    ["edit-text", "✎ Edit text", "Type new text (Enter, or double-click it)", "text", "main"],
+    ["image", "🖼 Replace", "Upload, pick a free photo, or drag one onto it", "image", "main"],
+    ["link", "🔗 Link", "Where it goes when clicked", "link", ""],
+    ["sep"],
+    ["up", "↑", "Move up (Alt+↑)", "up", ""],
+    ["down", "↓", "Move down (Alt+↓)", "down", ""],
+    ["duplicate", "⧉", "Duplicate (Ctrl+D)", "remove", ""],
+    ["delete", "🗑", "Delete (Del)", "remove", "danger"],
+    ["parent", "⬑", "Select the box around it (Shift+Enter)", "parent", ""],
+    ["sep"],
+    ["ask", "✨ AI", "Ask the AI to change it", "ask", ""],
+  ];
+  let caps = {};
+  let texts = new Set();
+  let hovered = null, selectedId = null, editingEl = null, original = "", dropTarget = null;
+  const renderBar = (el) => {
+    bar.textContent = "";
+    bar.dataset.shown = el ? "1" : "0";
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = el ? nameOf(el) : "";
+    bar.append(name);
+    let lastSep = true;
+    for (const [action, text, title, cap, kind] of BUTTONS) {
+      if (action === "sep") { if (!lastSep) { const s = document.createElement("span"); s.className = "sep"; bar.append(s); lastSep = true; } continue; }
+      if (!caps[cap]) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.title = title;
+      b.setAttribute("aria-label", title);
+      if (kind) b.className = kind;
+      b.addEventListener("click", (event) => { event.stopPropagation(); event.preventDefault(); act(action); });
+      bar.append(b);
+      lastSep = false;
+    }
+    if (lastSep && bar.lastChild && bar.lastChild.className === "sep") bar.lastChild.remove();
+  };
+  const mount = () => { if (!host.isConnected) document.documentElement.append(hoverBox, selectBox, dropBox, hoverLabel, dropLabel, host); };
   const find = (node) => (node && node.closest ? node.closest("[" + ATTR + "]") : null);
-  const place = (overlay, el, label) => {
-    if (!el) { overlay.style.display = "none"; if (label) tagLabel.style.display = "none"; return; }
+  const ours = (event) => event.composedPath().includes(host);
+  const place = (overlay, el) => {
+    if (!el) { overlay.style.display = "none"; return null; }
     const r = el.getBoundingClientRect();
     Object.assign(overlay.style, { display: "block", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
-    if (label) { tagLabel.textContent = el.tagName.toLowerCase(); Object.assign(tagLabel.style, { display: "block", left: r.left + "px", top: Math.max(0, r.top - 18) + "px" }); }
+    return r;
+  };
+  const tag = (lbl, r, text) => {
+    if (!r) { lbl.style.display = "none"; return; }
+    if (text !== undefined) lbl.textContent = text;
+    Object.assign(lbl.style, { display: "block", left: Math.max(0, r.left) + "px", top: Math.max(0, r.top - 20) + "px" });
   };
   const selected = () => (selectedId ? document.querySelector("[" + ATTR + '="' + selectedId + '"]') : null);
-  const refresh = () => { mount(); place(hoverBox, hovered && hovered !== selected() ? hovered : null); place(selectBox, selected(), true); };
-  document.addEventListener("mouseover", (event) => { hovered = find(event.target); refresh(); }, true);
+  const refresh = () => {
+    mount();
+    const sel = selected();
+    const hov = hovered && hovered !== sel && !editingEl ? hovered : null;
+    tag(hoverLabel, place(hoverBox, hov), hov ? nameOf(hov) : "");
+    const r = place(selectBox, sel);
+    selectBox.style.outlineColor = editingEl ? "#16a34a" : "#2563eb";
+    if (r && !editingEl) {
+      host.style.display = "block";
+      const w = host.offsetWidth || 200, h = host.offsetHeight || 32;
+      // Above it; with no room there, inside its top-right corner (never over the next element).
+      const above = r.top - h - 6 >= 0;
+      const top = above ? r.top - h - 6 : Math.max(0, r.top) + 4;
+      const left = above ? r.left : r.right - w - 4;
+      Object.assign(host.style, { left: Math.max(4, Math.min(innerWidth - w - 4, left)) + "px", top: Math.min(innerHeight - h, top) + "px" });
+    } else host.style.display = "none";
+    const d = place(dropBox, dropTarget);
+    tag(dropLabel, d);
+  };
+  const select = (id, fromPage) => {
+    if (editingEl) finish(true);
+    selectedId = id;
+    if (fromPage) post({ type: "select", id });
+    refresh();
+  };
+
+  // Typing straight into the page.
+  const startEdit = () => {
+    const el = selected();
+    if (!el || !texts.has(selectedId) || editingEl) return;
+    editingEl = el;
+    original = el.textContent;
+    el.setAttribute("contenteditable", "plaintext-only");
+    if (el.contentEditable !== "plaintext-only") el.setAttribute("contenteditable", "true");
+    el.setAttribute("spellcheck", "true");
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    post({ type: "typing", on: true });
+    refresh();
+  };
+  const finish = (save) => {
+    const el = editingEl;
+    if (!el) return;
+    editingEl = null;
+    el.removeAttribute("contenteditable");
+    el.removeAttribute("spellcheck");
+    const value = el.innerText.replace(/\s+/g, " ").trim();
+    const before = original.replace(/\s+/g, " ").trim();
+    if (!save || !value) el.textContent = original;
+    else if (value !== before) post({ type: "text", id: el.getAttribute(ATTR), value: value });
+    post({ type: "typing", on: false });
+    refresh();
+  };
+  document.addEventListener("focusout", (event) => { if (editingEl && event.target === editingEl) finish(true); }, true);
+  document.addEventListener("paste", (event) => {
+    if (!editingEl) return;
+    event.preventDefault();
+    const text = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
+    document.execCommand("insertText", false, text.replace(/\s+/g, " "));
+  }, true);
+
+  const act = (action) => {
+    if (action === "edit-text") return startEdit();
+    if (action === "parent") return post({ type: "action", action: "parent" });
+    post({ type: "action", action: action });
+  };
+
+  document.addEventListener("mouseover", (event) => { if (ours(event)) return; hovered = find(event.target); refresh(); }, true);
   document.addEventListener("mouseleave", () => { hovered = null; refresh(); });
   for (const type of ["click", "submit", "auxclick"]) {
     window.addEventListener(type, (event) => {
+      if (ours(event)) return;
+      if (editingEl && editingEl.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       if (type !== "click") return;
       const el = find(event.target);
-      if (!el) return;
-      selectedId = el.getAttribute(ATTR);
-      refresh();
-      parent.postMessage({ source: "v2c-preview", type: "select", id: selectedId }, "*");
+      if (!el) return select(null, true);
+      const id = el.getAttribute(ATTR);
+      // A second click on selected text starts typing, like in a slide editor.
+      if (id === selectedId && texts.has(id)) return startEdit();
+      select(id, true);
     }, true);
   }
+  window.addEventListener("dblclick", (event) => {
+    if (ours(event) || editingEl) return;
+    event.preventDefault();
+    const el = find(event.target);
+    if (!el) return;
+    select(el.getAttribute(ATTR), true);
+    startEdit();
+  }, true);
+
+  document.addEventListener("keydown", (event) => {
+    const mod = event.ctrlKey || event.metaKey;
+    if (editingEl) {
+      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); finish(true); }
+      else if (event.key === "Escape") { event.preventDefault(); finish(false); }
+      return;
+    }
+    const key = event.key.toLowerCase();
+    let action = null;
+    if (mod && key === "z") action = event.shiftKey ? "redo" : "undo";
+    else if (mod && key === "y") action = "redo";
+    else if (mod && key === "s") action = "save";
+    else if (!selectedId) return;
+    else if (mod && key === "d") action = "duplicate";
+    else if (event.altKey && event.key === "ArrowUp") action = "up";
+    else if (event.altKey && event.key === "ArrowDown") action = "down";
+    else if (event.key === "Delete" || event.key === "Backspace") action = "delete";
+    else if (event.key === "Enter" && event.shiftKey) action = "parent";
+    else if (event.key === "Enter") action = "edit-text";
+    else if (event.key === "Escape") { event.preventDefault(); return select(null, true); }
+    if (!action) return;
+    event.preventDefault();
+    act(action);
+  }, true);
+
+  // Drag a photo from the computer onto an image to use it.
+  const imageAt = (node) => { const el = find(node); return el && el.tagName === "IMG" && caps.dropImages ? el : null; };
+  const hasFiles = (event) => event.dataTransfer && Array.prototype.includes.call(event.dataTransfer.types || [], "Files");
+  document.addEventListener("dragover", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dropTarget = imageAt(event.target);
+    event.dataTransfer.dropEffect = dropTarget ? "copy" : "none";
+    refresh();
+  }, true);
+  document.addEventListener("dragleave", (event) => { if (!event.relatedTarget) { dropTarget = null; refresh(); } }, true);
+  document.addEventListener("drop", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    const img = imageAt(event.target);
+    dropTarget = null;
+    refresh();
+    const file = event.dataTransfer.files[0];
+    if (!img) return;
+    if (!file || !/^image\//.test(file.type)) return post({ type: "action", action: "not-an-image" });
+    select(img.getAttribute(ATTR), true);
+    post({ type: "drop-image", id: img.getAttribute(ATTR), file: file });
+  }, true);
+
   window.addEventListener("message", (event) => {
-    if (event.data && event.data.source === "v2c-editor" && event.data.type === "select") { selectedId = event.data.id; refresh(); }
+    const data = event.data;
+    if (!data || data.source !== "v2c-editor") return;
+    if (data.type === "select") {
+      const changed = data.id !== selectedId;
+      if (editingEl && changed) finish(true);
+      selectedId = data.id;
+      caps = data.caps || {};
+      texts = new Set(data.texts || []);
+      renderBar(selected());
+      if (changed && data.reveal) { const el = selected(); if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+      refresh();
+    }
+    if (data.type === "edit-text") startEdit();
   });
   // Layout changes (fonts, images, late renders) move things: keep up.
-  setInterval(refresh, 300);
+  setInterval(() => { if (selectedId && bar.dataset.shown !== "1" && selected()) renderBar(selected()); refresh(); }, 300);
   addEventListener("scroll", refresh, true);
   addEventListener("resize", refresh);
-})();</script>`;
+})();
+`.replace("ATTR_PLACEHOLDER", ID_ATTRIBUTE)}</script>`;
 
 /** The preview page with the edit-mode script added. */
 export function withEditMode(html: string): string {

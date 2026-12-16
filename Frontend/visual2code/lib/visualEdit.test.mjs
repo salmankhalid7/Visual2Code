@@ -1,0 +1,118 @@
+// The visual editor's code changes, on real snippets. Run: npm test
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  analyse, applyEdit, buildLink, colorOfClass, CLASS_GROUPS, elementAt, friendlyName, linkProblem, loadEditParser, moveTarget, parentOf, ancestorsOf, parseLink,
+} from "./visualEdit.ts";
+
+const byText = (analysis, text) => [...analysis.elements.values()].find((el) => el.text?.value === text);
+const byTag = (analysis, tag, n = 0) => [...analysis.elements.values()].filter((el) => el.tag === tag)[n];
+
+const HTML = `<!doctype html>
+<html><body>
+  <main class="p-4">
+    <h1 class="text-3xl">Bloom Bakery</h1>
+    <p>Fresh bread every day</p>
+    <a href="tel:+15551234567" class="bg-amber-500 px-4">Call us</a>
+    <img src="https://placehold.co/600x400" alt="">
+  </main>
+</body></html>
+`;
+
+test("names elements the way a shop owner would", () => {
+  const a = analyse({ "index.html": HTML }, "html");
+  assert.equal(friendlyName(byTag(a, "h1")), "Main heading");
+  assert.equal(friendlyName(byTag(a, "a"), ["bg-amber-500", "px-4"]), "Button");
+  assert.equal(friendlyName(byTag(a, "a"), ["underline"]), "Link");
+  assert.equal(friendlyName(byTag(a, "img")), "Image");
+  assert.equal(friendlyName({ tag: "PriceCard", attrs: [] }), "Price Card");
+});
+
+test("moves an element up and down among its neighbours, and keeps it selectable", () => {
+  const files = { "index.html": HTML };
+  const a = analyse(files, "html");
+  const p = byText(a, "Fresh bread every day");
+  assert.equal(moveTarget(files, a, byTag(a, "h1").id, "up"), null, "already first");
+  assert.equal(moveTarget(files, a, byTag(a, "img").id, "down"), null, "already last");
+  const up = applyEdit(files, a, p.id, { type: "move", direction: "up" });
+  assert.match(up.content, /<p>Fresh bread every day<\/p>\n    <h1 class="text-3xl">Bloom Bakery<\/h1>/);
+  const after = analyse({ "index.html": up.content }, "html");
+  assert.equal(elementAt(after, "index.html", up.selectStart).text.value, "Fresh bread every day");
+
+  const down = applyEdit(files, a, p.id, { type: "move", direction: "down" });
+  assert.match(down.content, /Call us<\/a>\n    <p>Fresh bread every day<\/p>/);
+  const after2 = analyse({ "index.html": down.content }, "html");
+  assert.equal(elementAt(after2, "index.html", down.selectStart).text.value, "Fresh bread every day");
+});
+
+test("knows what's around an element", () => {
+  const a = analyse({ "index.html": HTML }, "html");
+  const h1 = byTag(a, "h1");
+  assert.equal(parentOf(a, h1.id).tag, "main");
+  assert.deepEqual(ancestorsOf(a, h1.id).map((el) => el.tag), ["main"]);
+});
+
+test("React: edits text and moves cards, but not across code", async () => {
+  await loadEditParser("react");
+  const APP = `export default function App({ items }) {
+  return (
+    <main>
+      <section className="py-12">
+        <h2>Our menu</h2>
+        <p className="text-lg">Baked this morning</p>
+      </section>
+      {items.map((item) => <li key={item}>{item}</li>)}
+      <footer>© Bloom</footer>
+    </main>
+  );
+}
+`;
+  const files = { "src/App.jsx": APP };
+  const a = analyse(files, "react");
+  const p = byText(a, "Baked this morning");
+  const text = applyEdit(files, a, p.id, { type: "text", value: "Baked {fresh} today" });
+  assert.match(text.content, /<p className="text-lg">\{"Baked \{fresh\} today"\}<\/p>/, "braces kept as text");
+
+  const moved = applyEdit(files, a, p.id, { type: "move", direction: "up" });
+  assert.match(moved.content, /<p className="text-lg">Baked this morning<\/p>\n        <h2>Our menu<\/h2>/);
+
+  const footer = byTag(a, "footer");
+  assert.equal(moveTarget(files, a, footer.id, "up"), null, "the list in between is code");
+  assert.equal(moveTarget(files, a, byTag(a, "section").id, "down"), null);
+
+  const colored = applyEdit(files, a, p.id, { type: "classes", value: "text-lg text-[#1d4ed8]" });
+  assert.match(colored.content, /className="text-lg text-\[#1d4ed8\]"/);
+  assert.ok(CLASS_GROUPS.textColor.pattern.test("text-[#1d4ed8]"));
+  assert.ok(!CLASS_GROUPS.textColor.pattern.test("text-[22px]"), "a size isn't a colour");
+  assert.equal(colorOfClass("bg-[#1d4ed8]"), "#1d4ed8");
+  assert.equal(colorOfClass("bg-blue-600"), "#2563eb");
+});
+
+test("links: phone, email, WhatsApp, pages, sections, websites", () => {
+  assert.deepEqual(parseLink("tel:+15551234567"), { kind: "phone", value: "+15551234567" });
+  assert.deepEqual(parseLink("mailto:hi@bloom.test?subject=x"), { kind: "email", value: "hi@bloom.test" });
+  assert.deepEqual(parseLink("https://wa.me/15551234567"), { kind: "whatsapp", value: "+15551234567" });
+  assert.deepEqual(parseLink("#contact"), { kind: "section", value: "contact" });
+  assert.deepEqual(parseLink("/about"), { kind: "page", value: "/about" });
+  assert.deepEqual(parseLink("https://example.com"), { kind: "web", value: "https://example.com" });
+
+  assert.equal(buildLink("phone", "+1 (555) 123-4567"), "tel:+15551234567");
+  assert.equal(buildLink("whatsapp", "+1 555 123 4567"), "https://wa.me/15551234567");
+  assert.equal(buildLink("web", "example.com"), "https://example.com");
+  assert.equal(buildLink("section", "Opening hours"), "#Opening-hours");
+  assert.equal(buildLink("page", "about"), "/about");
+
+  assert.equal(linkProblem("email", "not-an-email"), "That doesn't look like an email address.");
+  assert.equal(linkProblem("phone", "12"), "Type the full number, with the country code.");
+  assert.equal(linkProblem("web", "example.com"), null);
+});
+
+test("several attribute changes at once (open in a new tab)", () => {
+  const files = { "index.html": HTML };
+  const a = analyse(files, "html");
+  const link = byTag(a, "a");
+  const one = applyEdit(files, a, link.id, { type: "attr", name: "target", value: "_blank" });
+  const a2 = analyse({ "index.html": one.content }, "html");
+  const two = applyEdit({ "index.html": one.content }, a2, elementAt(a2, "index.html", one.selectStart).id, { type: "attr", name: "rel", value: "noopener noreferrer" });
+  assert.match(two.content, /<a target="_blank" rel="noopener noreferrer" href="tel:\+15551234567"|<a rel="noopener noreferrer" target="_blank" href=/);
+});

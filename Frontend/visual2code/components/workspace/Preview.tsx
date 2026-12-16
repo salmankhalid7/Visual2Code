@@ -5,8 +5,15 @@ import { buildStackPreviewAsync, previewRoutes, routeLabel, type PreviewBuild } 
 import { withSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
 import { withCommentLayer, type CommentPin, type CommentPoint } from "@/lib/commentLayer";
 import { sendRelayedForm, withFormRelay } from "@/lib/formRelay";
-import { analyse, applyEdit, instrument, isEditStack, loadEditParser, withEditMode, type Edit } from "@/lib/visualEdit";
-import { VisualInspector } from "./VisualInspector";
+import {
+  analyse, ancestorsOf, applyEdit, classesOf, elementAt, friendlyName, instrument, isEditStack, loadEditParser, moveTarget, parentOf, withEditMode,
+  type Analysis, type Edit, type EditStack,
+} from "@/lib/visualEdit";
+import type { StockPhoto } from "@/lib/api";
+import { VisualInspector, type InspectorFocus } from "./VisualInspector";
+
+/** What kind of change a visual edit was (for the saved version's caption). */
+export type EditKind = "text" | "photo" | "link" | "style" | "layout" | "undo";
 
 /** What the visual editor needs from the workspace. */
 export type VisualEditing = {
@@ -15,9 +22,27 @@ export type VisualEditing = {
   /** Why the AI can't be asked about an element right now, if so. */
   askBlockedReason: string | null;
   canEditFile: (path: string) => boolean;
-  onChangeFile: (path: string, content: string) => void;
+  onChangeFile: (path: string, content: string, kind?: EditKind) => void;
   onAskAi: (prompt: string) => Promise<boolean>;
+  /** Photos: upload one (returns the address to use), search free ones, credit a picked one. */
+  media?: {
+    upload: (file: File) => Promise<string>;
+    search: (query: string, size: { width: number | null; height: number | null }) => Promise<StockPhoto[]>;
+    used: (photo: StockPhoto) => void;
+  };
+  /** The brand kit's colours, offered first in the colour controls. */
+  brandColors?: string[];
+  /** Saving from the editor (button and Ctrl+S). */
+  save?: { dirty: boolean; saving: boolean; onSave: () => void };
 };
+
+type Step = { file: string; before: string; after: string; key: string; at: number };
+
+const kindOf = (edit: Edit): EditKind =>
+  edit.type === "text" ? "text"
+    : edit.type === "classes" ? "style"
+      : edit.type === "attr" ? (edit.name === "src" || edit.name === "alt" ? "photo" : edit.name === "class" || edit.name === "className" ? "style" : "link")
+        : "layout";
 
 /** Feedback pins on the preview, and placing a new one. */
 export type PreviewComments = {
@@ -65,6 +90,19 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const editing_ = canVisualEdit && editMode && parserFor === stack;
+  // Undo/redo of visual edits, the element to select once an edit lands,
+  // typing in the page, which inspector section to open, and short notes.
+  const undoRef = useRef<Step[]>([]);
+  const redoRef = useRef<Step[]>([]);
+  const [history, setHistory] = useState({ undo: 0, redo: 0 });
+  const syncHistory = () => setHistory({ undo: undoRef.current.length, redo: redoRef.current.length });
+  const [pending, setPending] = useState<{ file: string; content: string; start: number } | null>(null);
+  const [typing, setTyping] = useState(false);
+  const [focus, setFocus] = useState<InspectorFocus | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const revealRef = useRef(false);
+  // Handles the page editor's messages (set below with the latest state).
+  const editorMessageRef = useRef<((data: Record<string, unknown>) => void) | null>(null);
   useEffect(() => {
     if (!canVisualEdit || !editMode || !isEditStack(stack)) return;
     let active = true;
@@ -77,6 +115,42 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     [editing_, files, stack],
   );
   const selected = selectedId ? analysis?.elements.get(selectedId) ?? null : null;
+
+  // After an edit lands in the code, select the element where it now is.
+  useEffect(() => {
+    if (!pending || !analysis || !files || files[pending.file] !== pending.content) return;
+    const found = elementAt(analysis, pending.file, pending.start);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- follows the code the edit produced
+    setSelectedId(found?.id ?? null);
+    setPending(null);
+  }, [pending, analysis, files]);
+
+  // What the selected element allows (the page's toolbar shows only these).
+  const canChange = Boolean(editing && !editing.disabledReason && selected && editing.canEditFile(selected.file));
+  const structure = useMemo(() => {
+    if (!analysis || !selectedId || !files || !analysis.elements.has(selectedId)) return null;
+    return {
+      up: Boolean(moveTarget(files, analysis, selectedId, "up")),
+      down: Boolean(moveTarget(files, analysis, selectedId, "down")),
+      parent: parentOf(analysis, selectedId)?.id ?? null,
+      trail: ancestorsOf(analysis, selectedId).map((el) => ({ id: el.id, name: friendlyName(el, classesOf(el, analysis.stack)) })),
+    };
+  }, [analysis, selectedId, files]);
+  const caps = useMemo(() => ({
+    text: canChange && Boolean(selected?.text),
+    image: canChange && selected?.tag === "img",
+    link: canChange && selected?.tag === "a",
+    up: canChange && Boolean(structure?.up),
+    down: canChange && Boolean(structure?.down),
+    remove: canChange && Boolean(selected?.removable),
+    parent: Boolean(structure?.parent),
+    ask: Boolean(selected) && !editing?.askBlockedReason,
+    dropImages: Boolean(editing?.media && !editing.disabledReason),
+  }), [canChange, selected, structure, editing]);
+  const textIds = useMemo(() => {
+    if (!analysis || !editing || editing.disabledReason) return [];
+    return [...analysis.elements.values()].filter((el) => el.text && editing.canEditFile(el.file)).map((el) => el.id);
+  }, [analysis, editing]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(files), 400);
@@ -127,9 +201,9 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       if (data?.source !== "v2c-preview") return;
       if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
       if (data.type === "ready") setRuntimeError(null);
-      if (data.type === "select" && typeof (data as { id?: unknown }).id === "string") {
-        setSelectedId((data as { id: string }).id);
-        setEditError(null);
+      if (["select", "text", "action", "drop-image", "typing"].includes(data.type ?? "")) {
+        editorMessageRef.current?.(data as Record<string, unknown>);
+        return;
       }
       if (data.type === "form-send") {
         const request = data as unknown as { id?: unknown; url?: unknown; body?: unknown; contentType?: unknown };
@@ -164,11 +238,18 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame || !editing_) return;
-    const post = () => frame.contentWindow?.postMessage({ source: "v2c-editor", type: "select", id: selectedId }, "*");
+    const reveal = revealRef.current;
+    revealRef.current = false;
+    const post = () => frame.contentWindow?.postMessage({ source: "v2c-editor", type: "select", id: selectedId, caps, texts: textIds, reveal }, "*");
     post();
+    // Pages render after load; send again shortly after.
+    const later = setTimeout(post, 500);
     frame.addEventListener("load", post);
-    return () => frame.removeEventListener("load", post);
-  }, [selectedId, editing_, build]);
+    return () => {
+      clearTimeout(later);
+      frame.removeEventListener("load", post);
+    };
+  }, [selectedId, editing_, build, caps, textIds]);
 
   // Tell the page where the pins are and whether a click places one (again after each reload).
   const pinState = useMemo(
@@ -189,19 +270,153 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     };
   }, [pinState, build, reloadKey]);
 
-  function edit(change: Edit) {
-    if (!editing || !files || !analysis || !selectedId) return;
+  // The latest state, for handlers that run later (messages, uploads).
+  const stateRef = useRef({ files, analysis, editing, selectedId, stack });
+  useEffect(() => {
+    stateRef.current = { files, analysis, editing, selectedId, stack };
+  });
+
+  /**
+   * Applies one or more edits to an element, in order, as one change (one
+   * undo step). Returns whether it worked.
+   */
+  function runEdits(changes: Edit[], id: string | null = stateRef.current.selectedId): boolean {
+    const { files: current, analysis: first, editing: ed, stack: st } = stateRef.current;
+    if (!ed || !current || !first || !id || changes.length === 0 || !isEditStack(st)) return false;
     try {
-      const element = analysis.elements.get(selectedId);
-      if (element && !editing.canEditFile(element.file)) throw new Error(`${element.file} can't be edited.`);
-      const { file, content } = applyEdit(files, analysis, selectedId, change);
+      if (ed.disabledReason) throw new Error(ed.disabledReason);
+      const element = first.elements.get(id);
+      if (!element) throw new Error("That element is no longer in the code. Click it again.");
+      if (!ed.canEditFile(element.file)) throw new Error(`${element.file} can't be edited.`);
+      let working = current;
+      let pass: Analysis = first;
+      let result = null;
+      let targetId = id;
+      for (const [index, change] of changes.entries()) {
+        if (index > 0) {
+          pass = analyse(working, st as EditStack);
+          const again = result?.selectStart != null ? elementAt(pass, element.file, result.selectStart) : null;
+          if (!again) break;
+          targetId = again.id;
+        }
+        result = applyEdit(working, pass, targetId, change);
+        working = { ...working, [result.file]: result.content };
+      }
+      if (!result) return false;
       setEditError(null);
-      if (content !== files[file]) editing.onChangeFile(file, content);
-      if (change.type === "delete") setSelectedId(null);
+      const before = current[result.file];
+      const after = working[result.file];
+      if (after !== before) {
+        const last = undoRef.current.at(-1);
+        const key = `${id}:${changes.map((c) => c.type + ("name" in c ? c.name : "")).join(",")}`;
+        const now = Date.now();
+        // Typing in a box is one step, not one per letter.
+        if (last && last.key === key && last.file === result.file && last.after === before && now - last.at < 1500 && /text|classes/.test(key)) {
+          last.after = after;
+          last.at = now;
+        } else {
+          undoRef.current = [...undoRef.current.slice(-99), { file: result.file, before, after, key, at: now }];
+        }
+        redoRef.current = [];
+        syncHistory();
+        ed.onChangeFile(result.file, after, kindOf(changes[0]));
+      }
+      if (changes.some((c) => c.type === "delete")) setSelectedId(null);
+      else if (result.selectStart !== null) setPending({ file: result.file, content: after, start: result.selectStart });
+      return true;
     } catch (error) {
       setEditError(error instanceof Error ? error.message : String(error));
+      return false;
     }
   }
+  const edit = (change: Edit | Edit[]) => runEdits(Array.isArray(change) ? change : [change]);
+
+  function travel(direction: "undo" | "redo") {
+    const { files: current, editing: ed } = stateRef.current;
+    const from = direction === "undo" ? undoRef.current : redoRef.current;
+    const step = from.at(-1);
+    if (!step || !current || !ed) return;
+    const expected = direction === "undo" ? step.after : step.before;
+    if (current[step.file] !== expected) {
+      // The code changed some other way (typed in the editor, discarded…).
+      undoRef.current = [];
+      redoRef.current = [];
+      syncHistory();
+      setEditError("The code changed since, so there's nothing to undo here.");
+      return;
+    }
+    if (direction === "undo") {
+      undoRef.current = undoRef.current.slice(0, -1);
+      redoRef.current = [...redoRef.current, step];
+    } else {
+      redoRef.current = redoRef.current.slice(0, -1);
+      undoRef.current = [...undoRef.current, step];
+    }
+    syncHistory();
+    setEditError(null);
+    ed.onChangeFile(step.file, direction === "undo" ? step.before : step.after, "undo");
+  }
+
+  async function placeDroppedImage(id: string, file: File) {
+    const ed = stateRef.current.editing;
+    if (!ed?.media) return;
+    setNotice("Uploading your photo…");
+    try {
+      const url = await ed.media.upload(file);
+      runEdits([{ type: "attr", name: "src", value: url }], id);
+      setNotice(null);
+    } catch (error) {
+      setNotice(null);
+      setEditError(error instanceof Error ? error.message : "Couldn't upload that photo");
+    }
+  }
+
+  // Messages from the page's editor (clicks, typing, toolbar, drops).
+  useEffect(() => {
+    editorMessageRef.current = (data) => {
+      const id = typeof data.id === "string" ? data.id : null;
+      switch (data.type) {
+        case "select":
+          setSelectedId(id);
+          setEditError(null);
+          setFocus(null);
+          break;
+        case "typing":
+          setTyping(Boolean(data.on));
+          break;
+        case "text":
+          if (id && typeof data.value === "string") runEdits([{ type: "text", value: data.value }], id);
+          break;
+        case "drop-image":
+          if (id && data.file instanceof File) void placeDroppedImage(id, data.file);
+          break;
+        case "action": {
+          const action = data.action;
+          const current = stateRef.current;
+          if (action === "undo" || action === "redo") travel(action);
+          else if (action === "save") current.editing?.save?.onSave();
+          else if (action === "not-an-image") setEditError("Drop a photo (JPG, PNG, WebP or GIF).");
+          else if (action === "duplicate") runEdits([{ type: "duplicate" }]);
+          else if (action === "delete") runEdits([{ type: "delete" }]);
+          else if (action === "up" || action === "down") runEdits([{ type: "move", direction: action }]);
+          else if (action === "parent" && current.analysis && current.selectedId) {
+            const parent = parentOf(current.analysis, current.selectedId);
+            if (parent) {
+              revealRef.current = true;
+              setSelectedId(parent.id);
+            }
+          } else if (action === "image" || action === "link" || action === "ask") {
+            setFocus((f) => ({ section: action, n: (f?.n ?? 0) + 1 }));
+          }
+          break;
+        }
+      }
+    };
+  });
+
+  const canUndo = history.undo > 0;
+  const canRedo = history.redo > 0;
+  const toolbarButton = "rounded px-2 py-0.5 text-xs text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800";
 
   return (
     <section aria-label="Preview" className="flex h-full min-h-0 flex-col">
@@ -245,6 +460,22 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             {editMode ? "Editing" : "Edit visually"}
           </button>
         )}
+        {editMode && editing_ && (
+          <>
+            <button onClick={() => travel("undo")} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo" className={toolbarButton}>↶</button>
+            <button onClick={() => travel("redo")} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" className={toolbarButton}>↷</button>
+            {editing?.save && (
+              <button
+                onClick={editing.save.onSave}
+                disabled={!editing.save.dirty || editing.save.saving}
+                title="Save your changes as a new version (Ctrl+S)"
+                className="rounded bg-emerald-600 px-2 py-0.5 text-xs font-medium text-white disabled:bg-zinc-300 disabled:text-zinc-600 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-400"
+              >
+                {editing.save.saving ? "Saving…" : editing.save.dirty ? "Save changes" : "Saved"}
+              </button>
+            )}
+          </>
+        )}
         <button
           onClick={() => setReloadKey((k) => k + 1)}
           className="rounded px-2 py-0.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
@@ -271,10 +502,26 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             key={selected.id}
             element={selected}
             stack={stack}
+            name={friendlyName(selected, classesOf(selected, stack))}
+            trail={structure?.trail ?? []}
+            canMove={{ up: caps.up, down: caps.down }}
+            onSelect={(id) => {
+              revealRef.current = true;
+              setSelectedId(id);
+            }}
             disabledReason={editing.disabledReason ?? (editing.canEditFile(selected.file) ? null : `${selected.file} can't be edited.`)}
             askBlockedReason={editing.askBlockedReason}
-            images={assets.filter((a) => a.kind === "IMAGE" && a.url).map((a) => ({ url: a.url as string, label: a.label ? `${a.label} (${a.url})` : (a.url as string) }))}
+            images={assets.filter((a) => a.kind === "IMAGE" && a.fileName).map((a) => ({ url: `/assets/${a.fileName}`, label: a.label ?? a.originalName ?? (a.fileName as string), preview: a.dataUrl ?? a.url }))}
+            resolveImage={(src) => {
+              const asset = assets.find((a) => a.fileName && src === `/assets/${a.fileName}`);
+              return asset ? asset.dataUrl ?? asset.url : /^(https?:|data:)/.test(src) ? src : null;
+            }}
+            media={editing.media}
+            brandColors={editing.brandColors ?? []}
+            routes={routes}
+            focus={focus}
             onEdit={edit}
+            onStartTyping={() => frameRef.current?.contentWindow?.postMessage({ source: "v2c-editor", type: "edit-text" }, "*")}
             onAskAi={editing.onAskAi}
             error={editError}
             onClose={() => setSelectedId(null)}
@@ -285,9 +532,13 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             Click the spot your feedback is about
           </p>
         )}
-        {editMode && !selected && (
-          <p className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded-full bg-blue-600 px-3 py-1 text-xs text-white shadow">
-            {editError ?? (editing_ ? "Click an element to change it" : "Loading the visual editor…")}
+        {editMode && (notice || typing || !selected) && (
+          <p role="status" className={`pointer-events-none absolute bottom-3 left-1/2 max-w-[90%] -translate-x-1/2 rounded-full px-3 py-1 text-center text-xs text-white shadow ${typing ? "bg-emerald-600" : "bg-blue-600"}`}>
+            {notice ?? (typing
+              ? "Typing: press Enter to keep it, Esc to cancel"
+              : !selected && editError ? editError
+                : editing_ ? "Click anything to change it · double-click text to type · drag a photo onto an image"
+                  : "Loading the visual editor…")}
           </p>
         )}
       </div>

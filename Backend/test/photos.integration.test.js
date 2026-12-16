@@ -86,4 +86,27 @@ test("fill swaps every described placeholder for a different photo, as a new ver
   await assert.rejects(photos.replaceImage(access, project.id, { from: "https://placehold.co/300x300", to: "https://x.example/a.jpg" }), (e) => e.status === 400);
   await assert.rejects(photos.replaceImage(access, project.id, { from: "https://images.pexels.com/photos/9/p.jpeg?w=300", to: "javascript:alert(1)" }), (e) => e.status === 400);
   await assert.rejects(photos.replaceImage({ ...access, user: viewer }, project.id, { from: "a", to: "https://x.example/a.jpg" }), (e) => e.status === 404);
+
+  // Picked in the visual editor: credited, without a new version.
+  const before = await prisma.projectVersion.count({ where: { projectId: project.id } });
+  const used = await photos.recordPhotoUse(access, project.id, {
+    url: "https://images.pexels.com/photos/7/p.jpeg?w=800",
+    credit: { name: "Seven\u0007", link: "javascript:alert(1)", license: "Pexels License" },
+  });
+  assert.deepEqual(used, { url: "https://images.pexels.com/photos/7/p.jpeg?w=800", credited: true });
+  const stored = (await prisma.project.findUnique({ where: { id: project.id } })).settings.photos.credits["https://images.pexels.com/photos/7/p.jpeg?w=800"];
+  assert.deepEqual(stored, { name: "Seven", link: "", license: "Pexels License" }, "cleaned: no control characters, no unsafe link");
+  assert.equal(await prisma.projectVersion.count({ where: { projectId: project.id } }), before);
+  await assert.rejects(photos.recordPhotoUse(access, project.id, { url: "javascript:alert(1)" }), (e) => e.status === 400);
+  await assert.rejects(photos.recordPhotoUse({ ...access, user: viewer }, project.id, { url: "https://x.example/a.jpg" }), (e) => e.status === 404);
+
+  // Visual-edit saves carry a short caption.
+  const latest = await prisma.projectVersion.findFirst({ where: { projectId: project.id }, orderBy: { number: "desc" } });
+  const { splitSourceFiles } = await import("../src/generation/parseFiles.js");
+  const { stackOfProject } = await import("../src/stacks/index.js");
+  const files = splitSourceFiles(await versions.loadVersionFiles(project.id, latest.id), stackOfProject(await prisma.project.findUnique({ where: { id: project.id } })).rules).source;
+  const captioned = await projects.saveManualVersion(access, project.id, {
+    baseVersionId: latest.id, label: "Visual edits: text\n" + "x".repeat(200), files: { ...files, "src/App.jsx": files["src/App.jsx"].replace("Bread", "Loaf") },
+  });
+  assert.equal(captioned.prompt, `Visual edits: text ${"x".repeat(101)}`);
 });

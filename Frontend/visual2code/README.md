@@ -69,12 +69,38 @@ How it links a click to the code:
    as the AI wrote it, and lands as an unsaved edit, like typing in the code
    editor. **Save** keeps it as a new version; **Discard** throws it away.
 
-What the inspector can change: the element's text, the common Tailwind
-classes (size, weight, alignment, padding, corners, text and background
-colour) with the full class list to hand, an `<img>`'s source (including the
-project's uploaded images) and alt text, a link's address, and Duplicate and
-Delete. It can also send the AI a request about that one element, already
-naming its file and line.
+**Made for non-technical people.** Everything is named the way a shop
+owner would say it ("Main heading", "Button", "Image", "Section"), with
+plain choices ("Large", "Bold", "Very rounded") instead of class names. The
+code details sit under **Advanced**.
+
+- **Type on the page:** double-click any text (or select it and press Enter,
+  or click it a second time) and type. Enter keeps it, Esc cancels. Pasted
+  text arrives as plain text.
+- **A toolbar over the selected element** offers only what will work for it:
+  Edit text, Replace photo, Link, Move up and down, Duplicate, Delete,
+  "select the box around it", and Ask the AI.
+- **Photos:** upload one from the computer, drag one from the desktop
+  straight onto an image in the preview, pick a free stock photo (the
+  photographer is credited through `POST /projects/:id/photos/used`), or
+  reuse an uploaded image; plus a "describe the photo" field (alt text).
+- **Links in plain terms:** a page on this site, a part of this page, another
+  website, call a phone number (`tel:`), send an email (`mailto:`), or a
+  WhatsApp chat (`wa.me`), with a check of what was typed and "open in a new
+  tab".
+- **Look:** text size, weight, alignment, space below, padding, corners and
+  shadow; text and background colours with the **brand kit's colours first**,
+  a few swatches, and any colour (saved as Tailwind's `bg-[#hex]`).
+- **Arrange:** move an element up or down among its neighbours (refused
+  when code decides the order, like a list), duplicate, delete, and a
+  "Inside: Section › Box" trail to select what's around it.
+- **Undo and redo** (buttons and Ctrl+Z / Ctrl+Shift+Z; typing in a box is
+  one step), **Save changes** (and Ctrl+S) right in the preview, and saved
+  versions get a caption such as "Visual edits: text, photos".
+- **Shortcuts:** Delete, Ctrl+D (duplicate), Alt+↑/↓ (move), Shift+Enter
+  (the box around it), Esc (deselect).
+
+`npm test` runs the editing logic's tests (`lib/visualEdit.test.mjs`).
 
 What it refuses, with a message rather than a bad edit: text that is mixed
 with other elements or code, values worked out in code (`className={...}`),

@@ -9,7 +9,7 @@ import { listTimelapse, versionFrame } from "../timelapse/timelapseService.js";
 import { heartbeat, leave } from "../live/presenceService.js";
 import { forgetFigmaToken, figmaStatus, importFigma } from "../figma/figmaService.js";
 import { applyBrand, brandFromLogo, getBrand, removeBrand, saveBrand } from "../brand/brandService.js";
-import { fillPlaceholders, listImages, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
+import { fillPlaceholders, listImages, recordPhotoUse, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
 import { env } from "../env.js";
@@ -168,6 +168,9 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   });
   router.post("/:projectId/photos/fill", photoLimit, async (req, res) => {
     res.status(201).json({ data: await fillPlaceholders(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.post("/:projectId/photos/used", async (req, res) => {
+    res.status(201).json({ data: await recordPhotoUse(accessFrom(req), req.params.projectId, req.body) });
   });
   router.post("/:projectId/photos/replace", async (req, res) => {
     res.status(201).json({ data: await replaceImage(accessFrom(req), req.params.projectId, req.body) });

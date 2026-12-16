@@ -715,6 +715,8 @@ export async function saveManualVersion(access, projectId, body, { label = null 
   }
   const { baseVersionId, files } = body;
   requireId(baseVersionId, "base version");
+  // An optional short caption from the app (e.g. "Visual edits: text, photo").
+  const caption = label ?? (typeof body.label === "string" ? body.label.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 120) || null : null);
   if (files === null || typeof files !== "object" || Array.isArray(files)) {
     throw badRequest("files must be an object of { path: contents }");
   }
@@ -749,7 +751,7 @@ export async function saveManualVersion(access, projectId, body, { label = null 
     parentId: baseVersionId,
     source: ProjectVersionSource.MANUAL_EDIT,
     // A caption for built-in changes (e.g. "Real photos added"); hand edits have none.
-    prompt: label,
+    prompt: caption,
     createdById: access.user.id,
     files: saved,
   });
