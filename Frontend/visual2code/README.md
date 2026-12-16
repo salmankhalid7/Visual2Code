@@ -109,12 +109,22 @@ code details sit under **Advanced**.
 - **Look:** text size, weight, alignment, space below, padding, corners and
   shadow; text and background colours with the **brand kit's colours first**,
   a few swatches, and any colour (saved as Tailwind's `bg-[#hex]`).
-- **Drag to move:** press on an element (or the toolbar's ✥) and drag it. A
-  blue line shows where it lands, before or after another element (left or
-  right in a row of cards), or a blue box when it goes inside one; Esc
-  cancels. It moves the code, not x/y positions, so the page stays right on
-  phones. It stays in its group: loop items and other components' parts are
-  left where the code needs them.
+- **Drag to move**, two ways (switch in the preview's header):
+  - **Snap** (default): drop it anywhere in the layout. A blue line shows
+    the exact spot (between two cards, after a heading, in another
+    section); a blue box means it goes into an empty box. The code is
+    reordered, so it works on every screen. Plain markup (no `{values}`, no
+    components) can go anywhere, even into another section's file; parts
+    that show data stay in their group, where the code needs them.
+  - **Free**: it follows the mouse and stays exactly where it's dropped,
+    with pink guides to line it up with the box around it and its
+    neighbours. Saved as `md:translate-x/y-[Npx]`, so on tablets and
+    computers it's where you put it and on phones the page keeps its tidy
+    layout. ⤺ on the toolbar puts it back.
+  - Smooth on long pages (one update per frame); the result shows at once,
+    and a rebuilt page loads behind the shown one and swaps in at the same
+    scroll spot, with no flash and no jump to the top. Esc cancels a drag;
+    Undo reverses it (also moves between files).
 - **Arrange:** move an element up or down among its neighbours (refused
   when code decides the order, like a list), duplicate, delete, and a
   "Inside: Section › Box" trail to select what's around it.

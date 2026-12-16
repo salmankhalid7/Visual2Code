@@ -160,7 +160,7 @@ test("drag and drop: before, after or inside another element, and selectable aft
   assert.ok(!map.holders.includes(img.id));
 });
 
-test("React drag: moves within its group, never out of a loop or into another component", async () => {
+test("React drag: code stays in its group, plain markup goes anywhere", async () => {
   await loadEditParser("react");
   const APP = `function Card({ item }) {
   return (
@@ -195,8 +195,53 @@ export default function App({ items }) {
   assert.match(moved.content, /<main>\n      <p>Fresh daily<\/p>\n      <h1>Menu<\/h1>/);
   const span = byTag(a, "span");
   assert.throws(() => applyEdit(files, a, span.id, { type: "moveTo", target: h1.id, position: "after" }), /out of its group/);
-  assert.throws(() => applyEdit(files, a, byText(a, "Tasty").id, { type: "moveTo", target: h1.id, position: "after" }), /out of its group/);
+  // Plain markup (no code in it) goes anywhere, even out of a component.
+  const tasty = applyEdit(files, a, byText(a, "Tasty").id, { type: "moveTo", target: h1.id, position: "after" });
+  assert.match(tasty.content, /<h1>Menu<\/h1>\n      <p>Tasty<\/p>\n      <p>Fresh daily<\/p>/);
+  assert.doesNotMatch(tasty.content, /<h3>\{item.name\}<\/h3>\n      <p>Tasty/);
   const map = dragMap(files, a, () => true);
   assert.notEqual(map.room[span.id], map.room[h1.id]);
   assert.equal(map.room[fresh.id], map.room[h1.id]);
+});
+
+test("drag between files: a plain button moves from one section's file to another's", async () => {
+  await loadEditParser("react");
+  const files = {
+    "src/Hero.jsx": `export default function Hero() {
+  return (
+    <section className="hero">
+      <h1>Bloom</h1>
+      <div className="actions">
+        <a href="#menu" className="btn">
+          See the menu
+        </a>
+      </div>
+    </section>
+  );
+}
+`,
+    "src/Footer.jsx": `export default function Footer({ year }) {
+  return (
+    <footer>
+      <p>Thanks for visiting</p>
+      <p>{year}</p>
+    </footer>
+  );
+}
+`,
+  };
+  const a = analyse(files, "react");
+  const button = byTag(a, "a");
+  const thanks = byText(a, "Thanks for visiting");
+  const r = applyEdit(files, a, button.id, { type: "moveTo", target: thanks.id, position: "after" });
+  assert.equal(r.file, "src/Footer.jsx");
+  assert.equal(r.also.file, "src/Hero.jsx");
+  assert.match(r.content, /<p>Thanks for visiting<\/p>\n      <a href="#menu" className="btn">\n        See the menu\n      <\/a>\n      <p>\{year\}<\/p>/);
+  assert.match(r.also.content, /<div className="actions">\n      <\/div>/);
+  const after = analyse({ ...files, [r.file]: r.content, [r.also.file]: r.also.content }, "react");
+  assert.equal(elementAt(after, r.file, r.selectStart).tag, "a");
+  // Something showing data ({year}) stays in its own part.
+  const year = [...a.elements.values()].find((el) => el.tag === "p" && el.file === "src/Footer.jsx" && !el.text?.value?.startsWith("Thanks"));
+  assert.throws(() => applyEdit(files, a, year.id, { type: "moveTo", target: byTag(a, "h1").id, position: "after" }), /another part/);
+  assert.ok(dragMap(files, a, () => true).free.includes(button.id));
 });

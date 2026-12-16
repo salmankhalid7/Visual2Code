@@ -36,7 +36,17 @@ export type VisualEditing = {
   save?: { dirty: boolean; saving: boolean; onSave: () => void };
 };
 
-type Step = { file: string; before: string; after: string; key: string; at: number };
+type Step = { changes: { file: string; before: string; after: string }[]; key: string; at: number };
+
+/** Free placement offsets (md: so phones keep the tidy layout). */
+const OFFSET = /^md:translate-[xy]-\[-?\d+(\.\d+)?px\]$/;
+
+/** A short fingerprint of a page, to tell builds apart. */
+function fingerprint(text: string) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) | 0;
+  return `${text.length}.${h >>> 0}`;
+}
 
 const kindOf = (edit: Edit): EditKind =>
   edit.type === "text" ? "text"
@@ -109,6 +119,10 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   const [popups, setPopups] = useState<{ key: string; label: string; shown: boolean }[]>([]);
   const [shownPopups, setShownPopups] = useState<string[]>([]);
   const [testing, setTesting] = useState(false);
+  // Dragging: Snap (into the layout) or Free (exactly where dropped; phones keep the layout).
+  const [placement, setPlacement] = useState<"snap" | "free">("snap");
+  // Where the page was scrolled, so a rebuilt page opens at the same spot.
+  const scrollRef = useRef(0);
   const revealRef = useRef(false);
   // Handles the page editor's messages (set below with the latest state).
   const editorMessageRef = useRef<((data: Record<string, unknown>) => void) | null>(null);
@@ -156,7 +170,8 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     ask: Boolean(selected) && !editing?.askBlockedReason,
     dropImages: Boolean(editing?.media && !editing.disabledReason),
     drag: canChange && Boolean(selected?.removable),
-  }), [canChange, selected, structure, editing]);
+    reset: canChange && Boolean(selected && analysis && classesOf(selected, analysis.stack)?.some((c) => OFFSET.test(c))),
+  }), [canChange, selected, structure, editing, analysis]);
   // Where things can be dragged (sent to the page once per change).
   const dragInfo = useMemo(() => {
     if (!analysis || !files || !editing || editing.disabledReason) return { room: {}, movable: [], holders: [] };
@@ -197,6 +212,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   const routeRef = useRef(shownRoute);
   useEffect(() => {
     routeRef.current = shownRoute;
+    scrollRef.current = 0;
   }, [shownRoute]);
   const build = useMemo(
     () => {
@@ -206,17 +222,45 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     },
     [debounced, built, assets, hasComments],
   );
+  // A new build loads hidden behind the one on screen and swaps in once
+  // it's ready (back at the same scroll spot): no white flash, no jump.
+  const next = useMemo(() => (build ? { key: `${reloadKey}:${fingerprint(build.html)}`, html: build.html } : null), [build, reloadKey]);
+  const [front, setFront] = useState<{ key: string; html: string } | null>(null);
+  const shown = front ?? next;
+  const loading = next && shown && next.key !== shown.key ? next : null;
+  const shownKey = shown?.key ?? "";
+  const backRef = useRef<HTMLIFrameElement>(null);
+  const swapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (swapTimer.current) clearTimeout(swapTimer.current); }, []);
+  const loadingRef = useRef(loading);
+  useEffect(() => { loadingRef.current = loading; });
+  const onBackLoad = (event: React.SyntheticEvent<HTMLIFrameElement>) => {
+    const page = loadingRef.current;
+    const win = event.currentTarget.contentWindow;
+    if (!page) return;
+    const sync = () => win?.postMessage({ ...selectMessageRef.current, scroll: scrollRef.current }, "*");
+    sync();
+    setTimeout(sync, 60);
+    if (swapTimer.current) clearTimeout(swapTimer.current);
+    swapTimer.current = setTimeout(() => setFront(page), 180);
+  };
 
   // A loaded build posts "ready" (clearing the error) or "error"; no reset needed here.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       // A sandboxed iframe has an opaque origin, so match the window instead.
-      if (event.source !== frameRef.current?.contentWindow) return;
       const data = event.data as { source?: string; type?: string; message?: string };
+      // A page still loading behind the shown one only reports errors.
+      if (event.source === backRef.current?.contentWindow && data?.source === "v2c-preview" && (data.type === "error" || data.type === "ready")) {
+        if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
+        else setRuntimeError(null);
+        return;
+      }
+      if (event.source !== frameRef.current?.contentWindow) return;
       if (data?.source !== "v2c-preview") return;
       if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
       if (data.type === "ready") setRuntimeError(null);
-      if (["select", "text", "action", "drop-image", "move-to", "typing", "popups"].includes(data.type ?? "")) {
+      if (["select", "text", "action", "drop-image", "move-to", "nudge", "scroll", "typing", "popups"].includes(data.type ?? "")) {
         editorMessageRef.current?.(data as Record<string, unknown>);
         return;
       }
@@ -249,13 +293,20 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     return () => window.removeEventListener("message", onMessage);
   }, []);
 
+  // What the page's editor needs (sent on changes and to each new page).
+  const freeOn = placement === "free" && viewport !== "mobile";
+  const selectMessageRef = useRef<Record<string, unknown>>({});
+  useEffect(() => {
+    selectMessageRef.current = { source: "v2c-editor", type: "select", id: selectedId, caps, texts: textIds, drag: dragInfo, shownPopups, testing, free: freeOn };
+  });
+
   // Tell the page which element is selected (again after each reload).
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame || !editing_) return;
     const reveal = revealRef.current;
     revealRef.current = false;
-    const post = () => frame.contentWindow?.postMessage({ source: "v2c-editor", type: "select", id: selectedId, caps, texts: textIds, drag: dragInfo, reveal, shownPopups, testing }, "*");
+    const post = () => frame.contentWindow?.postMessage({ ...selectMessageRef.current, reveal }, "*");
     post();
     // Pages render after load; send again shortly after.
     const later = setTimeout(post, 500);
@@ -264,7 +315,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       clearTimeout(later);
       frame.removeEventListener("load", post);
     };
-  }, [selectedId, editing_, build, caps, textIds, dragInfo, shownPopups, testing]);
+  }, [selectedId, editing_, shownKey, caps, textIds, dragInfo, shownPopups, testing, freeOn]);
 
   // Tell the page where the pins are and whether a click places one (again after each reload).
   const pinState = useMemo(
@@ -283,7 +334,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       clearTimeout(later);
       frame.removeEventListener("load", post);
     };
-  }, [pinState, build, reloadKey]);
+  }, [pinState, shownKey]);
 
   // The latest state, for handlers that run later (messages, uploads).
   const stateRef = useRef({ files, analysis, editing, selectedId, stack });
@@ -315,26 +366,29 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
           targetId = again.id;
         }
         result = applyEdit(working, pass, targetId, change);
-        working = { ...working, [result.file]: result.content };
+        working = { ...working, [result.file]: result.content, ...(result.also ? { [result.also.file]: result.also.content } : {}) };
       }
       if (!result) return false;
       setEditError(null);
-      const before = current[result.file];
       const after = working[result.file];
-      if (after !== before) {
+      const changed = Object.keys(working).filter((file) => working[file] !== current[file])
+        .map((file) => ({ file, before: current[file], after: working[file] }));
+      if (changed.length > 0) {
         const last = undoRef.current.at(-1);
         const key = `${id}:${changes.map((c) => c.type + ("name" in c ? c.name : "")).join(",")}`;
         const now = Date.now();
+        const one = changed.length === 1 ? changed[0] : null;
+        const lastOne = last?.changes.length === 1 ? last.changes[0] : null;
         // Typing in a box is one step, not one per letter.
-        if (last && last.key === key && last.file === result.file && last.after === before && now - last.at < 1500 && /text|classes/.test(key)) {
-          last.after = after;
+        if (last && one && lastOne && last.key === key && lastOne.file === one.file && lastOne.after === one.before && now - last.at < 1500 && /text|classes/.test(key)) {
+          lastOne.after = one.after;
           last.at = now;
         } else {
-          undoRef.current = [...undoRef.current.slice(-99), { file: result.file, before, after, key, at: now }];
+          undoRef.current = [...undoRef.current.slice(-99), { changes: changed, key, at: now }];
         }
         redoRef.current = [];
         syncHistory();
-        ed.onChangeFile(result.file, after, kindOf(changes[0]));
+        for (const change of changed) ed.onChangeFile(change.file, change.after, kindOf(changes[0]));
       }
       if (changes.some((c) => c.type === "delete")) setSelectedId(null);
       else if (result.selectStart !== null) setPending({ file: result.file, content: after, start: result.selectStart });
@@ -351,8 +405,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     const from = direction === "undo" ? undoRef.current : redoRef.current;
     const step = from.at(-1);
     if (!step || !current || !ed) return;
-    const expected = direction === "undo" ? step.after : step.before;
-    if (current[step.file] !== expected) {
+    if (step.changes.some((c) => current[c.file] !== (direction === "undo" ? c.after : c.before))) {
       // The code changed some other way (typed in the editor, discarded…).
       undoRef.current = [];
       redoRef.current = [];
@@ -369,7 +422,30 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     }
     syncHistory();
     setEditError(null);
-    ed.onChangeFile(step.file, direction === "undo" ? step.before : step.after, "undo");
+    for (const c of step.changes) ed.onChangeFile(c.file, direction === "undo" ? c.before : c.after, "undo");
+  }
+
+  /** Free placement: shifts it on tablets and computers (md:), phones keep the layout. */
+  function placeFreely(id: string, x: number, y: number, inline: boolean) {
+    const { analysis: an } = stateRef.current;
+    const el = an?.elements.get(id);
+    if (!an || !el) return;
+    const classes = classesOf(el, an.stack);
+    const problem = classes === null
+      ? "Its style is set in code, so it can't be placed freely. Switch to Snap, or ask the AI."
+      : classes.some((c) => /(^|:)-?translate-/.test(c) && !OFFSET.test(c))
+        ? "This one is already positioned by its design, so it can't be placed freely. Switch to Snap."
+        : null;
+    if (problem || !classes) {
+      setEditError(problem);
+      setReloadKey((k) => k + 1);
+      return;
+    }
+    const next = classes.filter((c) => !OFFSET.test(c));
+    if (x) next.push(`md:translate-x-[${x}px]`);
+    if (y) next.push(`md:translate-y-[${y}px]`);
+    if ((x || y) && inline && !next.includes("md:inline-block")) next.push("md:inline-block");
+    if (!runEdits([{ type: "classes", value: next.join(" ") }], id)) setReloadKey((k) => k + 1);
   }
 
   async function placeDroppedImage(id: string, file: File) {
@@ -410,6 +486,12 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         case "text":
           if (id && typeof data.value === "string") runEdits([{ type: "text", value: data.value }], id);
           break;
+        case "scroll":
+          if (typeof data.y === "number") scrollRef.current = data.y;
+          break;
+        case "nudge":
+          if (id && typeof data.x === "number" && typeof data.y === "number") placeFreely(id, data.x, data.y, Boolean(data.inline));
+          break;
         case "move-to":
           if (id && typeof data.target === "string" && (data.position === "before" || data.position === "after" || data.position === "inside")) {
             runEdits([{ type: "moveTo", target: data.target, position: data.position }], id);
@@ -427,6 +509,9 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
           else if (action === "duplicate") runEdits([{ type: "duplicate" }]);
           else if (action === "delete") runEdits([{ type: "delete" }]);
           else if (action === "up" || action === "down") runEdits([{ type: "move", direction: action }]);
+          else if (action === "reset") placeFreely(current.selectedId ?? "", 0, 0, false);
+          else if (action === "free-narrow") setEditError("Free placement needs a wider preview (tablet size or more), so this one snapped into the layout. Close the side panel or widen the window.");
+          else if (action === "cant-free") setEditError("This one is already positioned by its design, so it can't be placed freely. Switch to Snap.");
           else if (action === "cant-drag") setEditError("This one holds a whole part of the site, so it can't be dragged. Drag what's inside it, or ask the AI.");
           else if (action === "parent" && current.analysis && current.selectedId) {
             const parent = parentOf(current.analysis, current.selectedId);
@@ -504,6 +589,29 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             >
               {testing ? "Back to editing" : "Test"}
             </button>
+            {!testing && (
+              <span role="radiogroup" aria-label="When you drag something" className="inline-flex rounded border border-zinc-200 p-px dark:border-zinc-700">
+                {(["snap", "free"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    role="radio"
+                    aria-checked={placement === mode}
+                    disabled={mode === "free" && viewport === "mobile"}
+                    onClick={() => setPlacement(mode)}
+                    title={mode === "snap"
+                      ? "Snap: dragged things drop into the layout (a blue line shows where). Works on every screen."
+                      : viewport === "mobile"
+                        ? "Free placement is for tablets and computers; on phones the page keeps its tidy layout."
+                        : "Free: put it exactly where you drop it, with pink guides to line it up. Phones keep the tidy layout."}
+                    className={`rounded-sm px-1.5 py-0.5 text-xs disabled:opacity-40 ${placement === mode && !(mode === "free" && viewport === "mobile")
+                      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                      : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
+                  >
+                    {mode === "snap" ? "Snap" : "Free"}
+                  </button>
+                ))}
+              </span>
+            )}
             <button onClick={() => travel("undo")} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo" className={toolbarButton}>↶</button>
             <button onClick={() => travel("redo")} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" className={toolbarButton}>↷</button>
             {editing?.save && (
@@ -526,16 +634,23 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         </button>
       </div>
       <div className="relative min-h-0 flex-1 overflow-auto bg-zinc-100 dark:bg-zinc-950">
-        {build ? (
-          <iframe
-            key={reloadKey}
-            ref={frameRef}
-            title="Generated website preview"
-            sandbox="allow-scripts allow-forms allow-modals allow-popups"
-            srcDoc={build.html}
-            style={{ width: VIEWPORTS[viewport].width }}
-            className="mx-auto block h-full border-0 bg-white"
-          />
+        {shown ? (
+          (loading ? [shown, loading] : [shown]).map((page) => (
+            <iframe
+              key={page.key}
+              ref={page === shown ? frameRef : backRef}
+              title={page === shown ? "Generated website preview" : "Next preview (loading)"}
+              aria-hidden={page === shown ? undefined : true}
+              tabIndex={page === shown ? undefined : -1}
+              sandbox="allow-scripts allow-forms allow-modals allow-popups"
+              srcDoc={page.html}
+              onLoad={page === shown ? (front ? undefined : () => setFront(page)) : onBackLoad}
+              style={{ width: VIEWPORTS[viewport].width }}
+              className={page === shown
+                ? "relative z-[1] mx-auto block h-full border-0 bg-white"
+                : "pointer-events-none absolute top-0 left-1/2 h-full -translate-x-1/2 border-0 bg-white opacity-0"}
+            />
+          ))
         ) : (
           <p className="p-6 text-sm text-zinc-500">The preview appears here once code is generated.</p>
         )}
