@@ -269,3 +269,94 @@ test("slow skill AI work runs in the background: 202, then the result for its ow
   assert.equal(failed.error.status, 400);
   assert.match(failed.error.message, /Write or paste a skill first/);
 });
+
+test("packs, export and my taste through the real routes", { skip }, async () => {
+  const me = await prisma.user.create({ data: { clerkId: `user_skills_${randomUUID()}`, email: `${randomUUID()}@example.test` } });
+  const access = { user: me, organizationId: null, role: null, request: {} };
+  const call = api(me);
+  const projects = await import("../src/projects/projectService.js");
+  const versions = await import("../src/projects/versionStore.js");
+  const project = await projects.createProject(access, { name: "Taste", stack: "react" });
+  const raw = (path) => fetch(`${baseUrl}/skills${path}`, { headers: { Authorization: `Bearer ${clerk.sessionToken(me.clerkId)}`, Origin: "http://localhost:3001" } });
+  try {
+    // A pack adds its skills and switches them on for the workspace.
+    const used = await call("POST", "/packs/restaurant", {});
+    assert.equal(used.status, 200);
+    const on = used.body.data.skills.filter((s) => s.enabled).map((s) => s.catalogId).sort();
+    assert.deepEqual(on, ["accessible", "mobile-first", "restaurant-site", "seo-ready"]);
+    assert.ok(used.body.data.packs.length >= 5);
+    // Another pack: its site type replaces the first; shared skills aren't added twice.
+    const saas = await call("POST", "/packs/saas", {});
+    const byCatalog = Object.fromEntries(saas.body.data.skills.map((s) => [s.catalogId, s.enabled]));
+    assert.equal(byCatalog["restaurant-site"], false);
+    assert.equal(byCatalog["saas-landing"], true);
+    assert.equal(saas.body.data.skills.filter((s) => s.catalogId === "accessible").length, 1);
+    assert.equal((await call("POST", "/packs/nope", {})).status, 404);
+
+    // For one project only: the workspace stays as it was.
+    const forProject = await call("POST", "/packs/portfolio", { projectId: project.id });
+    assert.equal(forProject.status, 200);
+    const active = forProject.body.data.skills.filter((s) => s.active).map((s) => s.catalogId);
+    assert.ok(active.includes("portfolio-site") && !active.includes("saas-landing"));
+    const workspaceNow = (await call("GET", "/")).body.data.skills;
+    assert.equal(workspaceNow.find((s) => s.catalogId === "portfolio-site").enabled, false);
+    assert.equal(workspaceNow.find((s) => s.catalogId === "saas-landing").enabled, true);
+    assert.equal((await api(other)("POST", "/packs/portfolio", { projectId: project.id })).status, 404, "not someone else's project");
+
+    // Export: one SKILL.md, or all as a zip.
+    const one = await raw(`/${workspaceNow[0].id}/download`);
+    assert.equal(one.status, 200);
+    assert.match(one.headers.get("content-disposition"), /\.SKILL\.md"/);
+    assert.match(await one.text(), /^---\nname: /);
+    const zip = await raw("/export");
+    assert.equal(zip.headers.get("content-type"), "application/zip");
+    const bytes = Buffer.from(await zip.arrayBuffer());
+    assert.equal(bytes.subarray(0, 2).toString(), "PK");
+    assert.ok(bytes.includes(Buffer.from("skills/saas-landing-page/SKILL.md")));
+    assert.ok(bytes.includes(Buffer.from("skills/README.md")));
+    assert.equal((await api(other)("GET", `/${workspaceNow[0].id}/download`)).status, 404);
+
+    // My taste: not ready until there are a few changes.
+    const empty = await call("GET", "/my-taste");
+    assert.deepEqual([empty.body.data.ready, empty.body.data.skill], [false, null]);
+    let parent = await versions.createProjectVersion({ projectId: project.id, source: "GENERATION", createdById: me.id, files: { "src/App.jsx": "export default () => <h1>Hi</h1>;\n", "src/index.css": ".btn { border-radius: 4px; }\n" } });
+    for (const radius of [12, 16]) {
+      parent = await versions.createProjectVersion({ projectId: project.id, parentId: parent.id, source: "MANUAL_EDIT", createdById: me.id, files: { "src/App.jsx": "export default () => <h1>Hi</h1>;\n", "src/index.css": `.btn { border-radius: ${radius}px; }\n` } });
+    }
+    await versions.createProjectVersion({ projectId: project.id, parentId: parent.id, source: "CHAT_EDIT", prompt: "Make the buttons rounder and add more space", createdById: me.id, files: { "src/App.jsx": "x", "src/index.css": "" } });
+    await versions.createProjectVersion({ projectId: project.id, parentId: parent.id, source: "CHAT_EDIT", prompt: "Try the calm skill", createdById: me.id, meta: { trial: { skillId: "x" } }, files: { "src/App.jsx": "x", "src/index.css": "" } });
+    const ready = (await call("GET", "/my-taste")).body.data;
+    assert.deepEqual([ready.edits, ready.prompts, ready.ready], [2, 1, true], "a Try it build isn't the person's taste");
+
+    const started = await call("POST", "/my-taste", { ai: { provider: "mock" } });
+    assert.equal(started.status, 202);
+    let state;
+    for (let i = 0; i < 50; i++) {
+      state = (await call("GET", `/tasks/${started.body.data.taskId}`)).body.data;
+      if (state.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(state.status, "done", JSON.stringify(state.error));
+    assert.equal(state.data.name, "my-taste");
+    assert.deepEqual([state.data.edits, state.data.prompts, state.data.projects, state.data.existingId], [2, 1, 1, null]);
+    assert.equal(await prisma.skill.count({ where: { workspace: `u:${me.id}`, source: "taste" } }), 0, "nothing saved before review");
+
+    const saved = await call("PUT", "/my-taste", { text: state.data.text });
+    assert.equal(saved.status, 201);
+    assert.equal(saved.body.data.source, "taste");
+    assert.equal(saved.body.data.title, "My Taste");
+    const status = (await call("GET", "/my-taste")).body.data;
+    assert.equal(status.skill.id, saved.body.data.id);
+    assert.equal(status.newSince, 0);
+    // Learning again replaces it; editing by hand keeps it a taste skill.
+    const again = await call("PUT", "/my-taste", { text: state.data.text.replace("16px rounded", "20px rounded") });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.data.id, saved.body.data.id);
+    const edited = await call("PUT", `/${saved.body.data.id}`, { text: state.data.text });
+    assert.equal(edited.body.data.source, "taste");
+    assert.equal(await prisma.skill.count({ where: { workspace: `u:${me.id}`, source: "taste" } }), 1);
+  } finally {
+    await prisma.project.delete({ where: { id: project.id } }).catch(() => {});
+    await prisma.user.delete({ where: { id: me.id } });
+  }
+});

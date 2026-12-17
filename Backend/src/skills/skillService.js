@@ -10,10 +10,11 @@ import { providerForJob, resolveAiChoice } from "../ai/resolve.js";
 import { loadCredentialKey, workspaceCredentialIds } from "../ai/credentials.js";
 import { findAccessibleProject } from "../projects/projectService.js";
 import { MAX_ONE_BUILD_SKILLS } from "../jobs/generationValidation.js";
-import { catalogEntry, publicCatalog, SKILL_CATALOG } from "./skillCatalog.js";
+import { catalogEntry, packEntry, publicCatalog, publicPacks, SITE_TYPE_IDS, SKILL_CATALOG } from "./skillCatalog.js";
 import { MAX_ENABLED_SKILLS, MAX_SKILL_CHARS, parseSkill, reviewSkill, SkillFormatError, skillsPromptText, titleOf, withExtraFiles } from "./skillFormat.js";
 import { fetchSkillSource, searchGithubSkills, SkillSourceError } from "./skillSource.js";
 import { env } from "../env.js";
+import { createZip } from "../projects/zip.js";
 import { githubTokenFor } from "../github/githubService.js";
 
 /**
@@ -68,7 +69,7 @@ function buildSkill({ text, files = [], folderName }) {
   return { ...skill, warnings: reviewSkill(skill, parsed) };
 }
 
-async function saveSkill(access, skill, { source, sourceUrl = null, catalogId = null }) {
+async function saveSkill(access, skill, { source, sourceUrl = null, catalogId = null, enabled: forceEnabled }) {
   assertCan(access, Permission.SKILLS_MANAGE);
   const where = workspaceOf(access);
   const count = await prisma.skill.count({ where: { workspace: where.workspace } });
@@ -88,7 +89,9 @@ async function saveSkill(access, skill, { source, sourceUrl = null, catalogId = 
       catalogId,
       // Added skills start on, unless the limit is reached or it has
       // warnings worth reading first.
-      enabled: enabledCount < MAX_ENABLED_SKILLS && skill.warnings.every((w) => w.id === "scripts" || w.id === "long"),
+      enabled: typeof forceEnabled === "boolean"
+        ? forceEnabled
+        : enabledCount < MAX_ENABLED_SKILLS && skill.warnings.every((w) => w.id === "scripts" || w.id === "long"),
       addedById: access.user.id,
     },
   });
@@ -102,9 +105,75 @@ export async function listSkills(access) {
   return {
     skills: rows.map((row) => publicSkill(row)),
     catalog: publicCatalog(),
+    packs: publicPacks(),
     canManage: can(access, Permission.SKILLS_MANAGE),
     limits: { enabled: MAX_ENABLED_SKILLS, library: MAX_LIBRARY },
   };
+}
+
+/**
+ * Uses a pack ({ projectId? }): adds its skills that the library doesn't
+ * have yet, then switches them on, for the whole workspace or, with a
+ * project, for that project only. A site has one type, so another pack's
+ * site-type skill is switched off where this one goes on.
+ */
+export async function usePack(access, packId, body = {}) {
+  const pack = packEntry(packId);
+  if (!pack) throw notFound("Pack not found");
+  const projectId = typeof body?.projectId === "string" ? body.projectId : null;
+  const project = projectId ? await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT) : null;
+  if (!project) assertCan(access, Permission.SKILLS_MANAGE);
+  const workspace = project ? workspaceOfProject(project, access.user.id) : workspaceOf(access).workspace;
+
+  const libraryRows = async () => prisma.skill.findMany({ where: { workspace }, orderBy: { createdAt: "asc" } });
+  let rows = await libraryRows();
+  const findFor = (id) => rows.find((row) => row.catalogId === id) ?? rows.find((row) => row.name === catalogEntry(id)?.skill?.name);
+  const missing = pack.skills.filter((id) => !findFor(id));
+  if (missing.length) {
+    if (!can(access, Permission.SKILLS_MANAGE)) {
+      throw httpError(403, `This pack needs skills your workspace doesn't have yet (${missing.map((id) => catalogEntry(id)?.title ?? id).join(", ")}). Ask a team admin to add the pack.`);
+    }
+    if (rows.length + missing.length > MAX_LIBRARY) throw conflict(`A workspace can have up to ${MAX_LIBRARY} skills. Remove ${rows.length + missing.length - MAX_LIBRARY} first.`);
+    for (const id of missing) {
+      const entry = catalogEntry(id);
+      // For a project the new skills start off elsewhere; they're switched on for the project below.
+      await saveSkill(access, { ...entry.skill, warnings: [] }, { source: "recommended", catalogId: entry.id, enabled: project ? false : undefined });
+    }
+    rows = await libraryRows();
+  }
+  const packRows = pack.skills.map(findFor).filter(Boolean);
+  const otherTypes = rows.filter((row) => SITE_TYPE_IDS.has(row.catalogId) && !packRows.includes(row));
+
+  if (!project) {
+    const on = new Set(rows.filter((row) => row.enabled).map((row) => row.id));
+    for (const row of packRows) on.add(row.id);
+    for (const row of otherTypes) on.delete(row.id);
+    if (on.size > MAX_ENABLED_SKILLS) {
+      throw conflict(`This pack needs ${on.size - MAX_ENABLED_SKILLS} more free place${on.size - MAX_ENABLED_SKILLS === 1 ? "" : "s"}: up to ${MAX_ENABLED_SKILLS} skills can be on at once. Switch some off first.`);
+    }
+    await prisma.$transaction([
+      prisma.skill.updateMany({ where: { id: { in: packRows.map((row) => row.id) } }, data: { enabled: true } }),
+      prisma.skill.updateMany({ where: { id: { in: otherTypes.map((row) => row.id) } }, data: { enabled: false } }),
+    ]);
+    await recordAudit(access, AuditAction.SKILL_TOGGLED, { targetType: "skill_pack", targetId: pack.id, metadata: { name: pack.title, enabled: true } });
+    return listSkills(access);
+  }
+
+  const overrides = { ...overridesOf(project) };
+  for (const id of Object.keys(overrides)) if (!rows.some((row) => row.id === id)) delete overrides[id];
+  const setUse = (row, use) => {
+    if (use === row.enabled) delete overrides[row.id];
+    else overrides[row.id] = use;
+  };
+  for (const row of packRows) setUse(row, true);
+  for (const row of otherTypes) setUse(row, false);
+  const activeCount = rows.filter((row) => isActive(row, overrides)).length;
+  if (activeCount > MAX_ENABLED_SKILLS) {
+    throw conflict(`This pack needs ${activeCount - MAX_ENABLED_SKILLS} more free place${activeCount - MAX_ENABLED_SKILLS === 1 ? "" : "s"} in this project: up to ${MAX_ENABLED_SKILLS} skills can be used at once. Switch some off for this project first.`);
+  }
+  const fresh = await prisma.project.findUnique({ where: { id: project.id }, select: { settings: true } });
+  await prisma.project.update({ where: { id: project.id }, data: { settings: { ...(fresh?.settings ?? {}), skills: overrides } } });
+  return projectSkills(access, project.id);
 }
 
 export async function getSkill(access, skillId) {
@@ -240,6 +309,54 @@ export function skillMarkdown(row) {
   return `---\nname: ${row.name}\ndescription: "${description}"\n---\n\n${row.instructions}\n`;
 }
 
+/**
+ * A skill as a portable SKILL.md (works in Claude, Cursor and other tools),
+ * with where it came from and its licence, as the licence asks.
+ */
+export function exportMarkdown(row) {
+  const entry = catalogEntry(row.catalogId);
+  const from = row.sourceUrl ?? entry?.url ?? null;
+  const licence = entry?.license ?? null;
+  const credit = from || licence
+    ? `<!-- ${[from && `From ${from}`, licence && `licence ${licence}`, row.source === "edited" && "changed in Visual2Code"].filter(Boolean).join(", ")}. -->\n\n`
+    : "";
+  return skillMarkdown({ ...row, instructions: `${credit}${row.instructions}` });
+}
+
+const EXPORT_README = `# Skills exported from Visual2Code
+
+Each folder holds one skill as a SKILL.md file: its name and description
+between the --- lines, then its instructions.
+
+- Claude Code: copy a folder into .claude/skills/ in your project (or
+  ~/.claude/skills/ for all projects).
+- Claude.ai: Settings → Capabilities → Skills → upload the folder as a zip.
+- Cursor, Windsurf and other tools: add the SKILL.md text to the project's
+  rules, or follow the tool's own guide for skills.
+
+Skills that came from someone else say where they came from and their
+licence at the top of the instructions. Keep that line when you share them.
+`;
+
+/** One skill as a SKILL.md download: { filename, text }. */
+export async function downloadSkill(access, skillId) {
+  const row = await prisma.skill.findFirst({ where: { id: String(skillId ?? ""), workspace: workspaceOf(access).workspace } }).catch(() => null);
+  if (!row) throw notFound("Skill not found");
+  return { filename: `${row.name}.SKILL.md`, text: exportMarkdown(row) };
+}
+
+/** Every skill (or `ids`) as a zip: <name>/SKILL.md, plus a README. */
+export async function exportSkills(access, { ids } = {}) {
+  const wanted = Array.isArray(ids) ? ids.filter((id) => typeof id === "string").slice(0, MAX_LIBRARY) : null;
+  const rows = await prisma.skill.findMany({
+    where: { workspace: workspaceOf(access).workspace, ...(wanted ? { id: { in: wanted } } : {}) },
+    orderBy: { createdAt: "asc" },
+  });
+  if (!rows.length) throw notFound("There are no skills to export yet.");
+  const entries = rows.map((row) => ({ path: `skills/${row.name}/SKILL.md`, content: exportMarkdown(row) }));
+  return { filename: "visual2code-skills.zip", buffer: createZip([{ path: "skills/README.md", content: EXPORT_README }, ...entries]) };
+}
+
 /** Saves a changed SKILL.md over a skill: { text }. */
 export async function editSkill(access, skillId, body) {
   assertCan(access, Permission.SKILLS_MANAGE);
@@ -259,7 +376,8 @@ export async function editSkill(access, skillId, body) {
   }
   const updated = await prisma.skill.update({
     where: { id: row.id },
-    data: { name: skill.name, description: skill.description, instructions: skill.instructions, warnings: skill.warnings, source: "edited" },
+    // A taste skill stays one (it can be learned again); others become "edited".
+    data: { name: skill.name, description: skill.description, instructions: skill.instructions, warnings: skill.warnings, source: row.source === "taste" ? "taste" : "edited" },
   });
   await recordAudit(access, AuditAction.SKILL_EDITED, { targetType: "skill", targetId: row.id, metadata: { name: updated.name } });
   return publicSkill(updated, { full: true });
@@ -395,6 +513,7 @@ export async function projectSkills(access, projectId) {
     })),
     canEdit: can(access, Permission.PROJECT_EDIT, project),
     canManage: can(access, Permission.SKILLS_MANAGE),
+    packs: publicPacks(),
     limits: { enabled: MAX_ENABLED_SKILLS, oneBuild: MAX_ONE_BUILD_SKILLS },
   };
 }

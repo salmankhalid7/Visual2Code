@@ -780,7 +780,21 @@ instructions).
   skill for one build (`skillIds` on a generation), "Built with" labels,
   **Check skills** (`POST /projects/:id/skill-check`) and **Try it** (a build
   with `metadata.trySkillId`, compared before and after).
-- The slow AI calls (from a website, improve, check) run in the background,
+- **Packs** (`SKILL_PACKS` in `skillCatalog.js`, `POST /skills/packs/:id`
+  `{ projectId? }`): a ready set for a kind of site (restaurant, SaaS, portfolio,
+  local business, shop), each one "Site type" skill plus general ones, all
+  written for Visual2Code. Missing skills are added, then switched on for the
+  workspace or for one project; another pack's site type is switched off.
+- **Export**: `GET /skills/:id/download` (one SKILL.md) and `GET /skills/export`
+  (a zip of `skills/<name>/SKILL.md` and a README), for Claude, Cursor and other
+  tools. Skills from others keep a line with where they came from and their licence.
+- **My taste** (`tasteService.js`): `GET /skills/my-taste` (how many changes
+  there are to learn from), `POST /skills/my-taste` (background: the AI reads
+  the person's hand edits and chat requests from the last 90 days, at least 3,
+  and keeps only what they repeat) and `PUT /skills/my-taste` `{ text }` (saves
+  the reviewed skill, or replaces the old one). One per person per workspace
+  ("my-taste", or "<first name>-taste" in a team).
+- The slow AI calls (from a website, improve, check, my taste) run in the background,
   so no request outlasts a host's time limit (often 60 seconds): they answer
   `202 { taskId }` and the page reads `GET /skills/tasks/:taskId` until it's
   `done` or `failed`. Task state is kept in Redis for 15 minutes; each person

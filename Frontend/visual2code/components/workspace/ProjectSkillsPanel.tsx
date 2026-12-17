@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { setProjectSkill, type ProjectSkill, type ProjectSkills } from "@/lib/api";
+import { applyProjectSkillPack, getTaste, packState, setProjectSkill, type TasteStatus, type ProjectSkill, type ProjectSkills, type SkillPack } from "@/lib/api";
 
 /**
  * Which of the workspace's skills this project uses. Each follows the
@@ -26,6 +26,33 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
   const [busy, setBusy] = useState<string | null>(null);
   const [trying, setTrying] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [packNotice, setPackNotice] = useState<string | null>(null);
+  const [taste, setTaste] = useState<TasteStatus | null>(null);
+  useEffect(() => {
+    let active = true;
+    getTaste().then((data) => active && setTaste(data)).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  // Offer "My taste" once there's something to learn and it isn't learned yet (or is out of date).
+  const tasteHint = taste?.canManage && taste.ready && (!taste.skill || taste.newSince >= 5)
+    ? taste.skill
+      ? `You've made ${taste.newSince} changes since your taste skill was learned.`
+      : `You seem to have a style: we've seen ${taste.edits + taste.prompts} changes you made.`
+    : null;
+
+  async function choosePack(pack: SkillPack) {
+    setBusy(`pack:${pack.id}`);
+    setError(null);
+    setPackNotice(null);
+    try {
+      onChange(await applyProjectSkillPack(projectId, pack.id));
+      setPackNotice(`${pack.emoji} ${pack.title} is on for this project. Your next change uses it.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not use the pack");
+    } finally {
+      setBusy(null);
+    }
+  }
   const dialogRef = useRef<HTMLDivElement>(null);
   // Keyboard and screen reader users start inside the window.
   useEffect(() => dialogRef.current?.focus(), []);
@@ -70,6 +97,32 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
           </div>
           <button onClick={onClose} aria-label="Close" className="rounded-md px-2 text-xl leading-none text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">×</button>
         </div>
+
+        {state && state.canEdit && (state.packs?.length ?? 0) > 0 && (
+          <div className="mt-4">
+            <p className="text-xs font-medium text-zinc-500">What kind of site is this? Pick a pack for this project:</p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {state.packs.map((pack) => {
+                const all = packState(pack, state.skills.map((s) => ({ catalogId: s.catalogId, on: s.active }))).all;
+                return (
+                  <button
+                    key={pack.id}
+                    onClick={() => void choosePack(pack)}
+                    disabled={busy !== null || all}
+                    aria-pressed={all}
+                    title={`${pack.tagline} Skills: ${pack.skills.map((s) => s.title).join(", ")}.`}
+                    className={`rounded-full border px-2.5 py-1 text-xs font-medium disabled:cursor-default ${all
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      : "border-zinc-300 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"}`}
+                  >
+                    <span aria-hidden>{pack.emoji}</span> {busy === `pack:${pack.id}` ? "Switching on…" : pack.title}{all && " ✓"}
+                  </button>
+                );
+              })}
+            </div>
+            {packNotice && <p role="status" className="mt-2 text-xs text-emerald-700 dark:text-emerald-400">{packNotice}</p>}
+          </div>
+        )}
 
         {error && <p role="alert" className="mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
 
@@ -149,6 +202,13 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
               Check the site
             </button>
           </div>
+        )}
+        {tasteHint && (
+          <p className="mt-4 rounded-md bg-violet-50 px-3 py-2 text-xs text-violet-900 dark:bg-violet-950/50 dark:text-violet-200">
+            ✨ {tasteHint}{" "}
+            <Link href="/skills" target="_blank" className="font-medium underline">{taste?.skill ? "Learn again" : "Learn my taste"}</Link>
+            {" "}so new sites start the way you like them.
+          </p>
         )}
         {state && !state.canEdit && <p className="mt-3 text-xs text-zinc-500">You have view-only access to this project.</p>}
       </div>

@@ -6,6 +6,16 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import {
   addSkill,
   ApiError,
+  applySkillPack,
+  downloadSkill,
+  exportSkills,
+  getTaste,
+  learnTaste,
+  saveTaste,
+  packState,
+  type LearnedTaste,
+  type TasteStatus,
+  type SkillPack,
   editSkill,
   getSkill,
   improveSkill,
@@ -37,7 +47,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "link", label: "Add from link" },
 ];
 
-const SOURCE_LABEL: Record<Skill["source"], string> = { recommended: "Recommended", url: "From a link", pasted: "Pasted", edited: "Edited", website: "From a website" };
+const SOURCE_LABEL: Record<Skill["source"], string> = { recommended: "Recommended", url: "From a link", pasted: "Pasted", edited: "Edited", website: "From a website", taste: "Learned from your edits" };
 const errorText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
 // Warnings worth a second look before the AI follows the skill.
@@ -155,16 +165,43 @@ function Skills() {
         )}
       </div>
 
+      {tab === "mine" && library.canManage && (
+        <TasteCard
+          onSaved={(skill) => {
+            setLibrary((lib) => lib && {
+              ...lib,
+              skills: lib.skills.some((s) => s.id === skill.id) ? lib.skills.map((s) => (s.id === skill.id ? skill : s)) : [...lib.skills, skill],
+            });
+            setError(null);
+            setNotice(`Saved "${skill.title}"${skill.enabled ? ". Your next sites and changes start the way you like them." : `. It's off because ${library.limits.enabled} skills are on: switch one off to use it.`}`);
+          }}
+          onError={onError}
+        />
+      )}
       {tab === "mine" && (
         <MySkills
           library={library}
           onChange={(skill) => setLibrary((lib) => lib && { ...lib, skills: lib.skills.map((s) => (s.id === skill.id ? skill : s)) })}
           onRemove={(id) => setLibrary((lib) => lib && { ...lib, skills: lib.skills.filter((s) => s.id !== id) })}
           onError={onError}
+          onNotice={(text) => { setNotice(text); setError(null); }}
           onBrowse={() => switchTab("recommended")}
         />
       )}
-      {tab === "recommended" && <Recommended library={library} entries={library.catalog} onAdded={added} onError={onError} />}
+      {tab === "recommended" && (
+        <>
+          <Packs
+            library={library}
+            onUsed={(next, pack) => {
+              setLibrary(next);
+              setError(null);
+              setNotice(`${pack.emoji} ${pack.title} pack is on: ${pack.skills.map((s) => s.title).join(", ")}. Every project in this workspace uses it now; a project can switch skills off for itself.`);
+            }}
+            onError={onError}
+          />
+          <Recommended library={library} entries={library.catalog} onAdded={added} onError={onError} />
+        </>
+      )}
       {tab === "search" && <Search library={library} onAdded={added} onError={onError} />}
       {tab === "website" && <FromWebsite canManage={library.canManage} onAdded={added} onError={onError} />}
       {tab === "link" && <FromLink onAdded={added} onError={onError} />}
@@ -207,14 +244,31 @@ function Instructions({ text }: { text: string }) {
   );
 }
 
-function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
+function MySkills({ library, onChange, onRemove, onError, onNotice, onBrowse }: {
   library: SkillLibrary;
   onChange: (skill: Skill) => void;
   onRemove: (id: string) => void;
   onError: (err: unknown, fallback: string) => void;
+  onNotice: (text: string) => void;
   onBrowse: () => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
+
+  async function download(id: string | "all") {
+    setDownloading(id);
+    try {
+      if (id === "all") await exportSkills();
+      else await downloadSkill(id);
+      onNotice(id === "all"
+        ? "Downloaded your skills as a zip: one folder per skill, each with a SKILL.md, plus a README on using them in Claude, Cursor and other tools."
+        : "Downloaded the SKILL.md. It works in Claude, Cursor and other tools that read skills.");
+    } catch (err) {
+      onError(err, "Could not download");
+    } finally {
+      setDownloading(null);
+    }
+  }
   const [open, setOpen] = useState<Record<string, string | null>>({});
   const [editing, setEditing] = useState<string | null>(null);
 
@@ -271,9 +325,16 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
 
   return (
     <>
-    {full && library.canManage && library.skills.some((s) => !s.enabled) && (
-      <p className="mb-3 text-sm text-zinc-500">{library.limits.enabled} skills are on, the most at once. Switch one off to switch on another.</p>
-    )}
+    <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <p className="flex-1 text-sm text-zinc-500">
+        {full && library.canManage && library.skills.some((s) => !s.enabled)
+          ? `${library.limits.enabled} skills are on, the most at once. Switch one off to switch on another.`
+          : "Your skills are yours: download them as SKILL.md files for Claude, Cursor and other tools."}
+      </p>
+      <button onClick={() => download("all")} disabled={downloading !== null} className={secondary}>
+        {downloading === "all" ? "Preparing…" : "Download all (.zip)"}
+      </button>
+    </div>
     <ul className="space-y-3">
       {library.skills.map((skill) => (
         <li key={skill.id} className={card}>
@@ -305,6 +366,9 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
                       Edit
                     </button>
                   )}
+                  <button onClick={() => download(skill.id)} disabled={downloading !== null} className={secondary} title="Download as a SKILL.md file">
+                    {downloading === skill.id ? "Preparing…" : "Download"}
+                  </button>
                   {library.canManage && <button onClick={() => remove(skill)} disabled={busy === skill.id} className={secondary}>Remove</button>}
                 </div>
               )}
@@ -400,6 +464,67 @@ function Recommended({ library, entries, onAdded, onError }: {
         </section>
       ))}
     </div>
+  );
+}
+
+/** Ready sets of skills for a kind of site: one click adds and switches them on. */
+function Packs({ library, onUsed, onError }: {
+  library: SkillLibrary;
+  onUsed: (library: SkillLibrary, pack: SkillPack) => void;
+  onError: (err: unknown, fallback: string) => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  if (!library.packs?.length) return null;
+  const using = library.skills.map((s) => ({ catalogId: s.catalogId, on: s.enabled }));
+
+  async function apply(pack: SkillPack) {
+    setBusy(pack.id);
+    try {
+      onUsed(await applySkillPack(pack.id), pack);
+    } catch (err) {
+      onError(err, "Could not use the pack");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section aria-labelledby="packs-title" className="mb-8">
+      <h2 id="packs-title" className="text-sm font-semibold text-zinc-500">Start with a pack</h2>
+      <p className="mb-3 mt-0.5 text-sm text-zinc-500">The right skills for your kind of site, in one click. A site has one type, so using a pack switches off another pack&apos;s site type.</p>
+      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {library.packs.map((pack) => {
+          const state = packState(pack, using);
+          return (
+            <li key={pack.id} className={`${card} flex flex-col`}>
+              <h3 className="font-medium"><span aria-hidden className="mr-1.5">{pack.emoji}</span>{pack.title}</h3>
+              <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">{pack.tagline}</p>
+              <ul className="mt-2 flex flex-wrap gap-1" aria-label="Skills in this pack">
+                {pack.skills.map((skill) => {
+                  const on = using.some((row) => row.catalogId === skill.id && row.on);
+                  return (
+                    <li key={skill.id} className={`rounded-full px-2 py-0.5 text-xs ${on ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"}`}>
+                      {on && <span aria-label="on">✓ </span>}{skill.title}
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="mt-auto pt-3">
+                {state.all ? (
+                  <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">✓ In use</p>
+                ) : library.canManage ? (
+                  <button onClick={() => apply(pack)} disabled={busy !== null} className={primary}>
+                    {busy === pack.id ? "Switching on…" : state.on > 0 ? `Use the whole pack (${state.on} of ${pack.skills.length} on)` : "Use this pack"}
+                  </button>
+                ) : (
+                  <p className="text-xs text-zinc-500">A team admin can switch this on.</p>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -724,6 +849,99 @@ function FromWebsite({ canManage, onAdded, onError }: { canManage: boolean; onAd
           <div className="flex flex-wrap gap-2">
             <button onClick={() => void add()} disabled={busy !== null || text.trim().length < 20} className={primary}>{busy === "adding" ? "Adding…" : "Add to my skills"}</button>
             <button onClick={() => { setMade(null); setText(""); }} disabled={busy !== null} className={secondary}>Discard</button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const ago = (iso: string) => {
+  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+  return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+};
+
+/** "My taste": a personal skill learned from the person's own edits and chat requests. */
+function TasteCard({ onSaved, onError }: { onSaved: (skill: Skill) => void; onError: (err: unknown, fallback: string) => void }) {
+  const [status, setStatus] = useState<TasteStatus | null>(null);
+  const [busy, setBusy] = useState<"learning" | "saving" | null>(null);
+  const [learned, setLearned] = useState<LearnedTaste | null>(null);
+  const [text, setText] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    // Quietly skipped if it can't load: the rest of the page works without it.
+    getTaste().then((data) => active && setStatus(data)).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  async function learn() {
+    if (learned && text !== learned.text && !window.confirm("Learn again? Your changes to this one will be lost.")) return;
+    setBusy("learning");
+    setLearned(null);
+    try {
+      const result = await learnTaste(savedAiChoice());
+      setLearned(result);
+      setText(result.text);
+    } catch (err) {
+      onError(err, "Could not learn your taste");
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function save() {
+    setBusy("saving");
+    try {
+      const skill = await saveTaste(text);
+      onSaved(skill);
+      setLearned(null);
+      setText("");
+      setStatus(await getTaste().catch(() => status));
+    } catch (err) {
+      onError(err, "Could not save your taste");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (!status) return null;
+  const changes = status.edits + status.prompts;
+  const left = Math.max(0, status.minimum - changes);
+  return (
+    <section aria-labelledby="taste-title" className="rounded-xl border border-violet-200 bg-violet-50/60 p-4 dark:border-violet-900 dark:bg-violet-950/30">
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 id="taste-title" className="font-medium">✨ My taste</h2>
+          <p className="mt-0.5 text-sm text-zinc-600 dark:text-zinc-400">
+            {status.skill
+              ? `Your personal skill, learned ${ago(status.skill.learnedAt)}. ${status.newSince > 0 ? `You've made ${status.newSince} change${status.newSince === 1 ? "" : "s"} since: learn again to include ${status.newSince === 1 ? "it" : "them"}.` : "It updates whenever you learn again."}`
+              : status.ready
+                ? `You seem to have a style. We've seen ${changes} change${changes === 1 ? "" : "s"} you made (by hand and in chat). Turn the ones you repeat into your personal skill, so new sites start the way you like them.`
+                : `Make your edits by hand, in the visual editor or in chat, and the AI learns what you like: rounder corners, more space, a certain font. ${left} more change${left === 1 ? "" : "s"} to go.`}
+          </p>
+        </div>
+        {(status.ready || status.skill) && (
+          <button onClick={() => void learn()} disabled={busy !== null || !status.ready} className={primary}>
+            {busy === "learning" ? "Learning…" : status.skill ? "Learn again" : "Learn my taste"}
+          </button>
+        )}
+      </div>
+      {busy === "learning" && (
+        <p role="status" className="mt-3 text-sm text-zinc-500">Reading your changes from the last 90 days and finding what you do again and again. This takes up to a minute.</p>
+      )}
+      {learned && (
+        <div className="mt-4 space-y-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+            From {learned.edits} edit{learned.edits === 1 ? "" : "s"} and {learned.prompts} chat request{learned.prompts === 1 ? "" : "s"} across {learned.projects} project{learned.projects === 1 ? "" : "s"}.
+            Remove anything that isn&apos;t really you, then save. {learned.existingId ? "It replaces your current taste skill." : ""}
+          </p>
+          <Warnings warnings={learned.warnings} />
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={16} aria-label="Your taste skill" className={`${input} font-mono text-xs leading-relaxed`} />
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => void save()} disabled={busy !== null || text.trim().length < 20} className={primary}>
+              {busy === "saving" ? "Saving…" : learned.existingId ? "Update my taste" : "Save as my taste"}
+            </button>
+            <button onClick={() => { setLearned(null); setText(""); }} disabled={busy !== null} className={secondary}>Discard</button>
           </div>
         </div>
       )}

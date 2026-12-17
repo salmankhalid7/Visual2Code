@@ -280,3 +280,39 @@ test("background tasks: answer at once, keep the result for the owner only, hide
   waits.forEach((r) => r());
   await assert.rejects(getTask("u:1", "not-an-id", { redis }), (e) => e.status === 404);
 });
+
+test("packs: every skill exists, written for Visual2Code, a site type each, within the limit", async () => {
+  const { SKILL_PACKS, SITE_TYPE_IDS, catalogEntry, publicPacks } = await import("../src/skills/skillCatalog.js");
+  const { MAX_ENABLED_SKILLS } = await import("../src/skills/skillFormat.js");
+  assert.ok(SKILL_PACKS.length >= 5);
+  for (const pack of SKILL_PACKS) {
+    assert.ok(pack.skills.length <= MAX_ENABLED_SKILLS - 2, `${pack.id} leaves room for the owner's own skills`);
+    for (const id of pack.skills) assert.equal(catalogEntry(id)?.kind, "builtin", `${pack.id}: ${id} needs no download`);
+    assert.equal(pack.skills.filter((id) => SITE_TYPE_IDS.has(id)).length, 1, `${pack.id} has one site type`);
+  }
+  assert.ok(publicPacks()[0].skills[0].title);
+});
+
+test("my taste: changed lines between two files", async () => {
+  const { changedLines } = await import("../src/skills/tasteService.js");
+  const before = ".btn { border-radius: 4px; }\n.card { padding: 16px; }\n\n.hero h1 { font-size: 40px; }";
+  const after = ".btn { border-radius: 16px; }\n.card { padding: 16px; }\n.hero h1 { font-size: 56px; }\n.hero h1 { font-weight: 700; }";
+  assert.deepEqual(changedLines(before, after), {
+    removed: [".btn { border-radius: 4px; }", ".hero h1 { font-size: 40px; }"],
+    added: [".btn { border-radius: 16px; }", ".hero h1 { font-size: 56px; }", ".hero h1 { font-weight: 700; }"],
+  });
+  assert.deepEqual(changedLines("a\na\nb", "a\nb"), { removed: ["a"], added: [] }, "repeated lines are counted");
+});
+
+test("export: a skill as a portable SKILL.md that credits where it came from", async () => {
+  const { exportMarkdown } = await import("../src/skills/skillService.js");
+  const { parseSkill } = await import("../src/skills/skillFormat.js");
+  const md = exportMarkdown({ name: "taste-skill", description: 'Says "no" to generic', instructions: "Be bold with type and colour, always.", source: "recommended", catalogId: "taste-skill", sourceUrl: "https://github.com/Leonxlnx/taste-skill/tree/main/skills/taste-skill" });
+  const parsed = parseSkill(md);
+  assert.equal(parsed.name, "taste-skill");
+  assert.equal(parsed.description, 'Says "no" to generic');
+  assert.match(parsed.instructions, /From https:\/\/github.com\/Leonxlnx\/taste-skill.*licence MIT/);
+  assert.match(parsed.instructions, /Be bold with type and colour, always\.$/);
+  const own = exportMarkdown({ name: "house", description: "Ours", instructions: "Buttons are dark green and rounded.", source: "pasted", catalogId: null, sourceUrl: null });
+  assert.equal(parseSkill(own).instructions, "Buttons are dark green and rounded.");
+});

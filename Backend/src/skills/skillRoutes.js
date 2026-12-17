@@ -4,6 +4,8 @@ import {
   addFromUrl,
   addPasted,
   addRecommended,
+  downloadSkill,
+  exportSkills,
   editSkill,
   getSkill,
   improveSkill,
@@ -12,9 +14,11 @@ import {
   removeSkill,
   searchSkills,
   updateSkill,
+  usePack,
 } from "./skillService.js";
 import { skillFromWebsite } from "./skillAi.js";
 import { getTask, startTask } from "../lib/backgroundTask.js";
+import { learnTaste, saveTaste, tasteStatus } from "./tasteService.js";
 
 /** Who may read a task's result: the person who started it. */
 export const taskOwner = (access) => `u:${access.user.id}`;
@@ -68,6 +72,38 @@ export function createSkillRouter({ fetchLimit = (req, res, next) => next(), imp
   // A background task's state: { status: "running" | "done" | "failed", data?, error? }.
   router.get("/tasks/:taskId", async (req, res) => {
     res.json({ data: await getTask(taskOwner(accessFrom(req)), req.params.taskId) });
+  });
+
+  // { projectId? }: switch a pack's skills on (adding any the library lacks).
+  router.post("/packs/:packId", async (req, res) => {
+    res.json({ data: await usePack(accessFrom(req), req.params.packId, req.body) });
+  });
+
+  // "My taste": what could be learned now, learning it (background) and saving the reviewed skill.
+  router.get("/my-taste", async (req, res) => {
+    res.json({ data: await tasteStatus(accessFrom(req)) });
+  });
+  router.post("/my-taste", improveLimit, async (req, res) => {
+    const access = accessFrom(req);
+    res.status(202).json({ data: await startTask(taskOwner(access), "skill_my_taste", () => learnTaste(access, req.body)) });
+  });
+  router.put("/my-taste", async (req, res) => {
+    const access = accessFrom(req);
+    const { skill, created } = await saveTaste(access, req.body);
+    res.status(created ? 201 : 200).json({ data: await getSkill(access, skill.id) });
+  });
+
+  // Every skill as a zip of <name>/SKILL.md (?ids=a,b for some).
+  router.get("/export", async (req, res) => {
+    const ids = typeof req.query.ids === "string" && req.query.ids ? req.query.ids.split(",") : undefined;
+    const { filename, buffer } = await exportSkills(accessFrom(req), { ids });
+    res.set({ "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${filename}"`, "Cache-Control": "no-store" }).send(buffer);
+  });
+
+  // One skill as a SKILL.md file.
+  router.get("/:skillId/download", async (req, res) => {
+    const { filename, text } = await downloadSkill(accessFrom(req), req.params.skillId);
+    res.set({ "Content-Type": "text/markdown; charset=utf-8", "Content-Disposition": `attachment; filename="${filename}"`, "Cache-Control": "no-store" }).send(text);
   });
 
   router.get("/:skillId", async (req, res) => {

@@ -86,6 +86,114 @@ Add a little motion that feels polished, never distracting.
 - Every animation is turned off under prefers-reduced-motion.
 - Animate transform and opacity only, for smooth performance.`;
 
+
+// ---------------------------------------------------------------------------
+// Site types: what a kind of site needs, used by the packs below.
+
+const RESTAURANT = `# Restaurant or café site
+
+Visitors want three things fast: is it open, what's on the menu, how do I book or order. Answer them before anything else.
+
+## Top of the page
+- Hero: a mouth-watering food or room photo (not a stock illustration), the name, one line on the style of food, and two buttons: "Book a table" (or "Order online") and "See the menu".
+- Opening hours for today and the address visible in the first screen on a phone, or one tap away.
+
+## Menu
+- A real menu section with categories (Starters, Mains, Desserts, Drinks), each dish with name, short description and price. Mark vegetarian, vegan and gluten-free with a small label and a key.
+- No menu as a PDF or picture only: text, so it's readable on phones and by Google.
+
+## Trust and visiting
+- A short story of the place and the people (2-3 sentences, one photo).
+- 3 reviews with names and stars, and the overall rating if known.
+- Location: address as a map link, a small map, parking or transport in one line, phone as a tel: link.
+- Hours as a clear table; mark today's day.
+
+## Look
+- Warm, appetising colours; photos large; generous spacing. Food photos never smaller than half the screen width on desktop.
+- A sticky "Book a table" button on phones.
+- Footer: hours, address, phone, social links, allergy note.`;
+
+const SAAS_LANDING = `# SaaS or app landing page
+
+One page that turns a visitor into a sign-up. Every section answers a doubt on the way there.
+
+## Order of sections
+1. Hero: a headline with the main outcome (not the feature), a one-line subheadline on how, a primary button ("Start free" / "Get started") and a secondary one ("See how it works"). A product screenshot or short UI mock on the right (below on phones).
+2. Logos of customers or "Trusted by N teams" in one quiet row.
+3. The problem in 2-3 short points, then how the product solves it.
+4. 3-6 features as cards: an icon, a 3-5 word title, one sentence on the benefit.
+5. How it works in 3 numbered steps.
+6. Proof: 2-3 testimonials with name, role, company and photo; a number if there is one ("Saves 6 hours a week").
+7. Pricing: 2-3 plans side by side, the recommended one highlighted, monthly/yearly toggle if relevant, what's included as a checklist, one button per plan.
+8. FAQ: 5-8 questions as an accordion (price, trial, cancel, data, support).
+9. A final call to action that repeats the hero button.
+
+## Look
+- Clean and modern: plenty of white space, one accent colour for buttons and highlights, a crisp sans-serif.
+- Product visuals in a browser or device frame with a soft shadow.
+- Navigation: logo, 3-5 links, "Log in" as text and the main button.
+- The main button looks the same everywhere on the page.`;
+
+const PORTFOLIO = `# Portfolio site
+
+The work is the hero. Everything else gets out of its way.
+
+## Structure
+- Hero: the person's name, what they do in one line ("Product designer helping fintechs ship faster"), and a link to the work and to contact. No long intro.
+- Work: a grid of 4-9 projects, each a large image with title and one-line result or role; hovering slightly lifts or zooms the image. Each opens a case study section or page: the challenge, what they did, the result, 3-6 big images.
+- About: a short paragraph in the first person, a real photo, and the services or skills as a simple list.
+- Clients or testimonials: 2-3 quotes, or a quiet row of logos.
+- Contact: one clear way (email as a mailto link or a short form), plus 2-4 social links.
+
+## Look
+- Minimal and confident: lots of white (or dark) space, one or two typefaces, a restrained palette so the work's colours stand out.
+- Big type for the name and section titles; images edge to edge or in a strict grid with equal gaps.
+- No sliders that hide work, no skill percentage bars.`;
+
+const LOCAL_SERVICE = `# Local service business site
+
+For plumbers, cleaners, salons, clinics, tutors, builders and similar: people want to know you serve their area, what it costs and how to reach you, now.
+
+## Top of the page
+- Hero: what you do and where ("Emergency plumber in Leeds, 7 days a week"), a big "Call now" button (tel: link) and "Get a free quote".
+- Trust strip right under it: years in business, rating and number of reviews, licences or insurance, "No call-out fee" if true.
+
+## Sections
+- Services as cards with a short description and a "from" price when possible.
+- Areas served as a list of towns or a simple map.
+- Why choose us: 3-4 concrete points (response time, guarantee, qualified staff).
+- Before/after photos or a small gallery of real jobs.
+- Reviews: 3-6 with names, town and stars.
+- How it works: call or form → visit or quote → job done.
+- Quote or booking form: name, phone, postcode, what they need, preferred time. Short.
+- FAQ about prices, timing and payment.
+
+## Look
+- Friendly and trustworthy: clear contrast, a calm brand colour plus one strong colour for call buttons.
+- Phone number in the header on every screen size; a sticky call button on phones.
+- Footer: address, hours, phone, email, company number if relevant.`;
+
+const ONLINE_SHOP = `# Online shop or product site
+
+Make products look desirable and buying feel safe and easy.
+
+## Structure
+- Hero: the best product or collection in a large photo, a short line on what makes it special, and "Shop now".
+- Featured products in a grid: photo on a clean background, name, price, rating, and an "Add to cart" button or a quick view. Sale prices show the old price crossed out.
+- Categories as large image tiles.
+- Why buy here: free delivery threshold, returns, secure payment, handmade or sustainable, in a row of 3-4 icons with short text.
+- Reviews with photos when possible.
+- A newsletter sign-up with a clear reason ("10% off your first order").
+
+## Product details
+- Several photos with zoom, clear price, options (size, colour) as buttons not dropdowns where possible, stock or delivery time, and one big "Add to cart" button.
+- Description in short paragraphs and bullet points; size guide and materials as an accordion.
+
+## Look
+- Product photos are the star: consistent backgrounds and ratios, lots of white space.
+- One accent colour for buying buttons only.
+- Cart icon with a count in the header; prices always visible near the product name.`;
+
 export const SKILL_CATALOG = [
   {
     id: "ui-ux-pro-max",
@@ -173,6 +281,41 @@ export const SKILL_CATALOG = [
     category: "Design",
     skill: { name: "subtle-motion", description: "Use when adding animation: small, polished entrances and hover states that respect reduced motion.", instructions: SUBTLE_MOTION },
   }),
+  builtin({
+    id: "restaurant-site",
+    title: "Restaurant & café",
+    tagline: "Hours, menu, booking and location first, with food front and centre.",
+    category: "Site type",
+    skill: { name: "restaurant-site", description: "Use for restaurant, café, bar and bakery sites: hours, menu, booking and location first, with appetising photos.", instructions: RESTAURANT },
+  }),
+  builtin({
+    id: "saas-landing",
+    title: "SaaS landing page",
+    tagline: "Outcome headline, features, proof, pricing and FAQ that lead to sign-up.",
+    category: "Site type",
+    skill: { name: "saas-landing-page", description: "Use for software, app and startup landing pages: an outcome-led hero, features, proof, pricing and FAQ that lead to sign-up.", instructions: SAAS_LANDING },
+  }),
+  builtin({
+    id: "portfolio-site",
+    title: "Portfolio",
+    tagline: "The work as the hero: a project grid, case studies and an easy way to get in touch.",
+    category: "Site type",
+    skill: { name: "portfolio-site", description: "Use for portfolios of designers, photographers, developers and creatives: the work first, case studies, a short about and contact.", instructions: PORTFOLIO },
+  }),
+  builtin({
+    id: "local-service",
+    title: "Local business",
+    tagline: "Call-now buttons, areas served, prices, reviews and a quick quote form.",
+    category: "Site type",
+    skill: { name: "local-service-business", description: "Use for local service businesses (trades, salons, clinics, tutors): what and where, call now, prices, reviews and a quote form.", instructions: LOCAL_SERVICE },
+  }),
+  builtin({
+    id: "online-shop",
+    title: "Online shop",
+    tagline: "Desirable product photos, clear prices and an easy, safe path to buy.",
+    category: "Site type",
+    skill: { name: "online-shop", description: "Use for online shops and product sites: desirable product photos, clear prices and options, trust and an easy path to buy.", instructions: ONLINE_SHOP },
+  }),
 ];
 
 export const catalogEntry = (id) => SKILL_CATALOG.find((entry) => entry.id === id) ?? null;
@@ -182,3 +325,23 @@ export const publicCatalog = () => SKILL_CATALOG.map(({ skill, ...entry }) => ({
   ...entry,
   description: skill?.description ?? entry.tagline,
 }));
+
+/**
+ * Packs: a ready set of skills for a kind of site, all written for
+ * Visual2Code (no download needed). Using one switches its skills on; for a
+ * project, only there. At most 5 skills each, well under the limit of 8.
+ */
+export const SKILL_PACKS = [
+  { id: "restaurant", title: "Restaurant & café", emoji: "🍽️", tagline: "Menu, hours, booking and location, with food front and centre.", skills: ["restaurant-site", "mobile-first", "seo-ready", "accessible"] },
+  { id: "saas", title: "SaaS & apps", emoji: "🚀", tagline: "A landing page that turns visitors into sign-ups.", skills: ["saas-landing", "sales-copy", "subtle-motion", "fast-pages", "accessible"] },
+  { id: "portfolio", title: "Portfolio", emoji: "🎨", tagline: "Show off the work, then make it easy to get in touch.", skills: ["portfolio-site", "subtle-motion", "fast-pages", "accessible"] },
+  { id: "local", title: "Local business", emoji: "📍", tagline: "Call-now buttons, reviews, prices and a quote form.", skills: ["local-service", "mobile-first", "seo-ready", "sales-copy", "accessible"] },
+  { id: "shop", title: "Online shop", emoji: "🛍️", tagline: "Desirable products, clear prices and an easy path to buy.", skills: ["online-shop", "mobile-first", "fast-pages", "sales-copy", "accessible"] },
+];
+
+export const packEntry = (id) => SKILL_PACKS.find((pack) => pack.id === id) ?? null;
+/** The site-type skills: a project uses one at a time. */
+export const SITE_TYPE_IDS = new Set(SKILL_CATALOG.filter((entry) => entry.category === "Site type").map((entry) => entry.id));
+
+/** The packs as shown on the Skills page, with each skill's title. */
+export const publicPacks = () => SKILL_PACKS.map((pack) => ({ ...pack, skills: pack.skills.map((id) => ({ id, title: catalogEntry(id)?.title ?? id })) }));

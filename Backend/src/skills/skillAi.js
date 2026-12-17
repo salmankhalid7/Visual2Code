@@ -30,7 +30,7 @@ const log = logger.child({ component: "skill-ai" });
 export const WEBSITE_SHOT_HEIGHT = 2400;
 
 /** Resolves the AI (the one asked for, else the default), checks the budget, calls it and records the cost. */
-async function askAi(access, { body, system, content, purpose, maxTokens, projectId = null, workspace, hasImages = false }, { connected, loadKey = loadCredentialKey, makeProvider = providerForJob } = {}) {
+export async function askAi(access, { body, system, content, purpose, maxTokens, projectId = null, workspace, hasImages = false }, { connected, loadKey = loadCredentialKey, makeProvider = providerForJob } = {}) {
   const requested = body?.ai && typeof body.ai === "object" ? body.ai : undefined;
   const ai = resolveAiChoice(requested, { hasImages, connected: connected ?? await workspaceCredentialIds(access) });
   await assertWithinBudget(access, ai);

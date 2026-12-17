@@ -43,6 +43,11 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
         onText?.(text);
         return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
       }
+      if (purpose === "skill_my_taste") {
+        const text = "---\nname: my-taste\ndescription: Use on every site: the owner's own design preferences, learned from their edits.\n---\n\n## Spacing and layout\n- Generous white space: sections about 112px apart on computers, 64px on phones.\n\n## Components\n- Buttons and cards have 16px rounded corners.\n- Buttons are dark (#111827) with white text.\n\n## Typography\n- Headings bold (700) and large; body text 18px.\n\n## Things to avoid\n- No gradients behind text.\n";
+        onText?.(text);
+        return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
+      }
       if (purpose === "skill_check") {
         const names = [...(content.at(-1)?.text ?? "").matchAll(/<skill name="([^"]+)"/g)].map((m) => m[1]);
         const text = JSON.stringify({

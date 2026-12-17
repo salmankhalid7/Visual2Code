@@ -1,4 +1,4 @@
-import { apiFetch, ApiError } from "./client";
+import { apiDownload, apiFetch, ApiError } from "./client";
 
 type Data<T> = { data: T };
 
@@ -10,7 +10,7 @@ export type Skill = {
   name: string;
   title: string;
   description: string;
-  source: "recommended" | "url" | "pasted" | "edited" | "website";
+  source: "recommended" | "url" | "pasted" | "edited" | "website" | "taste";
   sourceUrl: string | null;
   catalogId: string | null;
   warnings: SkillWarning[];
@@ -36,9 +36,13 @@ export type CatalogSkill = {
   url?: string;
 };
 
+/** A ready set of skills for a kind of site. */
+export type SkillPack = { id: string; title: string; emoji: string; tagline: string; skills: { id: string; title: string }[] };
+
 export type SkillLibrary = {
   skills: Skill[];
   catalog: CatalogSkill[];
+  packs: SkillPack[];
   canManage: boolean;
   limits: { enabled: number; library: number };
 };
@@ -78,7 +82,7 @@ export type ProjectSkill = Skill & {
   projectSetting: boolean | null;
   active: boolean;
 };
-export type ProjectSkills = { skills: ProjectSkill[]; canEdit: boolean; canManage: boolean; limits: { enabled: number; oneBuild: number } };
+export type ProjectSkills = { skills: ProjectSkill[]; packs: SkillPack[]; canEdit: boolean; canManage: boolean; limits: { enabled: number; oneBuild: number } };
 
 export const getProjectSkills = async (projectId: string) =>
   (await apiFetch<Data<ProjectSkills>>(`/projects/${projectId}/skills`)).data;
@@ -139,3 +143,76 @@ export async function runTask<T>(path: string, body: unknown, { timeoutMs = TASK
     state = (await apiFetch<Data<TaskState<T>>>(`/skills/tasks/${encodeURIComponent(started.taskId)}`)).data;
   }
 }
+
+/** Switches a pack's skills on (adding any missing) for the workspace. */
+export const applySkillPack = async (packId: string) =>
+  (await apiFetch<Data<SkillLibrary>>(`/skills/packs/${encodeURIComponent(packId)}`, { method: "POST", body: "{}" })).data;
+
+/** The same, for one project only. */
+export const applyProjectSkillPack = async (projectId: string, packId: string) =>
+  (await apiFetch<Data<ProjectSkills>>(`/skills/packs/${encodeURIComponent(packId)}`, { method: "POST", body: JSON.stringify({ projectId }) })).data;
+
+/** Which skills of a pack are on, given the skills in use. */
+export function packState(pack: SkillPack, using: { catalogId: string | null; on: boolean }[]) {
+  const on = pack.skills.filter((skill) => using.some((row) => row.catalogId === skill.id && row.on)).length;
+  return { on, all: on === pack.skills.length };
+}
+
+function saveFile(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+}
+
+/** Downloads one skill as a SKILL.md file. */
+export async function downloadSkill(id: string) {
+  const { blob, filename } = await apiDownload(`/skills/${encodeURIComponent(id)}/download`);
+  saveFile(blob, filename ?? "SKILL.md");
+}
+
+/** Downloads every skill as a zip of <name>/SKILL.md folders. */
+export async function exportSkills() {
+  const { blob, filename } = await apiDownload("/skills/export");
+  saveFile(blob, filename ?? "visual2code-skills.zip");
+}
+
+/** "My taste": what could be learned from the person's own changes now. */
+export type TasteStatus = {
+  edits: number;
+  prompts: number;
+  ready: boolean;
+  minimum: number;
+  canManage: boolean;
+  skill: { id: string; title: string; enabled: boolean; learnedAt: string } | null;
+  /** Changes made since the taste skill was last learned. */
+  newSince: number;
+};
+export type LearnedTaste = {
+  text: string;
+  name: string;
+  title: string;
+  description: string;
+  warnings: SkillWarning[];
+  edits: number;
+  prompts: number;
+  projects: number;
+  existingId: string | null;
+  model: string;
+};
+
+export const getTaste = async () => (await apiFetch<Data<TasteStatus>>("/skills/my-taste")).data;
+
+/** Reads the person's edits and asks the AI for their taste (not saved). */
+export const learnTaste = (ai?: { provider: string; model?: string } | null) => runTask<LearnedTaste>("/skills/my-taste", ai ? { ai } : {});
+
+/** Saves the reviewed taste skill (creates it or replaces the old one). */
+export const saveTaste = async (text: string) =>
+  (await apiFetch<Data<Skill>>("/skills/my-taste", { method: "PUT", body: JSON.stringify({ text }) })).data;
