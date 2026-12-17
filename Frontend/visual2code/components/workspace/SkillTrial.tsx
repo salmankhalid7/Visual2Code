@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getVersion, type VersionMeta } from "@/lib/api";
 import type { LoadedAsset } from "@/lib/siteAssets";
 import type { ProjectStack } from "@/lib/stacks";
@@ -72,6 +72,10 @@ export function SkillTrialCompare({ projectId, trial, after, stack, assets, busy
     return () => { active = false; };
   }, [projectId, trial.beforeVersionId]);
 
+  const dialogRef = useRef<HTMLElement & HTMLDivElement>(null);
+  // Keyboard and screen reader users start inside the window.
+  useEffect(() => dialogRef.current?.focus(), []);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -79,7 +83,7 @@ export function SkillTrialCompare({ projectId, trial, after, stack, assets, busy
   }, [onClose]);
 
   return (
-    <div role="dialog" aria-modal="true" aria-labelledby="trial-title" className="fixed inset-0 z-40 flex flex-col bg-white dark:bg-zinc-950">
+    <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="trial-title" className="fixed inset-0 z-40 flex flex-col bg-white outline-none dark:bg-zinc-950">
       <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
         <h2 id="trial-title" className="min-w-0 flex-1 font-semibold">
           Before and after <span className="text-violet-700 dark:text-violet-300">✦ {trial.title}</span>

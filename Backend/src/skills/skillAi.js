@@ -188,10 +188,12 @@ async function skillsToCheck(project, version, userId) {
     where: { workspace: workspaceOfProject(project, userId), name: { in: used } },
     select: { id: true, name: true, description: true, instructions: true, catalogId: true },
   });
-  return used
+  const found = used
     .map((name) => rows.find((row) => row.name === name))
     .filter(Boolean)
     .map((row) => ({ ...row, title: catalogEntry(row.catalogId)?.title ?? titleOf(row.name) }));
+  // Its skills were all removed since: check against the project's own instead.
+  return found.length ? found : activeSkillsFor(project, userId);
 }
 
 function skillsListing(skills) {
@@ -219,7 +221,7 @@ export async function checkSkills(access, projectId, body = {}, deps = {}) {
   if (kept && body?.refresh !== true) return { versionId: version.id, versionNumber: version.number, ...kept, cached: true };
 
   const skills = await skillsToCheck(project, version, access.user.id);
-  if (!skills.length) throw conflict("This version wasn't built with any skills, and none are on for this project.");
+  if (!skills.length) throw conflict("There are no skills to check against: switch some on in Skills first.");
 
   const all = await loadVersionFiles(projectId, version.id);
   const source = splitSourceFiles(all, stackOfProject(project).rules).source;

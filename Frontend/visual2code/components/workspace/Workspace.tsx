@@ -140,7 +140,18 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [checkFor, setCheckFor] = useState<{ id: string; number: number } | null>(null);
   const [trialCompareOpen, setTrialCompareOpen] = useState(false);
   const [trialBusy, setTrialBusy] = useState<"keeping" | "undoing" | null>(null);
-  const [hiddenTrials, setHiddenTrials] = useState<string[]>([]);
+  const [hiddenTrials, setHiddenTrials] = useState<string[]>(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem("v2c:hidden-trials") ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  const hideTrial = (versionId: string) => setHiddenTrials((list) => {
+    const next = [...list.filter((id) => id !== versionId), versionId].slice(-50);
+    try { window.localStorage.setItem("v2c:hidden-trials", JSON.stringify(next)); } catch { /* private mode */ }
+    return next;
+  });
   const [timelapseOpen, setTimelapseOpen] = useState(false);
   // Messages from the site's forms: the panel, and how many are unread.
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -432,11 +443,26 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     return send(prompt, [], savedAiChoice(), assetIds);
   }
 
-  // The project's skills: loaded once, kept fresh by the Skills panel.
+  // The project's skills: loaded on open, again when the Skills window opens
+  // and when the person comes back to this tab (they may have changed the
+  // library on the Skills page meanwhile).
+  const [skillsError, setSkillsError] = useState<string | null>(null);
+  const loadSkills = useCallback(() => {
+    setSkillsError(null);
+    return getProjectSkills(projectId).then(
+      (data) => setProjectSkills(data),
+      (err) => setSkillsError(err instanceof Error ? err.message : "Couldn't load the skills"),
+    );
+  }, [projectId]);
   useEffect(() => {
     let active = true;
-    getProjectSkills(projectId).then((data) => active && setProjectSkills(data)).catch(() => {});
-    return () => { active = false; };
+    getProjectSkills(projectId).then((data) => active && setProjectSkills(data), () => undefined);
+    const onFocus = () => document.visibilityState === "visible" && void getProjectSkills(projectId).then((data) => active && setProjectSkills(data), () => undefined);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onFocus);
+    };
   }, [projectId]);
 
   async function send(
@@ -520,7 +546,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     : dirty ? "Save or discard your code edits before asking the AI for changes." : null;
 
   // "Try it": the newest version applied one skill; offer to compare, keep or go back.
-  const trial = current?.meta?.trial && current.id === project?.latestVersion?.id && !hiddenTrials.includes(current.id)
+  const trial = canEdit && current?.meta?.trial && current.id === project?.latestVersion?.id && !hiddenTrials.includes(current.id)
     && !projectSkills?.skills.some((s) => s.id === current.meta.trial?.skillId && s.active)
     ? current.meta.trial : null;
   const trialBlocked = job ? "Wait for the AI to finish first." : dirty ? "Save or discard your code edits first." : blockedReason;
@@ -535,6 +561,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     setError(null);
     try {
       setProjectSkills(await setProjectSkill(projectId, trial.skillId, true));
+      // Kept: the bar is done, even if the skill is switched off again later.
+      if (current) hideTrial(current.id);
       setTrialCompareOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not keep the skill");
@@ -548,7 +576,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     setError(null);
     try {
       const restored = await restoreVersion(projectId, trial.beforeVersionId);
-      setHiddenTrials((list) => [...list, current.id]);
+      hideTrial(current.id);
       setCurrent(restored);
       setDrafts({});
       setTrialCompareOpen(false);
@@ -567,7 +595,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     ...(project && current ? [{ id: "photos", label: "Photos", hint: "Swap placeholder images for real photos, or change any photo", icon: "photo" as const, onClick: () => setPhotosOpen(true) }] : []),
     ...(project ? [{ id: "files", label: "Files", hint: "Your logo, photos, fonts and files for the site", icon: "files" as const, onClick: () => setFilesOpen(true), badge: project.assets.filter(isSiteAsset).length || undefined }] : []),
     ...(project ? [{ id: "brand", label: "Brand", hint: "Your colours and fonts, made from your logo", icon: "brand" as const, onClick: () => setBrandOpen(true) }] : []),
-    ...(project ? [{ id: "skills", label: "Skills", hint: "Design styles and rules the AI follows in this project", icon: "spark" as const, onClick: () => setSkillsOpen(true), badge: projectSkills?.skills.filter((s) => s.active).length || undefined }] : []),
+    ...(project ? [{ id: "skills", label: "Skills", hint: "Design styles and rules the AI follows in this project", icon: "spark" as const, onClick: () => { setSkillsOpen(true); void loadSkills(); }, badge: projectSkills?.skills.filter((s) => s.active).length || undefined }] : []),
     ...(project && canEdit && versions.length > 0 ? [{ id: "languages", label: "Languages", hint: "Add languages to your site, or translate it", icon: "globe" as const, onClick: () => setTranslateOpen(true) }] : []),
     ...(project && canEdit && current ? [{ id: "ideas", label: "Ideas", hint: "The AI looks at your site and suggests improvements", icon: "bulb" as const, onClick: () => setIdeasOpen(true) }] : []),
     ...(current ? [{ id: "seo", label: "Google", hint: "Search, accessibility and speed score, and how the site appears in Google", icon: "search" as const, onClick: () => setSeoOpen(true) }] : []),
@@ -711,7 +739,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               setCheckFor({ id: version.id, number: version.number });
             } : undefined}
             skills={projectSkills}
-            onOpenSkills={() => setSkillsOpen(true)}
+            onOpenSkills={() => { setSkillsOpen(true); void loadSkills(); }}
             onSelectVersion={(id) => void selectVersion(id)}
             onCancel={canEdit ? cancel : undefined}
             onCaptureWebsite={canEdit ? captureSite : undefined}
@@ -768,7 +796,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               onCompare={() => setTrialCompareOpen(true)}
               onKeep={() => void keepTrial()}
               onUndo={canEdit && trial.beforeVersionId && !trialBlocked ? () => void undoTrial() : undefined}
-              onDismiss={() => setHiddenTrials((list) => [...list, current.id])}
+              onDismiss={() => hideTrial(current.id)}
             />
           )}
           <div className="min-h-0 flex-1">
@@ -941,6 +969,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         <ProjectSkillsPanel
           projectId={projectId}
           state={projectSkills}
+          loadError={skillsError}
+          onRetry={() => void loadSkills()}
           onChange={setProjectSkills}
           onClose={() => setSkillsOpen(false)}
           tryBlockedReason={!current ? "Build the site first, then try skills on it." : trialBlocked}

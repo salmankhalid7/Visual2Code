@@ -241,7 +241,7 @@ export function ChatPanel({
               {changeSummary(version) &&<span className="block text-xs text-zinc-500">{changeSummary(version)}</span>}
               {skillsSummary(version) && <span className="block text-xs text-violet-700 dark:text-violet-300">✦ {skillsSummary(version)}</span>}
             </button>
-            {onCheckSkills && skillsSummary(version) && (
+            {onCheckSkills && skillsSummary(version) && (version.id === currentVersionId || version.meta?.skillCheck) && (
               <button type="button" onClick={() => onCheckSkills(version)} className="text-xs text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
                 {checkLabel(version)}
               </button>
@@ -443,7 +443,11 @@ function SkillsRow({ skills, picked, picking, onPicking, onPick, onOpenSkills }:
     <div className="space-y-1.5 text-xs">
       <p className="text-zinc-500">
         <span aria-hidden>✦ </span>
-        {active.length ? <>Skills: {active.map((s) => s.title).join(", ")}</> : "No skills in use"}
+        {active.length ? (
+          <span title={active.map((s) => s.title).join(", ")}>
+            Skills: {active.slice(0, 2).map((s) => s.title).join(", ")}{active.length > 2 && ` +${active.length - 2} more`}
+          </span>
+        ) : "No skills in use"}
         {onOpenSkills && (
           <>
             {" · "}
@@ -469,11 +473,21 @@ function SkillsRow({ skills, picked, picking, onPicking, onPick, onOpenSkills }:
         </div>
       )}
       {picking && (
-        <ul role="listbox" aria-label="Skills for this build" aria-multiselectable="true" className="max-h-48 overflow-auto rounded-md border border-zinc-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
+        <ul
+          role="listbox"
+          aria-label="Skills for this build"
+          aria-multiselectable="true"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              onPicking(false);
+            }
+          }}
+          className="max-h-48 overflow-auto rounded-md border border-zinc-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
           {extra.map((s) => {
             const on = picked.includes(s.id);
             return (
-              <li key={s.id}>
+              <li key={s.id} role="none">
                 <button
                   type="button"
                   role="option"

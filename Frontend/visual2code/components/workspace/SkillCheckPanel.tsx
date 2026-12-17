@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { checkSkills, type SkillCheck, type SkillCheckResult } from "@/lib/api";
 import { savedAiChoice } from "./AiPicker";
 
@@ -44,6 +44,10 @@ export function SkillCheckPanel({ projectId, versionId, versionNumber, blockedRe
     return () => { active = false; };
   }, [projectId, versionId]);
 
+  const dialogRef = useRef<HTMLElement & HTMLDivElement>(null);
+  // Keyboard and screen reader users start inside the window.
+  useEffect(() => dialogRef.current?.focus(), []);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -73,12 +77,12 @@ export function SkillCheckPanel({ projectId, versionId, versionNumber, blockedRe
   return (
     <div className="fixed inset-0 z-40 flex items-start justify-center overflow-auto bg-black/30 p-4" onClick={onClose}>
       <section
-        role="dialog"
+        ref={dialogRef} tabIndex={-1} role="dialog"
         aria-modal="true"
         aria-labelledby="skill-check-title"
         aria-busy={loading}
         onClick={(event) => event.stopPropagation()}
-        className="my-12 w-full max-w-2xl space-y-4 rounded-lg bg-white p-5 text-sm shadow-xl dark:bg-zinc-950"
+        className="my-12 w-full max-w-2xl space-y-4 rounded-lg outline-none bg-white p-5 text-sm shadow-xl dark:bg-zinc-950"
       >
         <div className="flex items-center gap-3">
           <h2 id="skill-check-title" className="text-lg font-semibold">Does v{versionNumber} follow its skills?</h2>

@@ -40,6 +40,8 @@ const TABS: { id: Tab; label: string }[] = [
 const SOURCE_LABEL: Record<Skill["source"], string> = { recommended: "Recommended", url: "From a link", pasted: "Pasted", edited: "Edited", website: "From a website" };
 const errorText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
+// Warnings worth a second look before the AI follows the skill.
+const SERIOUS = new Set(["override", "tracking", "data", "external-scripts", "hidden"]);
 const kChars = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k characters` : `${n} characters`);
 
 const button = "rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-50";
@@ -65,6 +67,11 @@ function Skills() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("mine");
+  // Messages show at the top: bring them into view (the user may be far down the page).
+  const messageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error || notice) messageRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [error, notice]);
 
   useEffect(() => {
     let active = true;
@@ -84,8 +91,17 @@ function Skills() {
   const enabledCount = library.skills.filter((s) => s.enabled).length;
   const added = (skill: Skill) => {
     setLibrary((lib) => lib && { ...lib, skills: [...lib.skills, skill] });
-    setNotice(`Added "${skill.title}"${skill.enabled ? " and switched it on" : ". Read its warnings, then switch it on"}.`);
+    setNotice(`Added "${skill.title}"${skill.enabled
+      ? " and switched it on."
+      : enabledCount >= library.limits.enabled
+        ? `. It's off because ${library.limits.enabled} skills are already on: switch one off in My skills to use it.`
+        : ". It's off for now: read its warnings in My skills, then switch it on if you're happy with it."}`);
     setError(null);
+  };
+  const switchTab = (next: Tab) => {
+    setTab(next);
+    setError(null);
+    setNotice(null);
   };
   const onError = (err: unknown, fallback: string) => {
     setError(errorText(err, fallback));
@@ -109,14 +125,14 @@ function Skills() {
         )}
       </div>
 
-      <nav className="flex flex-wrap gap-1 border-b border-zinc-200 dark:border-zinc-800" role="tablist">
+      <nav className="-mx-4 flex gap-1 overflow-x-auto overflow-y-hidden border-b border-zinc-200 px-4 sm:mx-0 sm:px-0 dark:border-zinc-800" role="tablist" aria-label="Skills">
         {TABS.filter((t) => library.canManage || t.id === "mine" || t.id === "recommended").map((t) => (
           <button
             key={t.id}
             role="tab"
             aria-selected={tab === t.id}
-            onClick={() => setTab(t.id)}
-            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${tab === t.id ? "border-zinc-900 dark:border-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}
+            onClick={() => switchTab(t.id)}
+            className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${tab === t.id ? "border-zinc-900 dark:border-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}
           >
             {t.label}
             {t.id === "mine" && library.skills.length > 0 && <span className="ml-1.5 rounded-full bg-zinc-100 px-1.5 text-xs dark:bg-zinc-800">{library.skills.length}</span>}
@@ -124,8 +140,20 @@ function Skills() {
         ))}
       </nav>
 
-      {notice && <p role="status" className="rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">{notice}</p>}
-      {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
+      <div ref={messageRef} className="scroll-mt-4 space-y-2 empty:hidden">
+        {notice && (
+          <p role="status" className="flex items-start gap-2 rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+            <span className="flex-1">{notice}</span>
+            <button onClick={() => setNotice(null)} aria-label="Dismiss" className="leading-none opacity-70 hover:opacity-100">×</button>
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="flex items-start gap-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+            <span className="flex-1">{error}</span>
+            <button onClick={() => setError(null)} aria-label="Dismiss" className="leading-none opacity-70 hover:opacity-100">×</button>
+          </p>
+        )}
+      </div>
 
       {tab === "mine" && (
         <MySkills
@@ -133,7 +161,7 @@ function Skills() {
           onChange={(skill) => setLibrary((lib) => lib && { ...lib, skills: lib.skills.map((s) => (s.id === skill.id ? skill : s)) })}
           onRemove={(id) => setLibrary((lib) => lib && { ...lib, skills: lib.skills.filter((s) => s.id !== id) })}
           onError={onError}
-          onBrowse={() => setTab("recommended")}
+          onBrowse={() => switchTab("recommended")}
         />
       )}
       {tab === "recommended" && <Recommended library={library} entries={library.catalog} onAdded={added} onError={onError} />}
@@ -199,7 +227,12 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
     );
   }
 
+  const enabledCount = library.skills.filter((s) => s.enabled).length;
+  const full = enabledCount >= library.limits.enabled;
+
   async function toggle(skill: Skill, enabled: boolean) {
+    const serious = skill.warnings.filter((w) => SERIOUS.has(w.id));
+    if (enabled && serious.length && !window.confirm(`Switch on "${skill.title}"? We found:\n\n${serious.map((w) => `• ${w.text}`).join("\n")}\n\nThe AI ignores requests like these, but read the skill first if you're not sure.`)) return;
     setBusy(skill.id);
     try {
       onChange(await setSkillEnabled(skill.id, enabled));
@@ -237,6 +270,10 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
   }
 
   return (
+    <>
+    {full && library.canManage && library.skills.some((s) => !s.enabled) && (
+      <p className="mb-3 text-sm text-zinc-500">{library.limits.enabled} skills are on, the most at once. Switch one off to switch on another.</p>
+    )}
     <ul className="space-y-3">
       {library.skills.map((skill) => (
         <li key={skill.id} className={card}>
@@ -252,12 +289,26 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
                 <a href={skill.sourceUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block break-all text-xs text-zinc-500 underline">{skill.sourceUrl}</a>
               )}
               <Warnings warnings={skill.warnings} />
-              <div className="mt-3 flex gap-2">
-                <button onClick={() => read(skill)} className={secondary}>{skill.id in open ? "Hide" : "Read it"}</button>
-                {library.canManage && editing !== skill.id && <button onClick={() => setEditing(skill.id)} className={secondary}>Edit</button>}
-                {library.canManage && <button onClick={() => remove(skill)} disabled={busy === skill.id} className={secondary}>Remove</button>}
-              </div>
-              {skill.id in open && (open[skill.id] == null ? <p className="mt-3 text-sm text-zinc-500">Loading…</p> : <Instructions text={open[skill.id] ?? ""} />)}
+              {editing !== skill.id && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button onClick={() => read(skill)} aria-expanded={skill.id in open} className={secondary}>{skill.id in open ? "Hide" : "Read it"}</button>
+                  {library.canManage && (
+                    <button
+                      onClick={() => {
+                        setEditing(skill.id);
+                        setOpen((o) => without(o, skill.id));
+                      }}
+                      disabled={editing !== null}
+                      title={editing !== null ? "Finish editing the other skill first" : undefined}
+                      className={secondary}
+                    >
+                      Edit
+                    </button>
+                  )}
+                  {library.canManage && <button onClick={() => remove(skill)} disabled={busy === skill.id} className={secondary}>Remove</button>}
+                </div>
+              )}
+              {editing !== skill.id && skill.id in open && (open[skill.id] == null ? <p className="mt-3 text-sm text-zinc-500">Loading…</p> : <Instructions text={open[skill.id] ?? ""} />)}
               {editing === skill.id && (
                 <SkillEditor
                   skill={skill}
@@ -274,7 +325,7 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
             <div className="flex flex-col items-center gap-1">
               <Toggle
                 on={skill.enabled}
-                disabled={!library.canManage || busy === skill.id}
+                disabled={!library.canManage || busy === skill.id || (!skill.enabled && full)}
                 label={`${skill.title} ${skill.enabled ? "on" : "off"}`}
                 onChange={(on) => toggle(skill, on)}
               />
@@ -284,6 +335,7 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
         </li>
       ))}
     </ul>
+    </>
   );
 }
 
@@ -481,7 +533,7 @@ function Search({ library, onAdded, onError }: { library: SkillLibrary; onAdded:
     <div className="space-y-6">
       <form onSubmit={submit} className="flex gap-2">
         <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search skills, e.g. landing page, animation, accessibility" className={input} aria-label="Search skills" />
-        <button type="submit" disabled={searching || query.trim().length < 2} className={primary}>{searching ? "Searching…" : "Search"}</button>
+        <button type="submit" disabled={searching || query.trim().length < 2} className={`${primary} shrink-0`}>{searching ? "Searching…" : "Search"}</button>
       </form>
 
       {results && (
@@ -572,7 +624,7 @@ function FromLink({ onAdded, onError }: { onAdded: (skill: Skill) => void; onErr
           className="flex gap-2"
         >
           <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo/tree/main/skills/my-skill" className={input} aria-label="Skill link" />
-          <button type="submit" disabled={!url.trim()} className={primary}>Read skill</button>
+          <button type="submit" disabled={!url.trim()} className={`${primary} shrink-0`}>Read skill</button>
         </form>
         {reading && <LinkReader key={reading} url={reading} onAdded={(s) => { onAdded(s); setUrl(""); }} onError={onError} onCancel={() => setReading(null)} />}
       </section>
@@ -613,6 +665,7 @@ function FromWebsite({ canManage, onAdded, onError }: { canManage: boolean; onAd
   async function make(event: FormEvent) {
     event.preventDefault();
     if (!url.trim()) return;
+    if (made && text !== made.text && !window.confirm("Make a new skill? Your changes to this one will be lost.")) return;
     setBusy("making");
     setMade(null);
     try {
@@ -742,7 +795,7 @@ function SkillEditor({ skill, onSaved, onCancel, onError }: {
     <div className="mt-3 space-y-2">
       <p className="text-xs text-zinc-500">
         Change anything: the name and description go between the <code>---</code> lines, then the instructions.
-        {skill.source !== "pasted" && skill.source !== "edited" && " Your copy changes; the original stays where it was."}
+        {(skill.source === "recommended" || skill.source === "url") && " Only your copy changes; the original stays where it was."}
       </p>
       {improved && beforeImprove != null && (
         <div className="rounded-md bg-violet-50 px-3 py-2 text-xs text-violet-900 dark:bg-violet-950 dark:text-violet-200">
@@ -775,7 +828,16 @@ function SkillEditor({ skill, onSaved, onCancel, onError }: {
         <button onClick={() => void improve()} disabled={busy !== null} className={secondary} title="The AI rewrites it so the website builder follows it better">
           {busy === "improving" ? "Improving… (up to a minute)" : "✦ Improve with AI"}
         </button>
-        <button onClick={onCancel} disabled={busy !== null} className={secondary}>Cancel</button>
+        <button
+          onClick={() => {
+            if (text !== original && !window.confirm("Discard your changes to this skill?")) return;
+            onCancel();
+          }}
+          disabled={busy !== null}
+          className={secondary}
+        >
+          Cancel
+        </button>
       </div>
     </div>
   );
