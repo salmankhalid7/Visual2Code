@@ -13,6 +13,7 @@ import {
   searchSkills,
   updateSkill,
 } from "./skillService.js";
+import { skillFromWebsite } from "./skillAi.js";
 
 /**
  * Mounted at /skills (signed in). Anyone in the workspace may look; changes
@@ -50,6 +51,11 @@ export function createSkillRouter({ fetchLimit = (req, res, next) => next(), imp
   // { text, ai? }: the AI rewrites a SKILL.md for this app (not saved).
   router.post("/improve", improveLimit, async (req, res) => {
     res.json({ data: await improveSkill(accessFrom(req), req.body) });
+  });
+
+  // { url, ai? }: the AI writes a skill from a website's look (not saved).
+  router.post("/from-website", fetchLimit, improveLimit, async (req, res) => {
+    res.json({ data: await skillFromWebsite(accessFrom(req), req.body) });
   });
 
   router.get("/:skillId", async (req, res) => {

@@ -8,13 +8,20 @@ import { setProjectSkill, type ProjectSkill, type ProjectSkills } from "@/lib/ap
  * Which of the workspace's skills this project uses. Each follows the
  * workspace (the Skills page) unless switched on or off here.
  */
-export function ProjectSkillsPanel({ projectId, state, onChange, onClose }: {
+export function ProjectSkillsPanel({ projectId, state, onChange, onClose, onTry, tryBlockedReason = null, onCheck }: {
   projectId: string;
   state: ProjectSkills | null;
   onChange: (state: ProjectSkills) => void;
   onClose: () => void;
+  /** "Try it": builds the site with one skill, to compare before and after. */
+  onTry?: (skill: ProjectSkill) => Promise<void>;
+  /** Why "Try it" can't start now, if so. */
+  tryBlockedReason?: string | null;
+  /** Opens "Does it follow its skills?" for the version shown. */
+  onCheck?: () => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [trying, setTrying] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -76,6 +83,19 @@ export function ProjectSkillsPanel({ projectId, state, onChange, onClose }: {
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{skill.title}</p>
                     <p className="line-clamp-2 text-sm text-zinc-600 dark:text-zinc-400">{skill.description}</p>
+                    {!skill.active && onTry && state.canEdit && (
+                      <button
+                        onClick={async () => {
+                          setTrying(skill.id);
+                          try { await onTry(skill); } finally { setTrying(null); }
+                        }}
+                        disabled={tryBlockedReason !== null || trying !== null}
+                        title={tryBlockedReason ?? "Rebuild the site with this skill, then compare before and after"}
+                        className="mt-1.5 rounded-md border border-violet-300 px-2 py-0.5 text-xs font-medium text-violet-800 hover:bg-violet-50 disabled:opacity-40 dark:border-violet-800 dark:text-violet-200 dark:hover:bg-violet-950"
+                      >
+                        {trying === skill.id ? "Starting…" : "✦ Try it"}
+                      </button>
+                    )}
                     <p className="mt-1 text-xs text-zinc-500">
                       {skill.projectSetting === null
                         ? `Same as workspace (${skill.workspaceEnabled ? "on" : "off"})`
@@ -102,6 +122,19 @@ export function ProjectSkillsPanel({ projectId, state, onChange, onClose }: {
               ))}
             </ul>
           </>
+        )}
+        {state && state.skills.some((s) => !s.active) && onTry && state.canEdit && (
+          <p className="mt-3 text-xs text-zinc-500">
+            {tryBlockedReason ?? "“Try it” rebuilds the site with that skill so you can compare before and after, then keep it or go back."}
+          </p>
+        )}
+        {onCheck && state?.skills.some((s) => s.active) && (
+          <div className="mt-4 flex items-center gap-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+            <p className="flex-1 text-xs text-zinc-500">Is the site following these skills?</p>
+            <button onClick={onCheck} className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800">
+              Check the site
+            </button>
+          </div>
         )}
         {state && !state.canEdit && <p className="mt-3 text-xs text-zinc-500">You have view-only access to this project.</p>}
       </div>

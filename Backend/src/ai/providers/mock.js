@@ -35,6 +35,27 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
         onText?.(text);
         return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
       }
+      // Skills (src/skills/): fixed answers, so the features can be tried without keys.
+      if (purpose === "skill_from_website" || purpose === "skill_improve") {
+        const text = purpose === "skill_improve"
+          ? (content.find((part) => part.type === "text")?.text.match(/<skill>\n([\s\S]*)\n<\/skill>/)?.[1] ?? "").trim()
+          : "---\nname: calm-editorial\ndescription: A calm, editorial style with generous white space, serif headings and one warm accent. Use for service businesses that want to feel premium.\n---\n\n## Colours\n- Background #FAF8F5, surfaces #FFFFFF, text #1F2937, muted text #6B7280.\n- One accent, #C2410C, only for buttons and links.\n\n## Typography\n- Headings: Fraunces (Google Font), 600 weight, 56px on computers, 36px on phones, line height 1.1.\n- Body: Inter, 17px, line height 1.7.\n\n## Layout\n- Content 1120px wide, sections 120px apart (72px on phones).\n- Hero: big heading on the left, photo on the right; stacked on phones.\n\n## Components\n- Buttons: 999px corners, 14px 28px padding, accent background, white text, no shadow.\n- Cards: white, 16px corners, a 1px #E5E7EB border, no shadow.\n\n## Writing\n- Short, calm sentences. No exclamation marks.\n";
+        onText?.(text);
+        return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
+      }
+      if (purpose === "skill_check") {
+        const names = [...(content.at(-1)?.text ?? "").matchAll(/<skill name="([^"]+)"/g)].map((m) => m[1]);
+        const text = JSON.stringify({
+          results: names.map((skill, i) => (i === 0
+            ? { skill, verdict: "mostly", summary: "The site follows most of this skill, with a couple of gaps.", problems: [
+              { title: "Buttons need more contrast", why: "The skill asks for clear, high-contrast buttons; the main button is pale.", prompt: "Make the main button use a strong accent background with white text, and at least 4.5:1 contrast." },
+              { title: "Bigger tap targets on phones", why: "The skill asks for 44px tap targets; some links are smaller on phones.", prompt: "Make every button and link in the navigation at least 44px tall on phones." },
+            ] }
+            : { skill, verdict: "follows", summary: "The site follows this skill well.", problems: [] })),
+        });
+        onText?.(text);
+        return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
+      }
       // Choosing a stack for a beginner: a fixed, cheap answer.
       if (purpose === "choose_stack") {
         const words = request.toLowerCase();

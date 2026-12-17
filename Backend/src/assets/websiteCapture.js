@@ -111,7 +111,7 @@ const defaultResolve = (host) => lookup(host, { all: true, verbatim: true });
  * `resolve`, `allowHost` and `browserArgs` are for tests: they replace DNS
  * lookups, let a local test server through, and map a name to it.
  */
-export async function captureWebsite(input, { executablePath, timeoutMs = 30_000, resolve = defaultResolve, allowHost = () => false, browserArgs } = {}) {
+export async function captureWebsite(input, { executablePath, timeoutMs = 30_000, resolve = defaultResolve, allowHost = () => false, browserArgs, withStyles = false } = {}) {
   const url = normalizeWebsiteUrl(input);
   const isPublicHost = hostChecker(resolve);
   const allowed = async (target) => {
@@ -181,9 +181,16 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
         if (viewport !== "desktop") return { shot };
         const read = await page.evaluate(() => ({ title: document.title || "", text: document.body?.innerText ?? "" })).catch(() => ({ title: "", text: "" }));
         const text = read.text.replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();
+        const styles = withStyles ? await page.evaluate(readPageStyles).catch(() => null) : undefined;
         return {
           shot,
-          info: { finalUrl: page.url(), title: read.title.trim().slice(0, 200), text: text.slice(0, MAX_PAGE_TEXT), textTruncated: text.length > MAX_PAGE_TEXT },
+          info: {
+            finalUrl: page.url(),
+            title: read.title.trim().slice(0, 200),
+            text: text.slice(0, MAX_PAGE_TEXT),
+            textTruncated: text.length > MAX_PAGE_TEXT,
+            ...(styles ? { styles } : {}),
+          },
         };
       } finally {
         await context.close().catch(() => {});
@@ -196,6 +203,55 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
     await browser.close().catch(() => {});
   }
 }
+
+/**
+ * Runs in the page: the design facts a screenshot can't give exactly
+ * (fonts, sizes, colours, corners, shadows, widths), most used first.
+ */
+/* c8 ignore start */
+function readPageStyles() {
+  const top = (map, n) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([value, count]) => ({ value, count }));
+  const add = (map, key, weight = 1) => key && map.set(key, (map.get(key) ?? 0) + weight);
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const pick = (selector, max = 400) => [...document.querySelectorAll(selector)].filter(visible).slice(0, max);
+  const font = (cs) => cs.fontFamily.split(",")[0].replace(/["']/g, "").trim();
+  const describe = (el) => { const cs = getComputedStyle(el); return { font: font(cs), size: cs.fontSize, weight: cs.fontWeight, lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing, transform: cs.textTransform, color: cs.color }; };
+  const headings = {};
+  for (const tag of ["h1", "h2", "h3"]) { const el = pick(tag, 1)[0]; if (el) headings[tag] = describe(el); }
+  const body = pick("p", 1)[0];
+  const textColors = new Map(); const backgrounds = new Map(); const fonts = new Map();
+  for (const el of pick("body, body *", 1500)) {
+    const cs = getComputedStyle(el);
+    const area = Math.min(el.getBoundingClientRect().width * el.getBoundingClientRect().height, 2_000_000);
+    if (cs.backgroundColor && !/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor)) add(backgrounds, cs.backgroundColor, area / 1000);
+    if (el.childNodes.length && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) { add(textColors, cs.color); add(fonts, font(cs)); }
+  }
+  const buttons = pick("button, a[class*='btn'], a[class*='button'], [role='button'], input[type='submit']", 12).map((el) => {
+    const cs = getComputedStyle(el);
+    return { text: (el.innerText || el.value || "").trim().slice(0, 30), background: cs.backgroundColor, color: cs.color, radius: cs.borderRadius, padding: cs.padding, border: cs.border, shadow: cs.boxShadow === "none" ? null : cs.boxShadow, weight: cs.fontWeight, transform: cs.textTransform };
+  });
+  const radii = new Map(); const shadows = new Map();
+  for (const el of pick("div, section, article, img, a, button, input", 1200)) {
+    const cs = getComputedStyle(el);
+    if (cs.borderRadius && cs.borderRadius !== "0px") add(radii, cs.borderRadius);
+    if (cs.boxShadow && cs.boxShadow !== "none") add(shadows, cs.boxShadow);
+  }
+  const widest = pick("main, section, header, footer, div", 600).map((el) => el.getBoundingClientRect().width).filter((w) => w < window.innerWidth - 40).sort((a, b) => b - a)[0];
+  const sections = pick("section, main > div", 30).map((el) => getComputedStyle(el).paddingTop).filter((v) => v !== "0px");
+  return {
+    headings,
+    body: body ? describe(body) : null,
+    fonts: top(fonts, 5),
+    textColors: top(textColors, 8),
+    backgrounds: top(backgrounds, 8),
+    buttons: buttons.slice(0, 6),
+    radii: top(radii, 5),
+    shadows: top(shadows, 3),
+    contentWidth: widest ? Math.round(widest) : null,
+    sectionPadding: [...new Set(sections)].slice(0, 5),
+  };
+}
+/* c8 ignore stop */
 
 /** The note that gives the AI a captured page's words, to use as they are. */
 export function websiteTextNote(pages) {

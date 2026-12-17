@@ -170,7 +170,9 @@ export async function addPasted(access, body) {
   } catch (error) {
     throw asHttp(error);
   }
-  return saveSkill(access, skill, { source: "pasted" });
+  // Written by the AI from a website's look (skillAi.js), then read by the owner.
+  const fromWebsite = typeof body?.websiteUrl === "string" && /^https?:\/\//.test(body.websiteUrl) ? body.websiteUrl.slice(0, 500) : null;
+  return saveSkill(access, skill, fromWebsite ? { source: "website", sourceUrl: fromWebsite } : { source: "pasted" });
 }
 
 /** Switches a skill on or off: { enabled }. */

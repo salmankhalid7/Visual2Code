@@ -340,6 +340,7 @@ async function processProjectJob(job, record, provider) {
   const monitor = startJobMonitor(record.id, live, controller);
   // The project's skills, plus any picked for this build only.
   const skills = await activeSkillsFor(project, record.userId, record.input.skillIds);
+  const tried = typeof record.input.metadata?.trySkillId === "string" ? skills.find((skill) => skill.id === record.input.metadata.trySkillId) : null;
   let result;
   try {
     result = await runGeneration({
@@ -397,6 +398,8 @@ async function processProjectJob(job, record, provider) {
     stack: stack.id,
     backend: Boolean(stack.backend),
     ...(skills.length ? { skills: skills.map((skill) => ({ name: skill.name, title: skill.title, oneBuild: skill.oneBuild })) } : {}),
+    // "Try it": a build that applies one skill, to compare with the version before.
+    ...(tried ? { trial: { skillId: tried.id, name: tried.name, title: tried.title, beforeVersionId: baseVersionId ?? null } } : {}),
     ...(stackChoice ? { stackChosenBy: "ai" } : {}),
     ...(backendChoice ? { backendChosenBy: "ai" } : {}),
   };

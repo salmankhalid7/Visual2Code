@@ -64,7 +64,7 @@ export function parseSuggestions(text) {
   return { summary: clean(data.summary, 300), suggestions: items };
 }
 
-async function screenshots(files, project, assets) {
+export async function screenshots(files, project, assets) {
   const browser = findBrowser(env.chromiumPath);
   if (!browser) return [];
   const stack = stackOfProject(project);
@@ -85,7 +85,7 @@ async function screenshots(files, project, assets) {
   }
 }
 
-function codeListing(source) {
+export function codeListing(source) {
   let total = 0;
   const parts = [];
   for (const [path, content] of Object.entries(source).sort(([a], [b]) => a.localeCompare(b))) {

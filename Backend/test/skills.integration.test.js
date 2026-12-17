@@ -155,3 +155,88 @@ test("skills per project, one-build skills, editing and improving", { skip }, as
     await prisma.skill.deleteMany({ where: { workspace: `u:${user.id}` } });
   }
 });
+
+test("a skill from a website, and checking a version against its skills", { skip }, async () => {
+  const access = { user, organizationId: null, role: null, request: {} };
+  const ai = await import("../src/skills/skillAi.js");
+  const projects = await import("../src/projects/projectService.js");
+  const versions = await import("../src/projects/versionStore.js");
+
+  // From a website: the demo AI writes a style skill; nothing is saved until added.
+  const jpeg = Buffer.from("ffd8ffe000", "hex");
+  const capture = async (url, options) => {
+    assert.equal(options.withStyles, true);
+    return { url: "https://calm.example.com/", finalUrl: "https://calm.example.com/", title: "Calm", text: "Hello", styles: { fonts: [] }, shots: [{ viewport: "desktop", jpeg }, { viewport: "mobile", jpeg }] };
+  };
+  const made = await ai.skillFromWebsite(access, { url: "calm.example.com", ai: { provider: "mock" } }, { connected: {}, capture, findBrowser: () => "/chromium" });
+  assert.equal(made.name, "calm-editorial");
+  assert.equal(made.url, "https://calm.example.com/");
+  assert.equal(await prisma.skill.count({ where: { workspace: `u:${user.id}` } }), 0);
+  await assert.rejects(ai.skillFromWebsite(access, { url: "x" }, { findBrowser: () => null }), (e) => e.status === 503);
+  const saved = await skills.addPasted(access, { text: made.text, websiteUrl: made.url });
+  assert.equal(saved.source, "website");
+  assert.equal(saved.sourceUrl, "https://calm.example.com/");
+
+  // Checking: against the skills the version was built with, kept on the version.
+  const seo = await skills.addRecommended(access, { id: "seo-ready" });
+  const project = await projects.createProject(access, { name: "Calm", stack: "react" });
+  try {
+    await assert.rejects(ai.checkSkills(access, project.id, {}, { screenshots: async () => [] }), (e) => e.status === 404);
+    const v1 = await versions.createProjectVersion({
+      projectId: project.id,
+      source: "MANUAL_EDIT",
+      files: { "src/App.jsx": "export default () => <h1>Hi</h1>;\n", "src/index.css": "" },
+      meta: { skills: [{ name: "seo-ready", title: "SEO-ready", oneBuild: false }, { name: "calm-editorial", title: "Calm Editorial", oneBuild: true }] },
+    });
+    const first = await ai.checkSkills(access, project.id, { ai: { provider: "mock" } }, { connected: {}, screenshots: async () => [] });
+    assert.equal(first.versionId, v1.id);
+    assert.equal(first.cached, false);
+    assert.deepEqual(first.results.map((r) => [r.skill, r.verdict]), [["seo-ready", "mostly"], ["calm-editorial", "follows"]]);
+    assert.ok(first.results[0].problems.every((p) => p.title && p.prompt));
+    const again = await ai.checkSkills(access, project.id, {}, { screenshots: async () => { throw new Error("not called"); } });
+    assert.equal(again.cached, true);
+
+    // A version without skills is checked against the project's own.
+    await versions.createProjectVersion({ projectId: project.id, source: "MANUAL_EDIT", files: { "src/App.jsx": "export default () => <h1>Hi</h1>;\n", "src/index.css": "" } });
+    await skills.updateSkill(access, saved.id, { enabled: false });
+    const plain = await ai.checkSkills(access, project.id, { ai: { provider: "mock" } }, { connected: {}, screenshots: async () => [] });
+    assert.deepEqual(plain.results.map((r) => r.skill), ["seo-ready"]);
+    await skills.updateSkill(access, seo.id, { enabled: false });
+    await assert.rejects(ai.checkSkills(access, project.id, { refresh: true, ai: { provider: "mock" } }, { connected: {}, screenshots: async () => [] }), (e) => e.status === 409);
+  } finally {
+    await prisma.project.delete({ where: { id: project.id } });
+    await prisma.skill.deleteMany({ where: { workspace: `u:${user.id}` } });
+  }
+});
+
+test("“Try it”: a build with one skill marks the new version to compare", { skip }, async () => {
+  const access = { user, organizationId: null, role: null, request: {} };
+  const projects = await import("../src/projects/projectService.js");
+  const versions = await import("../src/projects/versionStore.js");
+  const { processGenerationJob } = await import("../src/jobs/generationProcessor.js");
+  const motion = await skills.addRecommended(access, { id: "subtle-motion" });
+  await skills.updateSkill(access, motion.id, { enabled: false });
+  const project = await projects.createProject(access, { name: "Trial", stack: "react" });
+  try {
+    const v1 = await versions.createProjectVersion({ projectId: project.id, source: "MANUAL_EDIT", files: { "src/App.jsx": "export default function App() { return <h1>Hi</h1>; }\n", "src/index.css": "" } });
+    const id = randomUUID();
+    await prisma.generationJob.create({
+      data: {
+        id,
+        idempotencyKey: `trial-${id}`,
+        userId: user.id,
+        projectId: project.id,
+        input: { prompt: "Restyle with the skill", baseVersionId: v1.id, ai: { provider: "mock", model: "mock", keySource: "demo" }, skillIds: [motion.id], metadata: { label: "Tried the skill: Subtle Motion", trySkillId: motion.id } },
+      },
+    });
+    await processGenerationJob({ data: { jobId: id }, updateProgress: async () => {}, attemptsMade: 0 });
+    const latest = await prisma.projectVersion.findFirst({ where: { projectId: project.id }, orderBy: { number: "desc" } });
+    assert.equal(latest.number, 2);
+    assert.equal(latest.prompt, "Tried the skill: Subtle Motion");
+    assert.deepEqual(latest.meta.trial, { skillId: motion.id, name: "subtle-motion", title: latest.meta.trial.title, beforeVersionId: v1.id });
+    assert.ok(latest.meta.skills.some((s) => s.name === "subtle-motion" && s.oneBuild));
+  } finally {
+    await prisma.project.delete({ where: { id: project.id } });
+    await prisma.skill.deleteMany({ where: { workspace: `u:${user.id}` } });
+  }
+});

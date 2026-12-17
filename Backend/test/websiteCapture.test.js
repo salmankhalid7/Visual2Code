@@ -55,7 +55,7 @@ test("captures a page at desktop and phone widths, and blocks private requests i
     hits.push(req.url);
     if (req.url === "/") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(`<!doctype html><title>Bloom Bakery</title><body style="margin:0"><h1>Bloom Bakery</h1><p>Fresh sourdough £4.50</p>
+      res.end(`<!doctype html><title>Bloom Bakery</title><body style="margin:0;background:#faf8f5;color:#1f2937;font-family:Georgia,serif"><h1 style="font-size:56px;font-weight:600">Bloom Bakery</h1><p>Fresh sourdough £4.50</p><button style="border-radius:999px;background:#c2410c;color:#fff;padding:14px 28px">Order</button>
         <div style="height:2000px;background:linear-gradient(#fde,#def)"></div>
         <img src="http://127.0.0.1:${server.address().port}/secret.png"><script>fetch("http://169.254.169.254/latest/").catch(()=>{})</script></body>`);
     } else {
@@ -76,10 +76,24 @@ test("captures a page at desktop and phone widths, and blocks private requests i
     });
     assert.equal(result.title, "Bloom Bakery");
     assert.match(result.text, /Fresh sourdough £4\.50/);
+    assert.equal(result.styles, undefined, "styles only when asked for");
     assert.deepEqual(result.shots.map((s) => [s.viewport, s.width]), [["desktop", 1440], ["mobile", 390]]);
     assert.ok(result.shots.every((s) => s.height >= 2000 && s.jpeg.subarray(0, 2).toString("hex") === "ffd8"));
     // The page's request to a private address never reached the server.
     assert.ok(!hits.includes("/secret.png"), hits.join(","));
+
+    // "Skill from a website" also reads the exact styles.
+    const styled = await captureWebsite(`http://${name}/`, {
+      executablePath: browser,
+      withStyles: true,
+      resolve: async (h) => (h === name ? [{ address: "93.184.215.14" }] : [{ address: "127.0.0.1" }]),
+      browserArgs: [`--host-resolver-rules=MAP ${name} 127.0.0.1:${server.address().port}`],
+    });
+    assert.equal(styled.styles.headings.h1.size, "56px");
+    assert.equal(styled.styles.headings.h1.font, "Georgia");
+    assert.equal(styled.styles.buttons[0].background, "rgb(194, 65, 12)");
+    assert.equal(styled.styles.buttons[0].radius, "999px");
+    assert.ok(styled.styles.backgrounds.some((b) => b.value === "rgb(250, 248, 245)"), JSON.stringify(styled.styles.backgrounds));
   } finally {
     server.close();
   }

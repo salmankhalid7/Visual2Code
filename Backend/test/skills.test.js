@@ -205,3 +205,18 @@ test("the AI's improved skill is taken out of code fences and chatter", async ()
   assert.equal(round.description, 'Use "always" on pages');
   assert.equal(round.instructions, "Rounded green buttons everywhere.");
 });
+
+test("a skill check is read per skill, in order, with problems to fix", async () => {
+  const { parseCheck, stylesNote } = await import("../src/skills/skillAi.js");
+  const skills = [{ name: "accessible", title: "Accessible" }, { name: "seo-ready", title: "SEO-ready" }, { name: "missing", title: "Missing" }];
+  const answer = "Here:\n" + JSON.stringify({ results: [
+    { skill: "SEO-ready", verdict: "misses", summary: "No page title.", problems: [{ title: "Add a page title", why: "Rule 1.", prompt: "Add a <title>." }, { title: "", prompt: "x" }] },
+    { skill: "accessible", verdict: "misses", summary: "Fine.", problems: [] },
+  ] });
+  const parsed = parseCheck(answer, skills);
+  assert.deepEqual(parsed.results.map((r) => [r.skill, r.verdict, r.problems.length]), [["accessible", "follows", 0], ["seo-ready", "misses", 1]]);
+  assert.equal(parseCheck("no json", skills), null);
+  assert.equal(parseCheck(JSON.stringify({ results: [] }), skills), null);
+  assert.equal(stylesNote(null), "");
+  assert.match(stylesNote({ fonts: [{ value: "Inter", count: 3 }] }), /Inter/);
+});

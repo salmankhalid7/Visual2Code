@@ -9,6 +9,7 @@ import {
   editSkill,
   getSkill,
   improveSkill,
+  skillFromWebsite,
   getSkills,
   previewSkill,
   removeSkill,
@@ -22,19 +23,21 @@ import {
   type SkillSearch,
   type SkillWarning,
   type ImprovedSkill,
+  type WebsiteSkill,
 } from "@/lib/api";
 import { AppHeader } from "./AppHeader";
 import { savedAiChoice } from "./workspace/AiPicker";
 
-type Tab = "mine" | "recommended" | "search" | "link";
+type Tab = "mine" | "recommended" | "search" | "website" | "link";
 const TABS: { id: Tab; label: string }[] = [
   { id: "mine", label: "My skills" },
   { id: "recommended", label: "Recommended" },
   { id: "search", label: "Search" },
+  { id: "website", label: "From a website" },
   { id: "link", label: "Add from link" },
 ];
 
-const SOURCE_LABEL: Record<Skill["source"], string> = { recommended: "Recommended", url: "From a link", pasted: "Pasted", edited: "Edited" };
+const SOURCE_LABEL: Record<Skill["source"], string> = { recommended: "Recommended", url: "From a link", pasted: "Pasted", edited: "Edited", website: "From a website" };
 const errorText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
 const kChars = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k characters` : `${n} characters`);
@@ -135,6 +138,7 @@ function Skills() {
       )}
       {tab === "recommended" && <Recommended library={library} entries={library.catalog} onAdded={added} onError={onError} />}
       {tab === "search" && <Search library={library} onAdded={added} onError={onError} />}
+      {tab === "website" && <FromWebsite canManage={library.canManage} onAdded={added} onError={onError} />}
       {tab === "link" && <FromLink onAdded={added} onError={onError} />}
     </main>
   );
@@ -593,6 +597,84 @@ function FromLink({ onAdded, onError }: { onAdded: (skill: Skill) => void; onErr
         </form>
       </section>
     </div>
+  );
+}
+
+/**
+ * "From a website": the AI looks at a site you like (pictures and its exact
+ * styles) and writes a skill for that look, to read and change before adding.
+ */
+function FromWebsite({ canManage, onAdded, onError }: { canManage: boolean; onAdded: (skill: Skill) => void; onError: (err: unknown, fallback: string) => void }) {
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState<"making" | "adding" | null>(null);
+  const [made, setMade] = useState<WebsiteSkill | null>(null);
+  const [text, setText] = useState("");
+
+  async function make(event: FormEvent) {
+    event.preventDefault();
+    if (!url.trim()) return;
+    setBusy("making");
+    setMade(null);
+    try {
+      const result = await skillFromWebsite(url.trim(), savedAiChoice());
+      setMade(result);
+      setText(result.text);
+    } catch (err) {
+      onError(err, "Could not make a skill from that website");
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function add() {
+    if (!made) return;
+    setBusy("adding");
+    try {
+      onAdded(await addSkill({ text, websiteUrl: made.url }));
+      setMade(null);
+      setText("");
+      setUrl("");
+    } catch (err) {
+      onError(err, "Could not add the skill");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (!canManage) return <p className="text-sm text-zinc-500">Only the workspace&apos;s owner or admins can add skills.</p>;
+  return (
+    <section className="space-y-4">
+      <div>
+        <h2 className="font-medium">Make a skill from a website you like</h2>
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+          Paste the address of a site whose look you love. The AI studies its colours, fonts, spacing, buttons and tone, and writes a
+          skill so your sites can have the same feel, with your own content. It never copies the site&apos;s name, text or pictures.
+        </p>
+      </div>
+      <form onSubmit={make} className="flex gap-2">
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="stripe.com" inputMode="url" className={input} aria-label="Website address" disabled={busy !== null} />
+        <button type="submit" disabled={!url.trim() || busy !== null} className={`${primary} shrink-0`}>
+          {busy === "making" ? "Studying the site…" : "✦ Make a skill"}
+        </button>
+      </form>
+      {busy === "making" && (
+        <p role="status" className="text-sm text-zinc-500">Opening the site on a computer and a phone, measuring its styles and writing the skill. This takes up to a minute.</p>
+      )}
+      {made && (
+        <div className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+          <div>
+            <p className="font-medium">{made.title}</p>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">{made.description}</p>
+            <p className="mt-1 text-xs text-zinc-500">The look of {made.pageTitle ? `“${made.pageTitle}” (${made.url})` : made.url}. Read it and change anything you like before adding.</p>
+          </div>
+          <Warnings warnings={made.warnings} />
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={16} aria-label="The new skill" className={`${input} font-mono text-xs leading-relaxed`} />
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => void add()} disabled={busy !== null || text.trim().length < 20} className={primary}>{busy === "adding" ? "Adding…" : "Add to my skills"}</button>
+            <button onClick={() => { setMade(null); setText(""); }} disabled={busy !== null} className={secondary}>Discard</button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

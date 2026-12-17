@@ -10,7 +10,7 @@ export type Skill = {
   name: string;
   title: string;
   description: string;
-  source: "recommended" | "url" | "pasted" | "edited";
+  source: "recommended" | "url" | "pasted" | "edited" | "website";
   sourceUrl: string | null;
   catalogId: string | null;
   warnings: SkillWarning[];
@@ -63,7 +63,7 @@ export const previewSkill = async (url: string) =>
   (await apiFetch<Data<SkillPreview>>("/skills/preview", { method: "POST", body: JSON.stringify({ url }) })).data;
 
 /** Adds a recommended skill ({ id }), a link ({ url }) or a pasted SKILL.md ({ text }). */
-export const addSkill = async (body: { id: string } | { url: string } | { text: string }) =>
+export const addSkill = async (body: { id: string } | { url: string } | { text: string; websiteUrl?: string }) =>
   (await apiFetch<Data<Skill>>("/skills", { method: "POST", body: JSON.stringify(body) })).data;
 
 export const setSkillEnabled = async (id: string, enabled: boolean) =>
@@ -96,3 +96,20 @@ export type ImprovedSkill = { text: string; name: string; description: string; w
 /** The AI's rewrite of a SKILL.md for this app (not saved). */
 export const improveSkill = async (text: string, ai?: { provider: string; model?: string } | null) =>
   (await apiFetch<Data<ImprovedSkill>>("/skills/improve", { method: "POST", body: JSON.stringify(ai ? { text, ai } : { text }) })).data;
+
+export type WebsiteSkill = { text: string; name: string; title: string; description: string; warnings: SkillWarning[]; url: string; pageTitle: string; model: string };
+
+/** The AI writes a skill from a public website's look (not saved). Takes up to a minute. */
+export const skillFromWebsite = async (url: string, ai?: { provider: string; model?: string } | null) =>
+  (await apiFetch<Data<WebsiteSkill>>("/skills/from-website", { method: "POST", body: JSON.stringify(ai ? { url, ai } : { url }) })).data;
+
+export type SkillCheckProblem = { title: string; why: string; prompt: string };
+export type SkillCheckResult = { skill: string; title: string; verdict: "follows" | "mostly" | "misses"; summary: string; problems: SkillCheckProblem[] };
+export type SkillCheck = { versionId: string; versionNumber: number; results: SkillCheckResult[]; model: string; createdAt: string; sawScreenshots: boolean; cached: boolean };
+
+/** Does a version follow the skills it was built with? Kept; refresh asks again. */
+export const checkSkills = async (projectId: string, body: { versionId?: string; refresh?: boolean; ai?: { provider: string; model?: string } | null }) =>
+  (await apiFetch<Data<SkillCheck>>(`/projects/${projectId}/skill-check`, {
+    method: "POST",
+    body: JSON.stringify({ ...(body.versionId ? { versionId: body.versionId } : {}), ...(body.refresh ? { refresh: true } : {}), ...(body.ai ? { ai: body.ai } : {}) }),
+  })).data;

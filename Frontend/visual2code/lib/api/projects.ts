@@ -95,6 +95,10 @@ export type VersionMeta = {
   restoredFromNumber?: number;
   /** The skills that shaped it; oneBuild: picked for this build only. */
   skills?: { name: string; title: string; oneBuild: boolean }[];
+  /** "Try it": this version applied one skill to the version before. */
+  trial?: { skillId: string; name: string; title: string; beforeVersionId: string | null };
+  /** A kept check against the skills (see checkSkills). */
+  skillCheck?: { results: { verdict: "follows" | "mostly" | "misses" }[] };
 };
 
 export type Version = {
@@ -308,7 +312,7 @@ export async function downloadAsset(projectId: string, assetId: string): Promise
 
 export async function startGeneration(
   projectId: string,
-  input: { prompt?: string; assetIds?: string[]; baseVersionId?: string; ai?: { provider: string; model?: string }; skillIds?: string[] },
+  input: { prompt?: string; assetIds?: string[]; baseVersionId?: string; ai?: { provider: string; model?: string }; skillIds?: string[]; metadata?: { label?: string; trySkillId?: string } },
 ): Promise<Job> {
   return (await apiFetch<Data<Job>>(`/projects/${projectId}/generations`, {
     method: "POST",

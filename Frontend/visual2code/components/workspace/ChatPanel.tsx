@@ -57,6 +57,14 @@ function skillsSummary(version: Version): string | null {
   return `Built with ${[...always, ...once.map((t) => `${t} (this build)`)].join(", ")}`;
 }
 
+/** "Check skills", or how the kept check went. */
+function checkLabel(version: Version): string {
+  const results = version.meta?.skillCheck?.results;
+  if (!results) return "Check skills";
+  const off = results.filter((r) => r.verdict !== "follows").length;
+  return off ? `Skills: ${off} to fix` : "Skills: all followed ✓";
+}
+
 function changeSummary(version: Version): string | null {
   const changed = version.meta?.changedFiles?.length ?? 0;
   const deleted = version.meta?.deletedFiles?.length ?? 0;
@@ -87,6 +95,7 @@ export function ChatPanel({
   onStartFromBusiness,
   skills = null,
   onOpenSkills,
+  onCheckSkills,
 }: {
   versions: Version[];
   currentVersionId: string | null;
@@ -107,6 +116,8 @@ export function ChatPanel({
   skills?: ProjectSkills | null;
   /** Opens "Skills for this project". */
   onOpenSkills?: () => void;
+  /** Opens "Does it follow its skills?" for a version built with skills. */
+  onCheckSkills?: (version: Version) => void;
 }) {
   // Skills picked for the next build only.
   const [oneBuild, setOneBuild] = useState<string[]>([]);
@@ -230,6 +241,11 @@ export function ChatPanel({
               {changeSummary(version) &&<span className="block text-xs text-zinc-500">{changeSummary(version)}</span>}
               {skillsSummary(version) && <span className="block text-xs text-violet-700 dark:text-violet-300">✦ {skillsSummary(version)}</span>}
             </button>
+            {onCheckSkills && skillsSummary(version) && (
+              <button type="button" onClick={() => onCheckSkills(version)} className="text-xs text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
+                {checkLabel(version)}
+              </button>
+            )}
           </div>
         ))}
         {job && (

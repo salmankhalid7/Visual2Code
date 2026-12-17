@@ -24,6 +24,7 @@ import {
   startGeneration,
   getBrand,
   getProjectSkills,
+  setProjectSkill,
   recordPhotoUse,
   searchStockPhotos,
   uploadAsset,
@@ -61,6 +62,8 @@ import { StatsPanel } from "./StatsPanel";
 import { SuggestionsPanel } from "./SuggestionsPanel";
 import { BrandPanel } from "./BrandPanel";
 import { ProjectSkillsPanel } from "./ProjectSkillsPanel";
+import { SkillCheckPanel } from "./SkillCheckPanel";
+import { SkillTrialBar, SkillTrialCompare, trialPrompt } from "./SkillTrial";
 import { TimelapsePanel } from "./TimelapsePanel";
 import { LiveBanner, PresenceFaces, useLivePresence } from "./LivePresence";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
@@ -133,6 +136,11 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   // The workspace's skills as this project uses them (src/skills/ on the server).
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [projectSkills, setProjectSkills] = useState<ProjectSkills | null>(null);
+  // "Check skills" for a version, and "Try it" (a skill applied to compare).
+  const [checkFor, setCheckFor] = useState<{ id: string; number: number } | null>(null);
+  const [trialCompareOpen, setTrialCompareOpen] = useState(false);
+  const [trialBusy, setTrialBusy] = useState<"keeping" | "undoing" | null>(null);
+  const [hiddenTrials, setHiddenTrials] = useState<string[]>([]);
   const [timelapseOpen, setTimelapseOpen] = useState(false);
   // Messages from the site's forms: the panel, and how many are unread.
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -431,7 +439,13 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     return () => { active = false; };
   }, [projectId]);
 
-  async function send(prompt: string, attachments: Attachment[], ai: AiChoice | null, savedAssetIds: string[] = [], skillIds: string[] = []): Promise<boolean> {
+  async function send(
+    prompt: string,
+    attachments: Attachment[],
+    ai: AiChoice | null,
+    savedAssetIds: string[] = [],
+    { skillIds = [], metadata }: { skillIds?: string[]; metadata?: { label?: string; trySkillId?: string } } = {},
+  ): Promise<boolean> {
     setError(null);
     try {
       const uploaded = await Promise.all(attachments.map((a) => (a.assetId ? { id: a.assetId } : uploadAsset(projectId, a.file, a.label || undefined))));
@@ -442,6 +456,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         ...(current ? { baseVersionId: current.id } : {}),
         ...(ai ? { ai } : {}),
         ...(skillIds.length ? { skillIds } : {}),
+        ...(metadata ? { metadata } : {}),
       });
       followJob(started);
       return true;
@@ -503,6 +518,47 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const blockedReason = project && !canEdit
     ? "You have view-only access to this project."
     : dirty ? "Save or discard your code edits before asking the AI for changes." : null;
+
+  // "Try it": the newest version applied one skill; offer to compare, keep or go back.
+  const trial = current?.meta?.trial && current.id === project?.latestVersion?.id && !hiddenTrials.includes(current.id)
+    && !projectSkills?.skills.some((s) => s.id === current.meta.trial?.skillId && s.active)
+    ? current.meta.trial : null;
+  const trialBlocked = job ? "Wait for the AI to finish first." : dirty ? "Save or discard your code edits first." : blockedReason;
+
+  function trySkill(skillId: string, title: string) {
+    if (!current) return Promise.resolve(false);
+    return send(trialPrompt(title), [], savedAiChoice(), [], { skillIds: [skillId], metadata: { label: `Tried the skill: ${title}`, trySkillId: skillId } });
+  }
+  async function keepTrial() {
+    if (!trial) return;
+    setTrialBusy("keeping");
+    setError(null);
+    try {
+      setProjectSkills(await setProjectSkill(projectId, trial.skillId, true));
+      setTrialCompareOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not keep the skill");
+    } finally {
+      setTrialBusy(null);
+    }
+  }
+  async function undoTrial() {
+    if (!trial?.beforeVersionId || !current) return;
+    setTrialBusy("undoing");
+    setError(null);
+    try {
+      const restored = await restoreVersion(projectId, trial.beforeVersionId);
+      setHiddenTrials((list) => [...list, current.id]);
+      setCurrent(restored);
+      setDrafts({});
+      setTrialCompareOpen(false);
+      await refresh(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not go back");
+    } finally {
+      setTrialBusy(null);
+    }
+  }
 
   // The tools, in the left rail; the rarely used ones under "More".
   const railItems: RailItem[] = [
@@ -649,7 +705,11 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             currentVersionId={current?.id ?? null}
             job={job}
             blockedReason={blockedReason}
-            onSend={(prompt, attachments, ai, skillIds) => send(prompt, attachments, ai, [], skillIds)}
+            onSend={(prompt, attachments, ai, skillIds) => send(prompt, attachments, ai, [], { skillIds })}
+            onCheckSkills={canEdit ? (version) => {
+              if (current?.id !== version.id) void selectVersion(version.id);
+              setCheckFor({ id: version.id, number: version.number });
+            } : undefined}
             skills={projectSkills}
             onOpenSkills={() => setSkillsOpen(true)}
             onSelectVersion={(id) => void selectVersion(id)}
@@ -700,7 +760,18 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         </div>
         )}
 
-        <div className="h-[70vh] lg:h-auto lg:min-h-0 lg:min-w-0 lg:flex-1">
+        <div className="flex h-[70vh] flex-col lg:h-auto lg:min-h-0 lg:min-w-0 lg:flex-1">
+          {trial && current && (
+            <SkillTrialBar
+              trial={trial}
+              busy={trialBusy}
+              onCompare={() => setTrialCompareOpen(true)}
+              onKeep={() => void keepTrial()}
+              onUndo={canEdit && trial.beforeVersionId && !trialBlocked ? () => void undoTrial() : undefined}
+              onDismiss={() => setHiddenTrials((list) => [...list, current.id])}
+            />
+          )}
+          <div className="min-h-0 flex-1">
           <Preview
             files={files}
             autoEdit
@@ -735,8 +806,39 @@ function WorkspaceView({ projectId }: { projectId: string }) {
               onOpenBlocks: project && canEdit && versions.length > 0 ? () => setBlocksOpen(true) : undefined,
             } : undefined}
           />
+          </div>
         </div>
       </main>
+
+      {trialCompareOpen && trial && current && project && (
+        <SkillTrialCompare
+          projectId={projectId}
+          trial={trial}
+          after={files}
+          stack={stack}
+          assets={loadedAssets}
+          busy={trialBusy}
+          onKeep={() => void keepTrial()}
+          onUndo={canEdit && trial.beforeVersionId && !trialBlocked ? () => void undoTrial() : undefined}
+          onClose={() => setTrialCompareOpen(false)}
+        />
+      )}
+
+      {checkFor && project && (
+        <SkillCheckPanel
+          projectId={projectId}
+          versionId={checkFor.id}
+          versionNumber={checkFor.number}
+          // Fixes go on top of the version that was checked.
+          blockedReason={current?.id !== checkFor.id ? `Open v${checkFor.number} to fix it.` : trialBlocked}
+          onApply={(prompt, label) => send(prompt, [], savedAiChoice(), [], { metadata: { label } })}
+          onClose={() => {
+            setCheckFor(null);
+            // The check is kept on the version: show it in the chat.
+            void refresh(false).catch(() => undefined);
+          }}
+        />
+      )}
 
       {compareOpen && project && (
         <ComparePanel
@@ -836,7 +938,17 @@ function WorkspaceView({ projectId }: { projectId: string }) {
       )}
 
       {skillsOpen && project && (
-        <ProjectSkillsPanel projectId={projectId} state={projectSkills} onChange={setProjectSkills} onClose={() => setSkillsOpen(false)} />
+        <ProjectSkillsPanel
+          projectId={projectId}
+          state={projectSkills}
+          onChange={setProjectSkills}
+          onClose={() => setSkillsOpen(false)}
+          tryBlockedReason={!current ? "Build the site first, then try skills on it." : trialBlocked}
+          onTry={async (skill) => {
+            if (await trySkill(skill.id, skill.title)) setSkillsOpen(false);
+          }}
+          onCheck={current && canEdit ? () => { setSkillsOpen(false); setCheckFor({ id: current.id, number: current.number }); } : undefined}
+        />
       )}
 
       {brandOpen && project && (
