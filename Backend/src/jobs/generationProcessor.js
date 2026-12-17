@@ -16,6 +16,7 @@ import { backendPending, baseStackOfProject, stackOfProject, stackPending } from
 import { withBackend } from "../stacks/backend.js";
 import { chooseStack } from "../stacks/choose.js";
 import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
+import { enabledSkillsFor } from "../skills/skillService.js";
 import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
@@ -350,6 +351,7 @@ async function processProjectJob(job, record, provider) {
       assets: siteAssets,
       documents,
       brand: project.settings?.brand ?? null,
+      skills: await enabledSkillsFor(workspaceOfProject(project, record.userId)),
       visual: visualCheckFor(images, stack, siteAssets),
       onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),

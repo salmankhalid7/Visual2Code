@@ -148,6 +148,9 @@ function ProjectList() {
         <Link href="/settings/github" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
           GitHub
         </Link>
+        <Link href="/skills" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
+          Skills
+        </Link>
         {canSeeUsage && (
           <Link href="/usage" className="text-sm text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100">
             Usage

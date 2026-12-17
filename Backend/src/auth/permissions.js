@@ -26,6 +26,9 @@ export const Permission = Object.freeze({
   // See what the workspace's AI use cost, and set its monthly spending limit.
   USAGE_READ: "usage:read",
   USAGE_MANAGE: "usage:manage",
+  // Add, switch on/off and remove the workspace's AI skills (src/skills/).
+  // Everyone in the workspace can see them; they shape every generation.
+  SKILLS_MANAGE: "skills:manage",
 });
 
 const P = Permission;
@@ -73,6 +76,7 @@ const DENIED = {
   [P.AI_KEYS_MANAGE]: "Only team admins can connect or change this team's AI keys",
   [P.USAGE_READ]: "Only team admins can see this team's AI costs",
   [P.USAGE_MANAGE]: "Only team admins can change this team's spending limit",
+  [P.SKILLS_MANAGE]: "Only team admins can change this team's skills",
 };
 
 /** Throws 403 unless the caller has the permission. */

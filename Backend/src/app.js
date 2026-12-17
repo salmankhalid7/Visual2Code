@@ -9,6 +9,7 @@ import { createProjectRouter } from './projects/projectRoutes.js';
 import { createFormRouter } from './forms/formRoutes.js';
 import { createStatsRouter } from './stats/statsRoutes.js';
 import { createUsageRouter } from './usage/usageRoutes.js';
+import { createSkillRouter } from './skills/skillRoutes.js';
 import { createGithubCallbackRouter, createGithubRouter } from './github/githubRoutes.js';
 import { createVercelCallbackRouter, createVercelRouter } from './deploy/deployRoutes.js';
 import { createShareRouter } from './projects/shareRoutes.js';
@@ -144,6 +145,11 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
         ]),
     }));
     app.use('/usage', ...signedIn, jsonBody(), createUsageRouter());
+    app.use('/skills', ...signedIn, jsonBody(), createSkillRouter({
+        fetchLimit: rateLimit(limiter, [
+            { name: 'skills', limit: limits.skillsPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many skill searches and imports. Please try again later.' },
+        ]),
+    }));
     // The technologies a project can be generated in, for the stack picker.
     app.get('/stacks', ...signedIn, (req, res) => res.json({ data: stackChoices() }));
     app.use(['/me', '/audit-events'], ...signedIn);

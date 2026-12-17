@@ -14,7 +14,8 @@ export type Permission =
   | "audit:read"
   | "ai_keys:manage"
   | "usage:read"
-  | "usage:manage";
+  | "usage:manage"
+  | "skills:manage";
 export type VersionSource = "GENERATION" | "CHAT_EDIT" | "MANUAL_EDIT" | "ROLLBACK" | "GITHUB_PULL" | "GITHUB_IMPORT" | "DUPLICATE";
 
 export type Project = {

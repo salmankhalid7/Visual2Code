@@ -1,0 +1,110 @@
+// The Skills page's API through the real routes, sign-in and database.
+// Opt in with RUN_INFRASTRUCTURE_INTEGRATION_TESTS=1 (it uses the database in .env).
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+const skip = process.env.RUN_INFRASTRUCTURE_INTEGRATION_TESTS === "1" ? false : "set RUN_INFRASTRUCTURE_INTEGRATION_TESTS=1 to run";
+let prisma;
+let skills;
+let user;
+let other;
+let server;
+let baseUrl;
+let clerk;
+
+before(async () => {
+  if (skip) return;
+  ({ prisma } = await import("../src/prisma.js"));
+  skills = await import("../src/skills/skillService.js");
+  user = await prisma.user.create({ data: { clerkId: `user_skills_${randomUUID()}`, email: `${randomUUID()}@example.test` } });
+  other = await prisma.user.create({ data: { clerkId: `user_skills_${randomUUID()}`, email: `${randomUUID()}@example.test` } });
+  const { createApp } = await import("../src/app.js");
+  const { createTestClerk } = await import("./helpers/clerkTokens.js");
+  clerk = await createTestClerk();
+  const app = createApp({ clerkOptions: clerk.middlewareOptions, rateLimiter: { check: async () => ({ allowed: true }) } });
+  server = app.listen(0);
+  await new Promise((r) => server.once("listening", r));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+after(async () => {
+  if (skip) return;
+  server?.closeAllConnections();
+  server?.close();
+  await prisma.user.deleteMany({ where: { id: { in: [user.id, other.id] } } });
+  await (await import("../src/queues/generationQueue.js")).closeGenerationQueue();
+  await (await import("../src/redis/connection.js")).closeRedis();
+  await prisma.$disconnect();
+});
+
+const api = (who) => async (method, path, body) => {
+  const response = await fetch(`${baseUrl}/skills${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${clerk.sessionToken(who.clerkId)}`, Origin: "http://localhost:3001", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) : null };
+};
+
+const PASTED = "---\nname: House Style\ndescription: Use on every page for our colours and tone.\n---\n\n# House style\n\nButtons are rounded and dark green. Headlines are short and friendly.";
+
+test("add, read, switch off and remove skills; each workspace sees only its own", { skip }, async () => {
+  const me = api(user);
+  const start = await me("GET", "/");
+  assert.equal(start.status, 200);
+  assert.deepEqual(start.body.data.skills, []);
+  assert.equal(start.body.data.canManage, true);
+  assert.ok(start.body.data.catalog.some((entry) => entry.id === "ui-ux-pro-max"));
+
+  const mobile = await me("POST", "/", { id: "mobile-first" });
+  assert.equal(mobile.status, 201);
+  assert.equal(mobile.body.data.name, "mobile-first");
+  assert.equal(mobile.body.data.enabled, true);
+  assert.equal(mobile.body.data.source, "recommended");
+  assert.equal((await me("POST", "/", { id: "mobile-first" })).status, 409, "no doubles");
+  assert.equal((await me("POST", "/", { id: "nope" })).status, 400);
+
+  const pasted = await me("POST", "/", { text: PASTED });
+  assert.equal(pasted.status, 201);
+  assert.equal(pasted.body.data.title, "House Style");
+  assert.equal((await me("POST", "/", { text: "not a skill" })).status, 422);
+
+  const full = await me("GET", `/${pasted.body.data.id}`);
+  assert.match(full.body.data.instructions, /dark green/);
+
+  const off = await me("PATCH", `/${mobile.body.data.id}`, { enabled: false });
+  assert.equal(off.body.data.enabled, false);
+  const workspace = `u:${user.id}`;
+  assert.deepEqual((await skills.enabledSkillsFor(workspace)).map((s) => s.name), ["house-style"]);
+
+  // Someone else's workspace: nothing to see or change.
+  const them = api(other);
+  assert.deepEqual((await them("GET", "/")).body.data.skills, []);
+  assert.equal((await them("PATCH", `/${pasted.body.data.id}`, { enabled: false })).status, 404);
+  assert.equal((await them("DELETE", `/${pasted.body.data.id}`)).status, 404);
+
+  assert.equal((await me("DELETE", `/${pasted.body.data.id}`)).status, 204);
+  assert.deepEqual((await me("GET", "/")).body.data.skills.map((s) => s.name), ["mobile-first"]);
+});
+
+test("at most 8 skills on at once", { skip }, async () => {
+  const access = { user: other, organizationId: null, role: null, request: {} };
+  const ids = ["accessible", "mobile-first", "sales-copy", "seo-ready", "fast-pages", "subtle-motion"];
+  for (const id of ids) await skills.addRecommended(access, { id });
+  for (let i = 0; i < 3; i += 1) {
+    await skills.addPasted(access, { text: PASTED.replace("House Style", `House Style ${i}`) });
+  }
+  const list = await skills.listSkills(access);
+  assert.equal(list.skills.filter((s) => s.enabled).length, 8, "the ninth starts off");
+  const ninth = list.skills.find((s) => !s.enabled);
+  await assert.rejects(skills.updateSkill(access, ninth.id, { enabled: true }), (e) => e.status === 409);
+});
+
+test("team members can look but only admins change a team's skills", { skip }, async () => {
+  const member = { user, organizationId: randomUUID(), role: "org:member", request: {} };
+  const list = await skills.listSkills(member);
+  assert.equal(list.canManage, false);
+  await assert.rejects(skills.addRecommended(member, { id: "seo-ready" }), (e) => e.status === 403);
+  await assert.rejects(skills.addPasted(member, { text: PASTED }), (e) => e.status === 403);
+});

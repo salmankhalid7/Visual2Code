@@ -14,11 +14,15 @@ const ACTION_LABELS: Record<string, string> = {
   "generation.started": "started a generation in",
   "version.saved": "saved code in",
   "version.restored": "restored a version in",
+  "skill.added": "added the skill",
+  "skill.removed": "removed the skill",
 };
 
 function describe(event: AuditEvent): string {
-  const meta = event.metadata as { name?: string; number?: number; restoredFromNumber?: number; edit?: boolean };
-  const label = ACTION_LABELS[event.action] ?? event.action;
+  const meta = event.metadata as { name?: string; number?: number; restoredFromNumber?: number; edit?: boolean; enabled?: boolean };
+  const label = event.action === "skill.toggled"
+    ? `switched ${meta.enabled ? "on" : "off"} the skill`
+    : ACTION_LABELS[event.action] ?? event.action;
   const extra = [
     meta.name && `"${meta.name}"`,
     event.action === "generation.started" && (meta.edit ? "(AI edit)" : "(new design)"),

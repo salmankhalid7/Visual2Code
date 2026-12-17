@@ -16,6 +16,7 @@ import { pdfTextNote } from "../assets/pdfPages.js";
 import { websiteTextNote } from "../assets/websiteCapture.js";
 import { brandPromptText } from "../brand/brandService.js";
 import { figmaTextNote } from "../figma/figmaDesign.js";
+import { skillsPromptText } from "../skills/skillFormat.js";
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -58,6 +59,8 @@ export async function runGeneration({
   documents = [],
   // The project's brand kit (src/brand/): its colours, fonts and logo.
   brand = null,
+  // The workspace's switched-on skills (src/skills/): { name, description, instructions }.
+  skills = [],
   maxContinuations = 2,
   maxRepairs = 1,
 }) {
@@ -74,6 +77,7 @@ export async function runGeneration({
     figmaTextNote(documents.filter((doc) => doc.kind === "figma")),
     assetsPromptText(assets),
     brandPromptText(brand),
+    skillsPromptText(skills),
   ].filter(Boolean);
   const checkProject = async (files) => {
     const check = await stack.check(files);

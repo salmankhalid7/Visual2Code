@@ -41,6 +41,9 @@ export const AuditAction = Object.freeze({
   VERCEL_CONNECTED: "vercel.connected",
   VERCEL_DISCONNECTED: "vercel.disconnected",
   SITE_PUBLISHED: "site.published",
+  SKILL_ADDED: "skill.added",
+  SKILL_REMOVED: "skill.removed",
+  SKILL_TOGGLED: "skill.toggled",
 });
 
 /**

@@ -731,6 +731,41 @@ from the owner's logo:
 - `POST /projects/:id/brand/apply` restyles the newest version with it, as a
   normal AI edit (a new version, labelled "Applied the brand kit").
 
+## Skills
+
+The Skills page (`/skills`, `src/skills/`) lets a workspace choose written
+guidance for the AI, in the SKILL.md shape that Claude, Lovable, Bolt and
+open-source packs share (a name and description between `---` lines, then
+instructions).
+
+- **Recommended** (`skillCatalog.js`): popular open-source packs (UI/UX Pro
+  Max, Taste Skill, Anthropic's Frontend Design, Ponytail; MIT or Apache 2.0,
+  read from GitHub when added) and six written for Visual2Code (accessible,
+  mobile-first, copy that sells, SEO-ready, fast pages, subtle motion).
+- **Add from a link**: a GitHub repository, folder, `SKILL.md` or raw link,
+  or any public https link to a `.md` file. A folder's other text files come
+  too (licences and scripts don't). A repository with several skills offers a
+  choice. Skill files are read from raw.githubusercontent.com, so GitHub's
+  60-an-hour API limit only matters for listing a repository; set
+  `SKILLS_GITHUB_TOKEN` (a token with no scopes) to raise it. Other websites
+  must be public, with no redirects.
+- **Search**: the recommended skills, then GitHub repositories (marked as not
+  checked by us). **Paste** a SKILL.md to write your own.
+- Every skill is checked before it's saved (`skillFormat.js`): invisible
+  characters removed, and warnings for text that tries to change the AI's
+  rules, tracking code, reading cookies or keys, outside scripts, bundled
+  scripts and length. A skill with serious warnings starts switched off.
+- Skills that are on (at most 8) are sent with every generation and edit in
+  the workspace, after the app's own rules, with any AI. Only the words are
+  used: scripts and hooks never run, and the AI is told to ignore requests to
+  run commands, ask questions, change its answer format, add tracking or send
+  data.
+- `GET /skills`, `GET /skills/search?q=`, `POST /skills/preview` `{ url }`,
+  `POST /skills` `{ id }` | `{ url }` | `{ text }`, `GET /skills/:id`,
+  `PATCH /skills/:id` `{ enabled }`, `DELETE /skills/:id`. Changes need
+  `skills:manage` (personal owners and team admins). Reading links and search
+  share `RATE_LIMIT_SKILLS_PER_HOUR` (60).
+
 ## AI design suggestions
 
 "✨ Ideas" in the workspace (`POST /projects/:id/suggestions` with

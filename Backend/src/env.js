@@ -248,6 +248,7 @@ export function readEnv(source = process.env) {
       exportsPerHour: int("RATE_LIMIT_EXPORTS_PER_HOUR", 60, { min: 1 }),
       // Pushing to, pulling from and importing from GitHub (each one is several GitHub API calls).
       githubPerHour: int("RATE_LIMIT_GITHUB_PER_HOUR", 120, { min: 1 }),
+      skillsPerHour: int("RATE_LIMIT_SKILLS_PER_HOUR", 60, { min: 1 }),
       publishPerHour: int("RATE_LIMIT_PUBLISH_PER_HOUR", 30, { min: 1 }),
       shareViewsPerMinute: int("RATE_LIMIT_SHARE_VIEWS_PER_MINUTE", 120, { min: 1 }),
       shareCommentsPerHour: int("RATE_LIMIT_SHARE_COMMENTS_PER_HOUR", 30, { min: 1 }),
@@ -293,6 +294,9 @@ export function readEnv(source = process.env) {
     vercelWebUrl: readString(source, "VERCEL_WEB_URL", "https://vercel.com").replace(/\/+$/, ""),
     vercelApiUrl: readString(source, "VERCEL_API_URL", "https://api.vercel.com").replace(/\/+$/, ""),
     githubWebUrl: readString(source, "GITHUB_WEB_URL", "https://github.com").replace(/\/+$/, ""),
+    // Skills (src/skills/) are read from GitHub. Optional: a token (no scopes
+    // needed) raises GitHub's limit from 60 to 5,000 requests an hour.
+    skillsGithubToken: readString(source, "SKILLS_GITHUB_TOKEN", undefined),
     // The address people use for the app (the frontend): where GitHub sends
     // them back to after authorising.
     appUrl: readString(source, "APP_URL", "http://localhost:3001").replace(/\/+$/, ""),
