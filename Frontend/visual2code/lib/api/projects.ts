@@ -93,6 +93,8 @@ export type VersionMeta = {
   /** Set on ROLLBACK versions. */
   restoredFromId?: string;
   restoredFromNumber?: number;
+  /** The skills that shaped it; oneBuild: picked for this build only. */
+  skills?: { name: string; title: string; oneBuild: boolean }[];
 };
 
 export type Version = {
@@ -306,7 +308,7 @@ export async function downloadAsset(projectId: string, assetId: string): Promise
 
 export async function startGeneration(
   projectId: string,
-  input: { prompt?: string; assetIds?: string[]; baseVersionId?: string; ai?: { provider: string; model?: string } },
+  input: { prompt?: string; assetIds?: string[]; baseVersionId?: string; ai?: { provider: string; model?: string }; skillIds?: string[] },
 ): Promise<Job> {
   return (await apiFetch<Data<Job>>(`/projects/${projectId}/generations`, {
     method: "POST",

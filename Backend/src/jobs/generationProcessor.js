@@ -16,7 +16,7 @@ import { backendPending, baseStackOfProject, stackOfProject, stackPending } from
 import { withBackend } from "../stacks/backend.js";
 import { chooseStack } from "../stacks/choose.js";
 import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
-import { enabledSkillsFor } from "../skills/skillService.js";
+import { activeSkillsFor } from "../skills/skillService.js";
 import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
@@ -338,6 +338,8 @@ async function processProjectJob(job, record, provider) {
   const live = createLiveTracker();
   const controller = new AbortController();
   const monitor = startJobMonitor(record.id, live, controller);
+  // The project's skills, plus any picked for this build only.
+  const skills = await activeSkillsFor(project, record.userId, record.input.skillIds);
   let result;
   try {
     result = await runGeneration({
@@ -351,7 +353,7 @@ async function processProjectJob(job, record, provider) {
       assets: siteAssets,
       documents,
       brand: project.settings?.brand ?? null,
-      skills: await enabledSkillsFor(workspaceOfProject(project, record.userId)),
+      skills,
       visual: visualCheckFor(images, stack, siteAssets),
       onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
@@ -394,6 +396,7 @@ async function processProjectJob(job, record, provider) {
     keySource: billing.keySource,
     stack: stack.id,
     backend: Boolean(stack.backend),
+    ...(skills.length ? { skills: skills.map((skill) => ({ name: skill.name, title: skill.title, oneBuild: skill.oneBuild })) } : {}),
     ...(stackChoice ? { stackChosenBy: "ai" } : {}),
     ...(backendChoice ? { backendChosenBy: "ai" } : {}),
   };

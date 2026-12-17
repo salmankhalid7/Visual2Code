@@ -10,7 +10,7 @@ export type Skill = {
   name: string;
   title: string;
   description: string;
-  source: "recommended" | "url" | "pasted";
+  source: "recommended" | "url" | "pasted" | "edited";
   sourceUrl: string | null;
   catalogId: string | null;
   warnings: SkillWarning[];
@@ -18,6 +18,8 @@ export type Skill = {
   size: number;
   createdAt: string;
   instructions?: string;
+  /** The whole SKILL.md (front matter + instructions), when read on its own. */
+  markdown?: string;
 };
 
 /** One of the recommended skills. */
@@ -68,3 +70,29 @@ export const setSkillEnabled = async (id: string, enabled: boolean) =>
   (await apiFetch<Data<Skill>>(`/skills/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) })).data;
 
 export const removeSkill = (id: string) => apiFetch<void>(`/skills/${id}`, { method: "DELETE" });
+
+/** A library skill as one project uses it. */
+export type ProjectSkill = Skill & {
+  workspaceEnabled: boolean;
+  /** true / false: chosen for this project; null: follows the workspace. */
+  projectSetting: boolean | null;
+  active: boolean;
+};
+export type ProjectSkills = { skills: ProjectSkill[]; canEdit: boolean; canManage: boolean; limits: { enabled: number; oneBuild: number } };
+
+export const getProjectSkills = async (projectId: string) =>
+  (await apiFetch<Data<ProjectSkills>>(`/projects/${projectId}/skills`)).data;
+
+/** use: true / false for this project only, null to follow the workspace. */
+export const setProjectSkill = async (projectId: string, skillId: string, use: boolean | null) =>
+  (await apiFetch<Data<ProjectSkills>>(`/projects/${projectId}/skills`, { method: "PUT", body: JSON.stringify({ skillId, use }) })).data;
+
+/** Saves a changed SKILL.md over a skill. */
+export const editSkill = async (id: string, text: string) =>
+  (await apiFetch<Data<Skill>>(`/skills/${id}`, { method: "PUT", body: JSON.stringify({ text }) })).data;
+
+export type ImprovedSkill = { text: string; name: string; description: string; warnings: SkillWarning[]; before: number; after: number; model: string };
+
+/** The AI's rewrite of a SKILL.md for this app (not saved). */
+export const improveSkill = async (text: string, ai?: { provider: string; model?: string } | null) =>
+  (await apiFetch<Data<ImprovedSkill>>("/skills/improve", { method: "POST", body: JSON.stringify(ai ? { text, ai } : { text }) })).data;

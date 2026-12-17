@@ -5,6 +5,7 @@ const SENSITIVE_KEY = /password|passwd|secret|api.?key|access.?token|authorizati
 const SENSITIVE_VALUE =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{20,})\b|\b(?:password|passwd|secret|token|api.?key|access.?token)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{8,}/i;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+export const MAX_ONE_BUILD_SKILLS = 3;
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -35,7 +36,7 @@ function validateMetadata(value, depth = 0) {
 export function validateGenerationRequest(body, idempotencyKey) {
   if (!isPlainObject(body)) throw badRequest("Request body must be a JSON object");
 
-  const allowedFields = new Set(["prompt", "assetIds", "baseVersionId", "ai", "metadata", "priority", "delayMs"]);
+  const allowedFields = new Set(["prompt", "assetIds", "baseVersionId", "ai", "metadata", "priority", "delayMs", "skillIds"]);
   const unknownFields = Object.keys(body).filter((key) => !allowedFields.has(key));
   if (unknownFields.length > 0) {
     throw badRequest(`Unsupported request field: ${unknownFields[0]}`);
@@ -84,6 +85,15 @@ export function validateGenerationRequest(body, idempotencyKey) {
     ai = { provider: body.ai.provider, ...(body.ai.model === undefined ? {} : { model: body.ai.model }) };
   }
 
+  // Skills from the workspace's library for this build only (src/skills/).
+  let skillIds;
+  if (body.skillIds !== undefined) {
+    if (!Array.isArray(body.skillIds) || body.skillIds.length > MAX_ONE_BUILD_SKILLS || !body.skillIds.every(isValidJobId)) {
+      throw badRequest(`skillIds must be a list of up to ${MAX_ONE_BUILD_SKILLS} skill IDs`);
+    }
+    if (body.skillIds.length) skillIds = [...new Set(body.skillIds.map((id) => id.toLowerCase()))];
+  }
+
   if (body.metadata !== undefined) {
     if (!isPlainObject(body.metadata)) throw badRequest("metadata must be a JSON object");
     validateMetadata(body.metadata);
@@ -113,6 +123,7 @@ export function validateGenerationRequest(body, idempotencyKey) {
       ...(assetIds ? { assetIds } : {}),
       ...(body.baseVersionId === undefined ? {} : { baseVersionId: body.baseVersionId.toLowerCase() }),
       ...(ai ? { ai } : {}),
+      ...(skillIds ? { skillIds } : {}),
       ...(body.metadata === undefined ? {} : { metadata: body.metadata }),
     },
     priority,

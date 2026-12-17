@@ -2,7 +2,7 @@
 
 import { FigmaImport } from "./FigmaImport";
 import { useEffect, useRef, useState } from "react";
-import type { AiChoice, Job, Version } from "@/lib/api";
+import type { AiChoice, Job, ProjectSkills, Version } from "@/lib/api";
 import { VoiceButton } from "./VoiceButton";
 import { AiPicker } from "./AiPicker";
 
@@ -48,6 +48,15 @@ function costLabel(version: Version): string | null {
   return `${amount}${keySource === "workspace" ? " on your key" : " AI cost"}`;
 }
 
+/** "Built with UI/UX Pro Max, Mobile-first (+ Taste Skill for this build)". */
+function skillsSummary(version: Version): string | null {
+  const used = version.meta?.skills ?? [];
+  if (!used.length) return null;
+  const always = used.filter((s) => !s.oneBuild).map((s) => s.title);
+  const once = used.filter((s) => s.oneBuild).map((s) => s.title);
+  return `Built with ${[...always, ...once.map((t) => `${t} (this build)`)].join(", ")}`;
+}
+
 function changeSummary(version: Version): string | null {
   const changed = version.meta?.changedFiles?.length ?? 0;
   const deleted = version.meta?.deletedFiles?.length ?? 0;
@@ -76,13 +85,15 @@ export function ChatPanel({
   onCaptureWebsite,
   onImportFigma,
   onStartFromBusiness,
+  skills = null,
+  onOpenSkills,
 }: {
   versions: Version[];
   currentVersionId: string | null;
   job: Job | null;
   blockedReason: string | null;
   /** Resolves to whether the request was accepted; errors are shown by the caller. */
-  onSend: (prompt: string, attachments: Attachment[], ai: AiChoice | null) => Promise<boolean>;
+  onSend: (prompt: string, attachments: Attachment[], ai: AiChoice | null, skillIds: string[]) => Promise<boolean>;
   onSelectVersion: (id: string) => void;
   /** Stops the running generation; absent for people who can't edit. */
   onCancel?: () => Promise<void>;
@@ -92,7 +103,14 @@ export function ChatPanel({
   onImportFigma?: (url: string, token: string | null) => Promise<Attachment[]>;
   /** Opens "Start from your business" (a whole site from a few questions), for a project with no site yet. */
   onStartFromBusiness?: () => void;
+  /** The workspace's skills as this project uses them. */
+  skills?: ProjectSkills | null;
+  /** Opens "Skills for this project". */
+  onOpenSkills?: () => void;
 }) {
+  // Skills picked for the next build only.
+  const [oneBuild, setOneBuild] = useState<string[]>([]);
+  const [pickingSkill, setPickingSkill] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
@@ -158,10 +176,13 @@ export function ChatPanel({
     setSending(true);
     try {
       // On failure keep the prompt and images so the user can retry.
-      if (!(await onSend(prompt.trim(), attachments, ai))) return;
+      const library = new Set(skills?.skills.map((skill) => skill.id) ?? []);
+      if (!(await onSend(prompt.trim(), attachments, ai, oneBuild.filter((id) => library.has(id))))) return;
       attachments.forEach((a) => URL.revokeObjectURL(a.url));
       setAttachments([]);
       setPrompt("");
+      setOneBuild([]);
+      setPickingSkill(false);
     } finally {
       setSending(false);
     }
@@ -207,6 +228,7 @@ export function ChatPanel({
                 <span className="text-zinc-500"> from v{version.meta.restoredFromNumber}</span>
               )}
               {changeSummary(version) &&<span className="block text-xs text-zinc-500">{changeSummary(version)}</span>}
+              {skillsSummary(version) && <span className="block text-xs text-violet-700 dark:text-violet-300">✦ {skillsSummary(version)}</span>}
             </button>
           </div>
         ))}
@@ -328,6 +350,16 @@ export function ChatPanel({
           className="w-full resize-none rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-zinc-300"
         />
         {!blockedReason && <AiPicker needsVision={attachments.length > 0} onChange={setAi} />}
+        {!blockedReason && skills && (
+          <SkillsRow
+            skills={skills}
+            picked={oneBuild}
+            picking={pickingSkill}
+            onPicking={setPickingSkill}
+            onPick={(id) => setOneBuild((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id].slice(0, skills.limits.oneBuild)))}
+            onOpenSkills={onOpenSkills}
+          />
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <VoiceButton value={prompt} onChange={setPrompt} disabled={sending || !!job || !!blockedReason} />
           <input
@@ -372,5 +404,79 @@ export function ChatPanel({
         {blockedReason && <p className="text-xs text-amber-700 dark:text-amber-400">{blockedReason}</p>}
       </form>
     </section>
+  );
+}
+
+/**
+ * Under the message box: the skills this project uses, and skills picked for
+ * the next build only (up to the limit).
+ */
+function SkillsRow({ skills, picked, picking, onPicking, onPick, onOpenSkills }: {
+  skills: ProjectSkills;
+  picked: string[];
+  picking: boolean;
+  onPicking: (open: boolean) => void;
+  onPick: (id: string) => void;
+  onOpenSkills?: () => void;
+}) {
+  const active = skills.skills.filter((s) => s.active);
+  const extra = skills.skills.filter((s) => !s.active);
+  const chosen = extra.filter((s) => picked.includes(s.id));
+  const full = picked.length >= skills.limits.oneBuild;
+  return (
+    <div className="space-y-1.5 text-xs">
+      <p className="text-zinc-500">
+        <span aria-hidden>✦ </span>
+        {active.length ? <>Skills: {active.map((s) => s.title).join(", ")}</> : "No skills in use"}
+        {onOpenSkills && (
+          <>
+            {" · "}
+            <button type="button" onClick={onOpenSkills} className="underline hover:text-zinc-900 dark:hover:text-zinc-100">
+              {active.length ? "Change" : "Add"}
+            </button>
+          </>
+        )}
+      </p>
+      {(chosen.length > 0 || extra.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1">
+          {chosen.map((s) => (
+            <span key={s.id} className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2 py-0.5 text-violet-800 dark:bg-violet-950 dark:text-violet-200">
+              {s.title}
+              <button type="button" onClick={() => onPick(s.id)} aria-label={`Don't use ${s.title} for this build`} className="leading-none">×</button>
+            </span>
+          ))}
+          {extra.length > 0 && !full && (
+            <button type="button" onClick={() => onPicking(!picking)} aria-expanded={picking} className="rounded-full border border-dashed border-zinc-300 px-2 py-0.5 text-zinc-600 hover:border-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+              + Skill for this build
+            </button>
+          )}
+        </div>
+      )}
+      {picking && (
+        <ul role="listbox" aria-label="Skills for this build" aria-multiselectable="true" className="max-h-48 overflow-auto rounded-md border border-zinc-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
+          {extra.map((s) => {
+            const on = picked.includes(s.id);
+            return (
+              <li key={s.id}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={on}
+                  disabled={!on && full}
+                  onClick={() => onPick(s.id)}
+                  className="flex w-full items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
+                >
+                  <span aria-hidden className="mt-px w-3">{on ? "✓" : ""}</span>
+                  <span className="min-w-0">
+                    <span className="block font-medium text-zinc-900 dark:text-zinc-100">{s.title}</span>
+                    <span className="line-clamp-1 text-zinc-500">{s.description}</span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }

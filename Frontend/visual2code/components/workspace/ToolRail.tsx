@@ -16,6 +16,7 @@ const ICONS = {
   inbox: "M4 4h16v16H4zM4 13h5l1.5 2h3L15 13h5",
   note: "M5 4h14v12H9l-4 4zM9 9h6M9 12h4",
   clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
+  spark: "M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z",
   more: "M5 12h.01M12 12h.01M19 12h.01",
 } as const;
 export type IconName = keyof typeof ICONS;

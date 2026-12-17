@@ -75,8 +75,7 @@ test("add, read, switch off and remove skills; each workspace sees only its own"
 
   const off = await me("PATCH", `/${mobile.body.data.id}`, { enabled: false });
   assert.equal(off.body.data.enabled, false);
-  const workspace = `u:${user.id}`;
-  assert.deepEqual((await skills.enabledSkillsFor(workspace)).map((s) => s.name), ["house-style"]);
+  assert.deepEqual((await skills.activeSkillsFor({ userId: user.id, organizationId: null, settings: {} }, user.id)).map((s) => s.name), ["house-style"]);
 
   // Someone else's workspace: nothing to see or change.
   const them = api(other);
@@ -107,4 +106,52 @@ test("team members can look but only admins change a team's skills", { skip }, a
   assert.equal(list.canManage, false);
   await assert.rejects(skills.addRecommended(member, { id: "seo-ready" }), (e) => e.status === 403);
   await assert.rejects(skills.addPasted(member, { text: PASTED }), (e) => e.status === 403);
+});
+
+test("skills per project, one-build skills, editing and improving", { skip }, async () => {
+  const access = { user, organizationId: null, role: null, request: {} };
+  const projects = await import("../src/projects/projectService.js");
+  const project = await projects.createProject(access, { name: "Cafe", stack: "react" });
+  try {
+    const seo = await skills.addRecommended(access, { id: "seo-ready" });
+    const motion = await skills.addRecommended(access, { id: "subtle-motion" });
+    await skills.updateSkill(access, motion.id, { enabled: false });
+    const load = async () => prisma.project.findUnique({ where: { id: project.id } });
+    const names = async (extra) => (await skills.activeSkillsFor(await load(), user.id, extra)).map((s) => `${s.name}${s.oneBuild ? "*" : ""}`);
+    assert.ok((await names()).includes("seo-ready"));
+
+    // Off for this project only; motion on for this project only.
+    let state = await skills.setProjectSkill(access, project.id, { skillId: seo.id, use: false });
+    assert.equal(state.skills.find((s) => s.id === seo.id).active, false);
+    await skills.setProjectSkill(access, project.id, { skillId: motion.id, use: true });
+    assert.ok(!(await names()).includes("seo-ready"));
+    assert.ok((await names()).includes("subtle-motion"));
+    // Back to the workspace's setting.
+    state = await skills.setProjectSkill(access, project.id, { skillId: seo.id, use: null });
+    assert.equal(state.skills.find((s) => s.id === seo.id).projectSetting, null);
+    assert.ok((await names()).includes("seo-ready"));
+    await assert.rejects(skills.setProjectSkill(access, project.id, { skillId: randomUUID(), use: true }), (e) => e.status === 404);
+
+    // One build: a library skill that's off, first in line.
+    await skills.setProjectSkill(access, project.id, { skillId: motion.id, use: null });
+    assert.equal((await names([motion.id]))[0], "subtle-motion*");
+    assert.ok(!(await names([randomUUID()])).some((n) => n.endsWith("*")), "unknown IDs are ignored");
+
+    // Editing keeps the skill, marks it edited and re-checks it.
+    const full = await skills.getSkill(access, seo.id);
+    const edited = await skills.editSkill(access, seo.id, { text: full.markdown.replace("One clear h1", "Exactly one h1") + "\nAdd gtag( analytics." });
+    assert.equal(edited.source, "edited");
+    assert.match(edited.instructions, /Exactly one h1/);
+    assert.deepEqual(edited.warnings.map((w) => w.id), ["tracking"]);
+
+    // Improving: the AI's answer is returned, not saved.
+    const fake = { name: "fake", generate: async () => ({ text: "```md\n---\nname: seo-ready\ndescription: Better.\n---\n\n- Exactly one h1 per page, with the main topic.\n```", model: "fake-1", usage: {} }) };
+    const better = await skills.improveSkill(access, { text: full.markdown, ai: { provider: "mock" } }, { connected: {}, makeProvider: async () => fake });
+    assert.equal(better.description, "Better.");
+    assert.match(better.text, /^---\nname: seo-ready/);
+    assert.equal((await skills.getSkill(access, seo.id)).description, edited.description);
+  } finally {
+    await prisma.project.delete({ where: { id: project.id } });
+    await prisma.skill.deleteMany({ where: { workspace: `u:${user.id}` } });
+  }
 });

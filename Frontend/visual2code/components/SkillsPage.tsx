@@ -6,7 +6,9 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import {
   addSkill,
   ApiError,
+  editSkill,
   getSkill,
+  improveSkill,
   getSkills,
   previewSkill,
   removeSkill,
@@ -19,8 +21,10 @@ import {
   type SkillPreview,
   type SkillSearch,
   type SkillWarning,
+  type ImprovedSkill,
 } from "@/lib/api";
 import { AppHeader } from "./AppHeader";
+import { savedAiChoice } from "./workspace/AiPicker";
 
 type Tab = "mine" | "recommended" | "search" | "link";
 const TABS: { id: Tab; label: string }[] = [
@@ -30,7 +34,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "link", label: "Add from link" },
 ];
 
-const SOURCE_LABEL: Record<Skill["source"], string> = { recommended: "Recommended", url: "From a link", pasted: "Pasted" };
+const SOURCE_LABEL: Record<Skill["source"], string> = { recommended: "Recommended", url: "From a link", pasted: "Pasted", edited: "Edited" };
 const errorText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
 const kChars = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k characters` : `${n} characters`);
@@ -94,8 +98,8 @@ function Skills() {
         </div>
         <p className="mt-1 max-w-3xl text-sm text-zinc-600 dark:text-zinc-400">
           Skills teach the AI how you like sites built: a design style, writing rules, accessibility and more. Skills that are on are used
-          in every project in this workspace, with any AI. Up to {library.limits.enabled} can be on at once
-          ({enabledCount} on now).
+          in every project in this workspace, with any AI; a project can switch any of them on or off for itself (Skills, in
+          the project). Up to {library.limits.enabled} can be on at once ({enabledCount} on now).
         </p>
         {!library.canManage && (
           <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">Only team admins can change this team&apos;s skills. You can see what&apos;s on.</p>
@@ -180,6 +184,7 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [open, setOpen] = useState<Record<string, string | null>>({});
+  const [editing, setEditing] = useState<string | null>(null);
 
   if (library.skills.length === 0) {
     return (
@@ -245,9 +250,22 @@ function MySkills({ library, onChange, onRemove, onError, onBrowse }: {
               <Warnings warnings={skill.warnings} />
               <div className="mt-3 flex gap-2">
                 <button onClick={() => read(skill)} className={secondary}>{skill.id in open ? "Hide" : "Read it"}</button>
+                {library.canManage && editing !== skill.id && <button onClick={() => setEditing(skill.id)} className={secondary}>Edit</button>}
                 {library.canManage && <button onClick={() => remove(skill)} disabled={busy === skill.id} className={secondary}>Remove</button>}
               </div>
               {skill.id in open && (open[skill.id] == null ? <p className="mt-3 text-sm text-zinc-500">Loading…</p> : <Instructions text={open[skill.id] ?? ""} />)}
+              {editing === skill.id && (
+                <SkillEditor
+                  skill={skill}
+                  onSaved={(saved) => {
+                    onChange(saved);
+                    setEditing(null);
+                    setOpen((o) => without(o, skill.id));
+                  }}
+                  onCancel={() => setEditing(null)}
+                  onError={onError}
+                />
+              )}
             </div>
             <div className="flex flex-col items-center gap-1">
               <Toggle
@@ -574,6 +592,109 @@ function FromLink({ onAdded, onError }: { onAdded: (skill: Skill) => void; onErr
           <button type="submit" disabled={pasting || text.trim().length < 20} className={primary}>{pasting ? "Adding…" : "Add skill"}</button>
         </form>
       </section>
+    </div>
+  );
+}
+
+/** Edits a skill's SKILL.md, with an optional rewrite by the AI first. */
+function SkillEditor({ skill, onSaved, onCancel, onError }: {
+  skill: Skill;
+  onSaved: (skill: Skill) => void;
+  onCancel: () => void;
+  onError: (err: unknown, fallback: string) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const [original, setOriginal] = useState("");
+  const [improved, setImproved] = useState<ImprovedSkill | null>(null);
+  const [beforeImprove, setBeforeImprove] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"improving" | "saving" | null>(null);
+  const callbacks = useRef({ onError, onCancel });
+  useEffect(() => {
+    callbacks.current = { onError, onCancel };
+  });
+
+  useEffect(() => {
+    let active = true;
+    getSkill(skill.id)
+      .then((full) => {
+        if (!active) return;
+        setText(full.markdown ?? "");
+        setOriginal(full.markdown ?? "");
+      })
+      .catch((err) => {
+        if (!active) return;
+        callbacks.current.onError(err, "Could not open the skill");
+        callbacks.current.onCancel();
+      });
+    return () => { active = false; };
+  }, [skill.id]);
+
+  async function improve() {
+    if (text == null) return;
+    setBusy("improving");
+    try {
+      const result = await improveSkill(text, savedAiChoice());
+      setBeforeImprove(text);
+      setText(result.text);
+      setImproved(result);
+    } catch (err) {
+      onError(err, "Could not improve the skill");
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function save() {
+    if (text == null) return;
+    setBusy("saving");
+    try {
+      onSaved(await editSkill(skill.id, text));
+    } catch (err) {
+      onError(err, "Could not save the skill");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (text == null) return <p className="mt-3 text-sm text-zinc-500">Opening…</p>;
+  return (
+    <div className="mt-3 space-y-2">
+      <p className="text-xs text-zinc-500">
+        Change anything: the name and description go between the <code>---</code> lines, then the instructions.
+        {skill.source !== "pasted" && skill.source !== "edited" && " Your copy changes; the original stays where it was."}
+      </p>
+      {improved && beforeImprove != null && (
+        <div className="rounded-md bg-violet-50 px-3 py-2 text-xs text-violet-900 dark:bg-violet-950 dark:text-violet-200">
+          The AI rewrote it for building websites ({kChars(improved.before)} → {kChars(improved.after)}). Read it, change anything, then save.{" "}
+          <button
+            type="button"
+            onClick={() => {
+              setText(beforeImprove);
+              setImproved(null);
+              setBeforeImprove(null);
+            }}
+            className="underline"
+          >
+            Undo
+          </button>
+          <Warnings warnings={improved.warnings} />
+        </div>
+      )}
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={16}
+        aria-label={`${skill.title} SKILL.md`}
+        className={`${input} font-mono text-xs leading-relaxed`}
+      />
+      <div className="flex flex-wrap gap-2">
+        <button onClick={() => void save()} disabled={busy !== null || text === original || text.trim().length < 20} className={primary}>
+          {busy === "saving" ? "Saving…" : "Save changes"}
+        </button>
+        <button onClick={() => void improve()} disabled={busy !== null} className={secondary} title="The AI rewrites it so the website builder follows it better">
+          {busy === "improving" ? "Improving… (up to a minute)" : "✦ Improve with AI"}
+        </button>
+        <button onClick={onCancel} disabled={busy !== null} className={secondary}>Cancel</button>
+      </div>
     </div>
   );
 }

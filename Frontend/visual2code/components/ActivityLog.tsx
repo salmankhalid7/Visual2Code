@@ -16,6 +16,7 @@ const ACTION_LABELS: Record<string, string> = {
   "version.restored": "restored a version in",
   "skill.added": "added the skill",
   "skill.removed": "removed the skill",
+  "skill.edited": "edited the skill",
 };
 
 function describe(event: AuditEvent): string {

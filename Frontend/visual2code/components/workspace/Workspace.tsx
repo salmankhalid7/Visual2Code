@@ -23,6 +23,7 @@ import {
   saveVersion,
   startGeneration,
   getBrand,
+  getProjectSkills,
   recordPhotoUse,
   searchStockPhotos,
   uploadAsset,
@@ -30,6 +31,7 @@ import {
   isSiteAsset,
   type AiChoice,
   type Job,
+  type ProjectSkills,
   type ProjectDetail,
   type Version,
   type VersionWithFiles,
@@ -58,6 +60,7 @@ import { TranslatePanel } from "./TranslatePanel";
 import { StatsPanel } from "./StatsPanel";
 import { SuggestionsPanel } from "./SuggestionsPanel";
 import { BrandPanel } from "./BrandPanel";
+import { ProjectSkillsPanel } from "./ProjectSkillsPanel";
 import { TimelapsePanel } from "./TimelapsePanel";
 import { LiveBanner, PresenceFaces, useLivePresence } from "./LivePresence";
 import { loadSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
@@ -127,6 +130,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [statsOpen, setStatsOpen] = useState(false);
   const [ideasOpen, setIdeasOpen] = useState(false);
   const [brandOpen, setBrandOpen] = useState(false);
+  // The workspace's skills as this project uses them (src/skills/ on the server).
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [projectSkills, setProjectSkills] = useState<ProjectSkills | null>(null);
   const [timelapseOpen, setTimelapseOpen] = useState(false);
   // Messages from the site's forms: the panel, and how many are unread.
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -418,7 +424,14 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     return send(prompt, [], savedAiChoice(), assetIds);
   }
 
-  async function send(prompt: string, attachments: Attachment[], ai: AiChoice | null, savedAssetIds: string[] = []): Promise<boolean> {
+  // The project's skills: loaded once, kept fresh by the Skills panel.
+  useEffect(() => {
+    let active = true;
+    getProjectSkills(projectId).then((data) => active && setProjectSkills(data)).catch(() => {});
+    return () => { active = false; };
+  }, [projectId]);
+
+  async function send(prompt: string, attachments: Attachment[], ai: AiChoice | null, savedAssetIds: string[] = [], skillIds: string[] = []): Promise<boolean> {
     setError(null);
     try {
       const uploaded = await Promise.all(attachments.map((a) => (a.assetId ? { id: a.assetId } : uploadAsset(projectId, a.file, a.label || undefined))));
@@ -428,6 +441,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
         ...(assets.length ? { assetIds: assets.map((a) => a.id) } : {}),
         ...(current ? { baseVersionId: current.id } : {}),
         ...(ai ? { ai } : {}),
+        ...(skillIds.length ? { skillIds } : {}),
       });
       followJob(started);
       return true;
@@ -497,6 +511,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     ...(project && current ? [{ id: "photos", label: "Photos", hint: "Swap placeholder images for real photos, or change any photo", icon: "photo" as const, onClick: () => setPhotosOpen(true) }] : []),
     ...(project ? [{ id: "files", label: "Files", hint: "Your logo, photos, fonts and files for the site", icon: "files" as const, onClick: () => setFilesOpen(true), badge: project.assets.filter(isSiteAsset).length || undefined }] : []),
     ...(project ? [{ id: "brand", label: "Brand", hint: "Your colours and fonts, made from your logo", icon: "brand" as const, onClick: () => setBrandOpen(true) }] : []),
+    ...(project ? [{ id: "skills", label: "Skills", hint: "Design styles and rules the AI follows in this project", icon: "spark" as const, onClick: () => setSkillsOpen(true), badge: projectSkills?.skills.filter((s) => s.active).length || undefined }] : []),
     ...(project && canEdit && versions.length > 0 ? [{ id: "languages", label: "Languages", hint: "Add languages to your site, or translate it", icon: "globe" as const, onClick: () => setTranslateOpen(true) }] : []),
     ...(project && canEdit && current ? [{ id: "ideas", label: "Ideas", hint: "The AI looks at your site and suggests improvements", icon: "bulb" as const, onClick: () => setIdeasOpen(true) }] : []),
     ...(current ? [{ id: "seo", label: "Google", hint: "Search, accessibility and speed score, and how the site appears in Google", icon: "search" as const, onClick: () => setSeoOpen(true) }] : []),
@@ -634,7 +649,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             currentVersionId={current?.id ?? null}
             job={job}
             blockedReason={blockedReason}
-            onSend={send}
+            onSend={(prompt, attachments, ai, skillIds) => send(prompt, attachments, ai, [], skillIds)}
+            skills={projectSkills}
+            onOpenSkills={() => setSkillsOpen(true)}
             onSelectVersion={(id) => void selectVersion(id)}
             onCancel={canEdit ? cancel : undefined}
             onCaptureWebsite={canEdit ? captureSite : undefined}
@@ -816,6 +833,10 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           onOpenVersion={(id) => { setTimelapseOpen(false); void selectVersion(id); }}
           onClose={() => setTimelapseOpen(false)}
         />
+      )}
+
+      {skillsOpen && project && (
+        <ProjectSkillsPanel projectId={projectId} state={projectSkills} onChange={setProjectSkills} onClose={() => setSkillsOpen(false)} />
       )}
 
       {brandOpen && project && (

@@ -9,6 +9,7 @@ import { listTimelapse, versionFrame } from "../timelapse/timelapseService.js";
 import { heartbeat, leave } from "../live/presenceService.js";
 import { forgetFigmaToken, figmaStatus, importFigma } from "../figma/figmaService.js";
 import { applyBrand, brandFromLogo, getBrand, removeBrand, saveBrand } from "../brand/brandService.js";
+import { projectSkills, setProjectSkill } from "../skills/skillService.js";
 import { fillPlaceholders, listImages, recordPhotoUse, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
@@ -191,6 +192,15 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
     await leave(accessFrom(req), req.params.projectId, req.body);
     res.status(204).end();
   });
+  // Skills for this project (src/skills/): the workspace's library, each
+  // used, not used, or following the workspace. PUT { skillId, use }.
+  router.get("/:projectId/skills", async (req, res) => {
+    res.json({ data: await projectSkills(accessFrom(req), req.params.projectId) });
+  });
+  router.put("/:projectId/skills", async (req, res) => {
+    res.json({ data: await setProjectSkill(accessFrom(req), req.params.projectId, req.body) });
+  });
+
   // Brand kit (src/brand/): colours and fonts from a logo, used by the AI from then on.
   router.get("/:projectId/brand", async (req, res) => {
     res.json({ data: await getBrand(accessFrom(req), req.params.projectId) });

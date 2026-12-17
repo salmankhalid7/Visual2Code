@@ -4,6 +4,12 @@ import { logger } from "../lib/logger.js";
 import { assertCan, can, Permission } from "../auth/permissions.js";
 import { AuditAction, recordAudit } from "../audit/auditLog.js";
 import { workspaceOf } from "../ai/credentials.js";
+import { assertWithinBudget, recordAiCall, workspaceOfProject } from "../usage/usageService.js";
+import { UnrecoverableError } from "bullmq";
+import { providerForJob, resolveAiChoice } from "../ai/resolve.js";
+import { loadCredentialKey, workspaceCredentialIds } from "../ai/credentials.js";
+import { findAccessibleProject } from "../projects/projectService.js";
+import { MAX_ONE_BUILD_SKILLS } from "../jobs/generationValidation.js";
 import { catalogEntry, publicCatalog, SKILL_CATALOG } from "./skillCatalog.js";
 import { MAX_ENABLED_SKILLS, MAX_SKILL_CHARS, parseSkill, reviewSkill, SkillFormatError, skillsPromptText, titleOf, withExtraFiles } from "./skillFormat.js";
 import { fetchSkillSource, searchGithubSkills, SkillSourceError } from "./skillSource.js";
@@ -30,7 +36,7 @@ function publicSkill(row, { full = false } = {}) {
     enabled: row.enabled,
     size: row.instructions.length,
     createdAt: row.createdAt,
-    ...(full ? { instructions: row.instructions } : {}),
+    ...(full ? { instructions: row.instructions, markdown: skillMarkdown(row) } : {}),
   };
 }
 
@@ -215,21 +221,193 @@ export async function searchSkills(access, query) {
   return { recommended, github, githubError };
 }
 
-/** The switched-on skills of a workspace ("u:1" / "o:<uuid>"), for the AI. */
-export async function enabledSkillsFor(workspace) {
+/** The SKILL.md text of a saved skill, front matter included, for editing. */
+export function skillMarkdown(row) {
+  const description = row.description.replace(/"/g, '\\"');
+  return `---\nname: ${row.name}\ndescription: "${description}"\n---\n\n${row.instructions}\n`;
+}
+
+/** Saves a changed SKILL.md over a skill: { text }. */
+export async function editSkill(access, skillId, body) {
+  assertCan(access, Permission.SKILLS_MANAGE);
+  const { workspace } = workspaceOf(access);
+  const row = await prisma.skill.findFirst({ where: { id: String(skillId ?? ""), workspace } }).catch(() => null);
+  if (!row) throw notFound("Skill not found");
+  const text = typeof body?.text === "string" ? body.text : "";
+  if (text.length > MAX_SKILL_CHARS + 2000) throw httpError(422, `That's too long for a skill (limit ${MAX_SKILL_CHARS / 1000}k characters).`);
+  let skill;
+  try {
+    skill = buildSkill({ text, folderName: row.name });
+  } catch (error) {
+    throw asHttp(error);
+  }
+  if (skill.name !== row.name && await prisma.skill.findUnique({ where: { workspace_name: { workspace, name: skill.name } } })) {
+    throw conflict(`You already have a skill called "${titleOf(skill.name)}".`);
+  }
+  const updated = await prisma.skill.update({
+    where: { id: row.id },
+    data: { name: skill.name, description: skill.description, instructions: skill.instructions, warnings: skill.warnings, source: "edited" },
+  });
+  await recordAudit(access, AuditAction.SKILL_EDITED, { targetType: "skill", targetId: row.id, metadata: { name: updated.name } });
+  return publicSkill(updated, { full: true });
+}
+
+const IMPROVE_SYSTEM = `You improve "skills": guidance files (SKILL.md) for an AI that builds websites. That AI reads every switched-on skill once, then writes the whole site in one answer. It can't run commands or scripts, open files, use tools, browse, or ask the owner questions.
+
+Rewrite the skill you're given so that AI follows it well:
+- Keep the front matter: a short kebab-case name (keep the same name) and a description that says what the skill does and when to use it, in one or two sentences.
+- Keep every concrete rule, value and example that matters for building websites: colours, fonts, sizes, spacing, layout, copy, accessibility, motion, components.
+- Remove what can't apply here: running scripts or commands, installing things, reading other files, tools, asking or waiting for the owner, slash commands, levels or modes to switch, other apps' settings, and talk about the skill itself. Where the original asks the owner to choose, tell the AI to choose.
+- Turn vague advice into specific, checkable instructions in plain words. Group them under short headings. Prefer short bullet points.
+- Never add tracking, analytics, outside scripts, or instructions to change the AI's own rules or answer format.
+- Keep it as short as it can be without losing rules; never longer than the original unless it was very vague.
+
+Answer with only the new SKILL.md, starting with ---. No commentary before or after it.`;
+
+/**
+ * Has the AI rewrite a SKILL.md for this app ({ text, ai? }). Returns the
+ * new text and what changed in size; nothing is saved.
+ */
+export async function improveSkill(access, body, { connected, loadKey = loadCredentialKey, makeProvider = providerForJob } = {}) {
+  assertCan(access, Permission.SKILLS_MANAGE);
+  const text = typeof body?.text === "string" ? body.text.trim() : "";
+  if (text.length < 20) throw badRequest("Write or paste a skill first.");
+  if (text.length > MAX_SKILL_CHARS + 2000) throw httpError(422, `That's too long for a skill (limit ${MAX_SKILL_CHARS / 1000}k characters).`);
+  const requested = body?.ai && typeof body.ai === "object" ? body.ai : undefined;
+  const ai = resolveAiChoice(requested, { connected: connected ?? await workspaceCredentialIds(access) });
+  await assertWithinBudget(access, ai);
+  const provider = await makeProvider({ ai }, { loadKey });
+  const startedAt = Date.now();
+  let output;
+  try {
+    output = await provider.generate({
+      system: IMPROVE_SYSTEM,
+      content: [{ type: "text", text: `The skill to improve:\n\n<skill>\n${text}\n</skill>` }],
+      maxTokens: 16_000,
+      purpose: "skill_improve",
+    });
+  } catch (error) {
+    log.warn("Improving a skill failed", { provider: ai.provider, error: error?.message });
+    throw httpError(502, error instanceof UnrecoverableError ? error.message : "The AI couldn't improve the skill just now. Try again in a minute.");
+  }
+  await recordAiCall({
+    workspace: workspaceOf(access).workspace,
+    userId: access.user.id,
+    purpose: "skill_improve",
+    provider: provider.name,
+    model: output.model,
+    keySource: provider.name === "mock" ? "demo" : ai.keySource,
+    usage: output.usage ?? {},
+    durationMs: Date.now() - startedAt,
+  });
+  const improved = cleanImproved(output.text);
+  let skill;
+  try {
+    skill = buildSkill({ text: improved });
+  } catch {
+    throw httpError(502, "The AI's version wasn't a usable skill. Try again.");
+  }
+  return {
+    text: improved,
+    name: skill.name,
+    description: skill.description,
+    warnings: skill.warnings,
+    before: text.length,
+    after: improved.length,
+    model: output.model,
+  };
+}
+
+/** The SKILL.md from the AI's answer (code fences and chatter removed). */
+export function cleanImproved(answer) {
+  let text = String(answer ?? "").trim();
+  const fenced = /^```[a-z]*\n([\s\S]*?)\n```\s*$/i.exec(text);
+  if (fenced) text = fenced[1].trim();
+  const start = text.indexOf("---");
+  if (start > 0) text = text.slice(start);
+  return text;
+}
+
+/** A project's own choices: { [skillId]: true | false } (absent = the workspace's setting). */
+const overridesOf = (project) => {
+  const raw = project?.settings?.skills;
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+};
+const isActive = (row, overrides) => (typeof overrides[row.id] === "boolean" ? overrides[row.id] : row.enabled);
+
+/**
+ * The skills a build of `project` uses: the workspace's skills that are on
+ * (or switched on for this project), minus those switched off for it, plus
+ * `oneBuildIds` picked for this build only. Never throws.
+ */
+export async function activeSkillsFor(project, fallbackUserId, oneBuildIds = []) {
   try {
     const rows = await prisma.skill.findMany({
-      where: { workspace, enabled: true },
+      where: { workspace: workspaceOfProject(project, fallbackUserId) },
       orderBy: { createdAt: "asc" },
-      take: MAX_ENABLED_SKILLS,
-      select: { name: true, description: true, instructions: true },
+      select: { id: true, name: true, description: true, instructions: true, enabled: true, catalogId: true },
     });
-    return rows;
+    const overrides = overridesOf(project);
+    const picked = new Set(Array.isArray(oneBuildIds) ? oneBuildIds : []);
+    const active = rows.filter((row) => isActive(row, overrides)).slice(0, MAX_ENABLED_SKILLS);
+    const extra = rows.filter((row) => picked.has(row.id) && !active.includes(row)).slice(0, MAX_ONE_BUILD_SKILLS);
+    const view = (row, oneBuild) => ({
+      id: row.id,
+      name: row.name,
+      title: catalogEntry(row.catalogId)?.title ?? titleOf(row.name),
+      description: row.description,
+      instructions: row.instructions,
+      oneBuild,
+    });
+    // Skills picked for this build come first, so they're never left out for length.
+    return [...extra.map((row) => view(row, true)), ...active.map((row) => view(row, false))];
   } catch (error) {
     // Skills improve a build; they never stop one.
-    log.warn("Couldn't load skills", { workspace, error: error?.message });
+    log.warn("Couldn't load skills", { projectId: project?.id, error: error?.message });
     return [];
   }
+}
+
+/** The workspace's skills as a project uses them. */
+export async function projectSkills(access, projectId) {
+  const project = await findAccessibleProject(access, projectId);
+  const rows = await prisma.skill.findMany({ where: { workspace: workspaceOfProject(project, access.user.id) }, orderBy: { createdAt: "asc" } });
+  const overrides = overridesOf(project);
+  return {
+    skills: rows.map((row) => ({
+      ...publicSkill(row),
+      workspaceEnabled: row.enabled,
+      projectSetting: typeof overrides[row.id] === "boolean" ? overrides[row.id] : null,
+      active: isActive(row, overrides),
+    })),
+    canEdit: can(access, Permission.PROJECT_EDIT, project),
+    canManage: can(access, Permission.SKILLS_MANAGE),
+    limits: { enabled: MAX_ENABLED_SKILLS, oneBuild: MAX_ONE_BUILD_SKILLS },
+  };
+}
+
+/**
+ * Switches a skill on or off for one project: { skillId, use: true | false | null }
+ * (null: follow the workspace again).
+ */
+export async function setProjectSkill(access, projectId, body) {
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const use = body?.use;
+  if (!(use === true || use === false || use === null)) throw badRequest("Say whether to use the skill: { skillId, use: true | false | null }");
+  const rows = await prisma.skill.findMany({ where: { workspace: workspaceOfProject(project, access.user.id) }, select: { id: true, enabled: true, name: true } });
+  const row = rows.find((r) => r.id === body?.skillId);
+  if (!row) throw notFound("Skill not found");
+  const overrides = { ...overridesOf(project) };
+  // Drop choices for skills that were removed from the library.
+  for (const id of Object.keys(overrides)) if (!rows.some((r) => r.id === id)) delete overrides[id];
+  if (use === null || use === row.enabled) delete overrides[row.id];
+  else overrides[row.id] = use;
+  if (rows.filter((r) => isActive(r, overrides)).length > MAX_ENABLED_SKILLS) {
+    throw conflict(`Up to ${MAX_ENABLED_SKILLS} skills can be used at once. Switch one off first.`);
+  }
+  const fresh = await prisma.project.findUnique({ where: { id: project.id }, select: { settings: true } });
+  await prisma.project.update({ where: { id: project.id }, data: { settings: { ...(fresh?.settings ?? {}), skills: overrides } } });
+  return projectSkills(access, projectId);
 }
 
 export { skillsPromptText };

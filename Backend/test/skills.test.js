@@ -185,3 +185,23 @@ test("readable titles from skill names", async () => {
   assert.equal(titleOf("seo-ready"), "SEO Ready");
   assert.equal(titleOf("house-style"), "House Style");
 });
+
+test("one-build skills: up to 3 skill IDs in a generation request", async () => {
+  const { validateGenerationRequest } = await import("../src/jobs/generationValidation.js");
+  const id = "8f14e45f-ea12-4e00-b4d5-4c7a6d8e9f01";
+  assert.deepEqual(validateGenerationRequest({ prompt: "a cafe", skillIds: [id.toUpperCase(), id] }).input.skillIds, [id]);
+  assert.equal(validateGenerationRequest({ prompt: "a cafe", skillIds: [] }).input.skillIds, undefined);
+  assert.throws(() => validateGenerationRequest({ prompt: "a cafe", skillIds: [id, id, id, id] }), /up to 3/);
+  assert.throws(() => validateGenerationRequest({ prompt: "a cafe", skillIds: ["nope"] }), /skill IDs/);
+});
+
+test("the AI's improved skill is taken out of code fences and chatter", async () => {
+  const { cleanImproved, skillMarkdown } = await import("../src/skills/skillService.js");
+  const md = "---\nname: a\ndescription: b\n---\n\nDo it.";
+  assert.equal(cleanImproved("```markdown\n" + md + "\n```"), md);
+  assert.equal(cleanImproved("Here you go:\n\n" + md), md);
+  const round = parseSkill(skillMarkdown({ name: "house-style", description: 'Use "always" on pages', instructions: "Rounded green buttons everywhere." }));
+  assert.equal(round.name, "house-style");
+  assert.equal(round.description, 'Use "always" on pages');
+  assert.equal(round.instructions, "Rounded green buttons everywhere.");
+});

@@ -4,7 +4,9 @@ import {
   addFromUrl,
   addPasted,
   addRecommended,
+  editSkill,
   getSkill,
+  improveSkill,
   listSkills,
   previewFromUrl,
   removeSkill,
@@ -17,7 +19,7 @@ import {
  * need skills:manage (personal owner or team admin). `fetchLimit` limits
  * what reaches GitHub or other websites.
  */
-export function createSkillRouter({ fetchLimit = (req, res, next) => next() } = {}) {
+export function createSkillRouter({ fetchLimit = (req, res, next) => next(), improveLimit = (req, res, next) => next() } = {}) {
   const router = Router();
 
   router.get("/", async (req, res) => {
@@ -45,6 +47,11 @@ export function createSkillRouter({ fetchLimit = (req, res, next) => next() } = 
     res.status(201).json({ data: skill });
   });
 
+  // { text, ai? }: the AI rewrites a SKILL.md for this app (not saved).
+  router.post("/improve", improveLimit, async (req, res) => {
+    res.json({ data: await improveSkill(accessFrom(req), req.body) });
+  });
+
   router.get("/:skillId", async (req, res) => {
     res.json({ data: await getSkill(accessFrom(req), req.params.skillId) });
   });
@@ -52,6 +59,11 @@ export function createSkillRouter({ fetchLimit = (req, res, next) => next() } = 
   // { enabled: true | false }
   router.patch("/:skillId", async (req, res) => {
     res.json({ data: await updateSkill(accessFrom(req), req.params.skillId, req.body) });
+  });
+
+  // { text }: a changed SKILL.md.
+  router.put("/:skillId", async (req, res) => {
+    res.json({ data: await editSkill(accessFrom(req), req.params.skillId, req.body) });
   });
 
   router.delete("/:skillId", async (req, res) => {

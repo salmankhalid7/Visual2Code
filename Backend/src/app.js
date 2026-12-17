@@ -149,6 +149,7 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
         fetchLimit: rateLimit(limiter, [
             { name: 'skills', limit: limits.skillsPerHour, windowSeconds: HOUR, key: byUser, message: 'Too many skill searches and imports. Please try again later.' },
         ]),
+        improveLimit: projectLimits.generationLimit,
     }));
     // The technologies a project can be generated in, for the stack picker.
     app.get('/stacks', ...signedIn, (req, res) => res.json({ data: stackChoices() }));
