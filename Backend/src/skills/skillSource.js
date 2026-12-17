@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { env } from "../env.js";
@@ -69,8 +70,12 @@ export function parseGithubUrl(url) {
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 
 // GitHub allows 60 API requests an hour without a token, so answers are
-// kept for a while (keyed by the address and whether a token was used).
+// kept for a while, keyed by the address and the token (a person's own token
+// may see their private repositories: those answers are only theirs). When
+// GitHub is limiting requests, an older answer is better than none.
 const API_CACHE_MS = 10 * 60 * 1000;
+const STALE_CACHE_MS = 24 * 60 * 60 * 1000;
+const tokenKey = (token) => (token ? createHash("sha256").update(token).digest("hex").slice(0, 16) : "-");
 const apiCache = new Map();
 
 export function clearGithubCache() {
@@ -82,10 +87,16 @@ class GithubLimitError extends SkillSourceError {}
 function createGithub({ fetchImpl, token, apiUrl }) {
   const headers = { accept: "application/vnd.github+json", ...(token ? { authorization: `Bearer ${token}` } : {}) };
   const api = async (path) => {
-    const key = `${token ? "t" : "-"}${apiUrl}${path}`;
+    const key = `${tokenKey(token)}${apiUrl}${path}`;
     const hit = apiCache.get(key);
     if (hit && hit.at > Date.now() - API_CACHE_MS) return hit.value;
-    const value = await apiUncached(path);
+    let value;
+    try {
+      value = await apiUncached(path);
+    } catch (error) {
+      if (error instanceof GithubLimitError && hit && hit.at > Date.now() - STALE_CACHE_MS) return hit.value;
+      throw error;
+    }
     if (apiCache.size > 300) apiCache.delete(apiCache.keys().next().value);
     apiCache.set(key, { at: Date.now(), value });
     return value;
@@ -269,7 +280,8 @@ export async function searchGithubSkills(query, { fetchImpl = fetch, token = env
   const words = String(query ?? "").replace(/[^\p{L}\p{N}\s/._-]/gu, " ").trim().slice(0, 80);
   if (words.length < 2) return [];
   const github = createGithub({ fetchImpl, token, apiUrl });
-  const q = encodeURIComponent(`${words} skill in:name,description,topics fork:false`);
+  // Public repositories only: with a person's token GitHub would also list their private ones.
+  const q = encodeURIComponent(`${words} skill in:name,description,topics fork:false is:public`);
   const data = await github.api(`/search/repositories?q=${q}&sort=stars&order=desc&per_page=12`);
   return (data.items ?? []).map((repo) => ({
     repo: repo.full_name,

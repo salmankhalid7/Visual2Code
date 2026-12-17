@@ -40,6 +40,9 @@ async function startServer() {
 
   server = app.listen(env.port, () => {
     logger.info("HTTP server listening", { port: env.port });
+    if (env.nodeEnv === "production" && !env.skillsGithubToken) {
+      logger.warn("SKILLS_GITHUB_TOKEN isn't set: skill search and GitHub links share GitHub's limit of 60 requests an hour (people who connected GitHub use their own). Set it before launch; see the README.");
+    }
   });
   server.on("error", (error) => {
     logger.error("HTTP server failed", { error });

@@ -111,7 +111,7 @@ const defaultResolve = (host) => lookup(host, { all: true, verbatim: true });
  * `resolve`, `allowHost` and `browserArgs` are for tests: they replace DNS
  * lookups, let a local test server through, and map a name to it.
  */
-export async function captureWebsite(input, { executablePath, timeoutMs = 30_000, resolve = defaultResolve, allowHost = () => false, browserArgs, withStyles = false } = {}) {
+export async function captureWebsite(input, { executablePath, timeoutMs = 30_000, resolve = defaultResolve, allowHost = () => false, browserArgs, withStyles = false, maxShotHeight = MAX_CAPTURE_HEIGHT } = {}) {
   const url = normalizeWebsiteUrl(input);
   const isPublicHost = hostChecker(resolve);
   const allowed = async (target) => {
@@ -175,9 +175,11 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
         await page.waitForTimeout(300);
 
         const fullHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)).catch(() => size.height);
-        const height = Math.max(size.height, Math.min(fullHeight, MAX_CAPTURE_HEIGHT));
+        // Taller pictures cost more for the AI (and some refuse them): callers that only need the look ask for less.
+        const limit = Math.min(maxShotHeight, MAX_CAPTURE_HEIGHT);
+        const height = Math.max(size.height, Math.min(fullHeight, limit));
         const jpeg = await page.screenshot({ type: "jpeg", quality: 75, fullPage: true, clip: { x: 0, y: 0, width: size.width, height }, animations: "disabled" });
-        const shot = { viewport, width: size.width, height, cut: fullHeight > MAX_CAPTURE_HEIGHT, jpeg };
+        const shot = { viewport, width: size.width, height, cut: fullHeight > limit, jpeg };
         if (viewport !== "desktop") return { shot };
         const read = await page.evaluate(() => ({ title: document.title || "", text: document.body?.innerText ?? "" })).catch(() => ({ title: "", text: "" }));
         const text = read.text.replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();

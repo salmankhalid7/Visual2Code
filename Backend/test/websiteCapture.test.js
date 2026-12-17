@@ -86,9 +86,11 @@ test("captures a page at desktop and phone widths, and blocks private requests i
     const styled = await captureWebsite(`http://${name}/`, {
       executablePath: browser,
       withStyles: true,
+      maxShotHeight: 1200,
       resolve: async (h) => (h === name ? [{ address: "93.184.215.14" }] : [{ address: "127.0.0.1" }]),
       browserArgs: [`--host-resolver-rules=MAP ${name} 127.0.0.1:${server.address().port}`],
     });
+    assert.ok(styled.shots.every((shot) => shot.height === 1200 && shot.cut), "a shorter picture when asked for");
     assert.equal(styled.styles.headings.h1.size, "56px");
     assert.equal(styled.styles.headings.h1.font, "Georgia");
     assert.equal(styled.styles.buttons[0].background, "rgb(194, 65, 12)");

@@ -746,9 +746,14 @@ instructions).
   or any public https link to a `.md` file. A folder's other text files come
   too (licences and scripts don't). A repository with several skills offers a
   choice. Skill files are read from raw.githubusercontent.com, so GitHub's
-  60-an-hour API limit only matters for listing a repository; set
-  `SKILLS_GITHUB_TOKEN` (a token with no scopes) to raise it. Other websites
-  must be public, with no redirects.
+  60-an-hour API limit only matters for listing a repository and search.
+  That limit is shared by the whole server, so **set `SKILLS_GITHUB_TOKEN`
+  before launch** (a fine-grained token with no permissions: public
+  repositories only; 5,000 an hour). Without it, people who connected GitHub
+  (GitHub backup) use their own token, and API answers are kept 10 minutes
+  (up to a day while GitHub is limiting). The server warns at startup in
+  production when it's missing. Other websites must be public, with no
+  redirects.
 - **Search**: the recommended skills, then GitHub repositories (marked as not
   checked by us). **Paste** a SKILL.md to write your own.
 - Every skill is checked before it's saved (`skillFormat.js`): invisible
@@ -765,6 +770,21 @@ instructions).
   `PATCH /skills/:id` `{ enabled }`, `DELETE /skills/:id`. Changes need
   `skills:manage` (personal owners and team admins). Reading links and search
   share `RATE_LIMIT_SKILLS_PER_HOUR` (60).
+- **From a website** (`POST /skills/from-website` `{ url, ai? }`): the page is
+  opened on a computer and a phone (the top 2,400px of each), its exact
+  styles are measured, and the AI writes a style skill to review before
+  adding (`POST /skills` `{ text, websiteUrl }`).
+- **Edit** (`PUT /skills/:id` `{ text }`) and **Improve with AI**
+  (`POST /skills/improve` `{ text, ai? }`, not saved).
+- **Per project** (`GET`/`PUT /projects/:id/skills` `{ skillId, use }`), a
+  skill for one build (`skillIds` on a generation), "Built with" labels,
+  **Check skills** (`POST /projects/:id/skill-check`) and **Try it** (a build
+  with `metadata.trySkillId`, compared before and after).
+- The slow AI calls (from a website, improve, check) run in the background,
+  so no request outlasts a host's time limit (often 60 seconds): they answer
+  `202 { taskId }` and the page reads `GET /skills/tasks/:taskId` until it's
+  `done` or `failed`. Task state is kept in Redis for 15 minutes; each person
+  may run 3 at once.
 
 ## AI design suggestions
 

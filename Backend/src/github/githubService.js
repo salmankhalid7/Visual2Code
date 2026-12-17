@@ -168,6 +168,22 @@ export async function disconnectGithub(access) {
 }
 
 /**
+ * The person's own GitHub token (from "Connect GitHub"), or null. Skills use
+ * it to read and search GitHub under the person's own limit (5,000 requests
+ * an hour) instead of the server's shared one. Never throws.
+ */
+export async function githubTokenFor(userId) {
+  try {
+    const row = await prisma.githubConnection.findUnique({ where: { userId } });
+    if (!row || row.revokedAt) return null;
+    return storage().decrypt(row.tokenCipher, tokenContext(userId));
+  } catch (error) {
+    log.warn("Couldn't read a GitHub connection for skills", { error: error?.message });
+    return null;
+  }
+}
+
+/**
  * Runs `fn` with a GitHub client for the caller. A token GitHub refuses is
  * remembered (so the UI asks to reconnect); GitHub's failures become the
  * app's own errors with a message the user can act on.

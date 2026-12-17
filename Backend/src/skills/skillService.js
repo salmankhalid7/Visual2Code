@@ -13,6 +13,17 @@ import { MAX_ONE_BUILD_SKILLS } from "../jobs/generationValidation.js";
 import { catalogEntry, publicCatalog, SKILL_CATALOG } from "./skillCatalog.js";
 import { MAX_ENABLED_SKILLS, MAX_SKILL_CHARS, parseSkill, reviewSkill, SkillFormatError, skillsPromptText, titleOf, withExtraFiles } from "./skillFormat.js";
 import { fetchSkillSource, searchGithubSkills, SkillSourceError } from "./skillSource.js";
+import { env } from "../env.js";
+import { githubTokenFor } from "../github/githubService.js";
+
+/**
+ * The token skills use for GitHub: the server's (SKILLS_GITHUB_TOKEN), else
+ * the person's own connected GitHub, else none (60 requests an hour, shared).
+ */
+async function githubOptions(access) {
+  const token = env.skillsGithubToken || await githubTokenFor(access.user.id);
+  return token ? { token } : {};
+}
 
 /**
  * A workspace's skill library (Skills page): recommended skills, skills
@@ -113,7 +124,7 @@ export async function addRecommended(access, body) {
   }
   let source;
   try {
-    source = await fetchSkillSource(entry.url);
+    source = await fetchSkillSource(entry.url, await githubOptions(access));
     if (source.kind !== "skill") throw new SkillSourceError("That skill has moved. Try again later.");
     return await saveSkill(access, buildSkill(source), { source: "recommended", sourceUrl: entry.url, catalogId: entry.id });
   } catch (error) {
@@ -127,7 +138,7 @@ export async function addRecommended(access, body) {
 export async function previewFromUrl(access, body) {
   assertCan(access, Permission.SKILLS_MANAGE);
   try {
-    const source = await fetchSkillSource(body?.url);
+    const source = await fetchSkillSource(body?.url, await githubOptions(access));
     if (source.kind === "choices") return source;
     const skill = buildSkill(source);
     return {
@@ -144,7 +155,7 @@ export async function addFromUrl(access, body) {
   assertCan(access, Permission.SKILLS_MANAGE);
   let source;
   try {
-    source = await fetchSkillSource(body?.url);
+    source = await fetchSkillSource(body?.url, await githubOptions(access));
   } catch (error) {
     throw asHttp(error);
   }
@@ -214,7 +225,7 @@ export async function searchSkills(access, query) {
   let githubError = null;
   if (q.length >= 2) {
     try {
-      github = await searchGithubSkills(q);
+      github = await searchGithubSkills(q, await githubOptions(access));
     } catch (error) {
       githubError = error instanceof SkillSourceError ? error.message : "GitHub search isn't available right now.";
       if (!(error instanceof SkillSourceError)) log.warn("GitHub skill search failed", { error: error?.message });

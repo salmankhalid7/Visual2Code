@@ -240,3 +240,32 @@ test("“Try it”: a build with one skill marks the new version to compare", { 
     await prisma.skill.deleteMany({ where: { workspace: `u:${user.id}` } });
   }
 });
+
+test("slow skill AI work runs in the background: 202, then the result for its owner only", { skip }, async () => {
+  const me = api(user);
+  const started = await me("POST", "/improve", { text: PASTED, ai: { provider: "mock" } });
+  assert.equal(started.status, 202);
+  assert.equal(started.body.data.status, "running");
+  let state;
+  for (let i = 0; i < 40; i++) {
+    state = await me("GET", `/tasks/${started.body.data.taskId}`);
+    if (state.body.data.status !== "running") break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(state.status, 200);
+  assert.equal(state.body.data.status, "done");
+  assert.match(state.body.data.data.text, /dark green/);
+  assert.equal((await api(other)("GET", `/tasks/${started.body.data.taskId}`)).status, 404, "another person can't read it");
+
+  // A failure arrives as the task's error, with the app's message.
+  const bad = await me("POST", "/improve", { text: "short" });
+  let failed;
+  for (let i = 0; i < 40; i++) {
+    failed = (await me("GET", `/tasks/${bad.body.data.taskId}`)).body.data;
+    if (failed.status !== "running") break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.error.status, 400);
+  assert.match(failed.error.message, /Write or paste a skill first/);
+});

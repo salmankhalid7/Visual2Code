@@ -1,4 +1,4 @@
-import { apiFetch } from "./client";
+import { apiFetch, ApiError } from "./client";
 
 type Data<T> = { data: T };
 
@@ -94,22 +94,48 @@ export const editSkill = async (id: string, text: string) =>
 export type ImprovedSkill = { text: string; name: string; description: string; warnings: SkillWarning[]; before: number; after: number; model: string };
 
 /** The AI's rewrite of a SKILL.md for this app (not saved). */
-export const improveSkill = async (text: string, ai?: { provider: string; model?: string } | null) =>
-  (await apiFetch<Data<ImprovedSkill>>("/skills/improve", { method: "POST", body: JSON.stringify(ai ? { text, ai } : { text }) })).data;
+export const improveSkill = (text: string, ai?: { provider: string; model?: string } | null) =>
+  runTask<ImprovedSkill>("/skills/improve", ai ? { text, ai } : { text });
 
 export type WebsiteSkill = { text: string; name: string; title: string; description: string; warnings: SkillWarning[]; url: string; pageTitle: string; model: string };
 
 /** The AI writes a skill from a public website's look (not saved). Takes up to a minute. */
-export const skillFromWebsite = async (url: string, ai?: { provider: string; model?: string } | null) =>
-  (await apiFetch<Data<WebsiteSkill>>("/skills/from-website", { method: "POST", body: JSON.stringify(ai ? { url, ai } : { url }) })).data;
+export const skillFromWebsite = (url: string, ai?: { provider: string; model?: string } | null) =>
+  runTask<WebsiteSkill>("/skills/from-website", ai ? { url, ai } : { url });
 
 export type SkillCheckProblem = { title: string; why: string; prompt: string };
 export type SkillCheckResult = { skill: string; title: string; verdict: "follows" | "mostly" | "misses"; summary: string; problems: SkillCheckProblem[] };
 export type SkillCheck = { versionId: string; versionNumber: number; results: SkillCheckResult[]; model: string; createdAt: string; sawScreenshots: boolean; cached: boolean };
 
 /** Does a version follow the skills it was built with? Kept; refresh asks again. */
-export const checkSkills = async (projectId: string, body: { versionId?: string; refresh?: boolean; ai?: { provider: string; model?: string } | null }) =>
-  (await apiFetch<Data<SkillCheck>>(`/projects/${projectId}/skill-check`, {
-    method: "POST",
-    body: JSON.stringify({ ...(body.versionId ? { versionId: body.versionId } : {}), ...(body.refresh ? { refresh: true } : {}), ...(body.ai ? { ai: body.ai } : {}) }),
-  })).data;
+export const checkSkills = (projectId: string, body: { versionId?: string; refresh?: boolean; ai?: { provider: string; model?: string } | null }) =>
+  runTask<SkillCheck>(`/projects/${projectId}/skill-check`, {
+    ...(body.versionId ? { versionId: body.versionId } : {}),
+    ...(body.refresh ? { refresh: true } : {}),
+    ...(body.ai ? { ai: body.ai } : {}),
+  });
+
+type TaskState<T> = { taskId: string; status: "running" | "done" | "failed"; data?: T; error?: { status: number; message: string; details?: Record<string, unknown> } };
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** How long the page waits for a background task before giving up. */
+export const TASK_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * Starts slow AI work on the server (it answers at once with a task id) and
+ * checks back until it's done, so no request runs long enough for a host to
+ * cut it off.
+ */
+export async function runTask<T>(path: string, body: unknown, { timeoutMs = TASK_TIMEOUT_MS } = {}): Promise<T> {
+  const started = (await apiFetch<Data<TaskState<T>>>(path, { method: "POST", body: JSON.stringify(body) })).data;
+  if (!started?.taskId) throw new ApiError(502, "The server didn't start the task. Try again.");
+  const deadline = Date.now() + timeoutMs;
+  let wait = 1500;
+  for (let state = started; ; ) {
+    if (state.status === "done") return state.data as T;
+    if (state.status === "failed") throw new ApiError(state.error?.status ?? 500, state.error?.message || "Something went wrong. Try again.", state.error?.details ?? {});
+    if (Date.now() > deadline) throw new ApiError(504, "This is taking too long. Try again in a minute.");
+    await sleep(wait);
+    wait = Math.min(wait + 500, 4000);
+    state = (await apiFetch<Data<TaskState<T>>>(`/skills/tasks/${encodeURIComponent(started.taskId)}`)).data;
+  }
+}

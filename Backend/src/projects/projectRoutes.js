@@ -11,6 +11,8 @@ import { forgetFigmaToken, figmaStatus, importFigma } from "../figma/figmaServic
 import { applyBrand, brandFromLogo, getBrand, removeBrand, saveBrand } from "../brand/brandService.js";
 import { projectSkills, setProjectSkill } from "../skills/skillService.js";
 import { checkSkills } from "../skills/skillAi.js";
+import { startTask } from "../lib/backgroundTask.js";
+import { taskOwner } from "../skills/skillRoutes.js";
 import { fillPlaceholders, listImages, recordPhotoUse, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
@@ -202,8 +204,10 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
     res.json({ data: await setProjectSkill(accessFrom(req), req.params.projectId, req.body) });
   });
   // { versionId?, ai?, refresh? }: does the version follow its skills?
+  // In the background (202 { taskId }; the result at GET /skills/tasks/:taskId).
   router.post("/:projectId/skill-check", generationLimit, async (req, res) => {
-    res.json({ data: await checkSkills(accessFrom(req), req.params.projectId, req.body) });
+    const access = accessFrom(req);
+    res.status(202).json({ data: await startTask(taskOwner(access), "skill_check", () => checkSkills(access, req.params.projectId, req.body)) });
   });
 
   // Brand kit (src/brand/): colours and fonts from a logo, used by the AI from then on.

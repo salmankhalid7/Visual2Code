@@ -26,6 +26,8 @@ import { catalogEntry } from "./skillCatalog.js";
  */
 
 const log = logger.child({ component: "skill-ai" });
+// The top of a page shows its look; the measured styles cover the rest.
+export const WEBSITE_SHOT_HEIGHT = 2400;
 
 /** Resolves the AI (the one asked for, else the default), checks the budget, calls it and records the cost. */
 async function askAi(access, { body, system, content, purpose, maxTokens, projectId = null, workspace, hasImages = false }, { connected, loadKey = loadCredentialKey, makeProvider = providerForJob } = {}) {
@@ -99,7 +101,7 @@ export async function skillFromWebsite(access, body, deps = {}) {
   if (!browser) throw httpError(503, "Making a skill from a website needs Chromium on the server (see the README).");
   let captured;
   try {
-    captured = await (deps.capture ?? captureWebsite)(body.url, { executablePath: browser, withStyles: true });
+    captured = await (deps.capture ?? captureWebsite)(body.url, { executablePath: browser, withStyles: true, maxShotHeight: WEBSITE_SHOT_HEIGHT });
   } catch (error) {
     if (error instanceof CaptureError) throw httpError(422, error.message);
     log.warn("A website couldn't be captured for a skill", { error: error?.message });
@@ -142,7 +144,7 @@ export async function skillFromWebsite(access, body, deps = {}) {
 // ---------------------------------------------------------------------------
 // Checking a version against its skills
 
-const MAX_CHECK_SKILL_CHARS = 50_000;
+const MAX_CHECK_SKILL_CHARS = 30_000;
 const VERDICTS = new Set(["follows", "mostly", "misses"]);
 
 export const CHECK_SYSTEM = `You check whether a website follows the "skills" (design and content rules) it was built with. The owner isn't technical.

@@ -220,3 +220,63 @@ test("a skill check is read per skill, in order, with problems to fix", async ()
   assert.equal(stylesNote(null), "");
   assert.match(stylesNote({ fonts: [{ value: "Inter", count: 3 }] }), /Inter/);
 });
+
+test("GitHub search: public repositories only, per-token cache, older answers while GitHub limits", async () => {
+  const { searchGithubSkills, clearGithubCache } = await import("../src/skills/skillSource.js");
+  clearGithubCache();
+  let limited = false;
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, auth: init?.headers?.authorization ?? null });
+    if (limited) return new Response("{}", { status: 403 });
+    return new Response(JSON.stringify({ items: [{ full_name: "me/pack", description: "", stargazers_count: 1, html_url: "https://github.com/me/pack" }] }), { status: 200 });
+  };
+  const realNow = Date.now;
+  try {
+    const first = await searchGithubSkills("landing page", { fetchImpl, apiUrl: "https://api.test", token: "user-token" });
+    assert.equal(first.length, 1);
+    assert.match(decodeURIComponent(calls[0].url), /is:public/);
+    assert.equal(calls[0].auth, "Bearer user-token");
+    // Another token (or none) doesn't share that answer.
+    await searchGithubSkills("landing page", { fetchImpl, apiUrl: "https://api.test" });
+    assert.equal(calls.length, 2);
+    // An hour later GitHub is limiting: the older answer is used.
+    Date.now = () => realNow() + 60 * 60 * 1000;
+    limited = true;
+    const again = await searchGithubSkills("landing page", { fetchImpl, apiUrl: "https://api.test", token: "user-token" });
+    assert.equal(again[0].repo, "me/pack");
+    // Nothing kept for a new search: the limit message.
+    await assert.rejects(searchGithubSkills("pricing table", { fetchImpl, apiUrl: "https://api.test", token: "user-token" }), /limiting requests/);
+  } finally {
+    Date.now = realNow;
+    clearGithubCache();
+  }
+});
+
+test("background tasks: answer at once, keep the result for the owner only, hide internal errors", async () => {
+  const { startTask, getTask, publicFailure, MAX_RUNNING_PER_OWNER } = await import("../src/lib/backgroundTask.js");
+  const store = new Map();
+  const redis = { set: async (k, v) => { store.set(k, v); return "OK"; }, get: async (k) => store.get(k) ?? null };
+  let finish;
+  const started = await startTask("u:1", "test", () => new Promise((resolve) => { finish = resolve; }), { redis });
+  assert.equal(started.status, "running");
+  assert.equal((await getTask("u:1", started.taskId, { redis })).status, "running");
+  await assert.rejects(getTask("u:2", started.taskId, { redis }), (e) => e.status === 404, "another person can't read it");
+  finish({ ok: true });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(await getTask("u:1", started.taskId, { redis }), { taskId: started.taskId, kind: "test", status: "done", data: { ok: true } });
+
+  const failed = await startTask("u:1", "test", async () => { throw Object.assign(new Error("No AI is connected yet."), { status: 400 }); }, { redis });
+  const crashed = await startTask("u:1", "test", async () => { throw new Error("connect ECONNREFUSED 10.0.0.5:5432"); }, { redis });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual((await getTask("u:1", failed.taskId, { redis })).error, { status: 400, message: "No AI is connected yet." });
+  assert.deepEqual((await getTask("u:1", crashed.taskId, { redis })).error, { status: 500, message: "Something went wrong. Try again." });
+  assert.equal(publicFailure({ status: 409, message: "x", details: { choices: [] } }).details.choices.length, 0);
+
+  // Only a few at once per person.
+  const waits = [];
+  for (let i = 0; i < MAX_RUNNING_PER_OWNER; i++) await startTask("u:3", "test", () => new Promise((r) => waits.push(r)), { redis });
+  await assert.rejects(startTask("u:3", "test", async () => {}, { redis }), (e) => e.status === 429);
+  waits.forEach((r) => r());
+  await assert.rejects(getTask("u:1", "not-an-id", { redis }), (e) => e.status === 404);
+});
