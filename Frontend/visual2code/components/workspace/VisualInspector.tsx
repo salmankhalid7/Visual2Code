@@ -77,6 +77,19 @@ function GroupSelect({ group, classesList, scope, disabled, onPick }: {
 }
 const word = (value: string) => WORDS[value] ?? value;
 
+/** One-tap requests for the selected part, by what it is. */
+export function quickAsks(tag: string): string[] {
+  const t = tag.toLowerCase();
+  if (t === "img" || t === "picture" || t === "video" || t === "svg") return ["Make it bigger", "Rounded corners", "Add a soft shadow", "Fit it nicely on phones"];
+  if (t === "a" || t === "button") return ["Make it stand out", "Rewrite the words to be more inviting", "Add an arrow icon", "Make it bigger on phones"];
+  if (/^h[1-6]$/.test(t)) return ["Make it more catchy", "Bigger and bolder", "Shorter", "Add a highlight colour to a key word"];
+  if (["p", "span", "li", "blockquote", "label", "small", "strong", "em"].includes(t)) return ["Shorter and clearer", "Friendlier tone", "Easier to read", "Fix spelling and grammar"];
+  if (["nav", "header"].includes(t)) return ["Cleaner and simpler", "Make it stick to the top", "Better on phones", "Add a call-to-action button"];
+  if (t === "footer") return ["Cleaner and simpler", "Add social links", "Add contact details", "Better on phones"];
+  if (t === "form" || t === "input" || t === "textarea" || t === "select") return ["Cleaner fields", "Clearer labels", "Friendlier button", "Better on phones"];
+  return ["Make it look more premium", "More space inside", "Better on phones", "Add a subtle animation"];
+}
+
 type Props = {
   element: SourceElement;
   stack: EditStack;
@@ -120,6 +133,8 @@ type Props = {
   /** Starts typing in the page itself. */
   onStartTyping: () => void;
   onAskAi: (request: string) => Promise<boolean>;
+  /** "3 options" for the selected part. */
+  onOptions?: (request: string) => void;
   /** Opens this element in the code editor, when there is one. */
   onShowCode?: () => void;
   error: string | null;
@@ -154,11 +169,13 @@ export function VisualInspector(props: Props) {
   const shown = classes ? shownOn(classes) : null;
   const layout = classes ? layoutOf(classes) : null;
 
-  async function ask() {
-    if (!request.trim()) return;
+  async function ask(quick?: string) {
+    const wanted = (quick ?? request).trim();
+    if (!wanted) return;
     setAsking(true);
     const where = `the ${name.toLowerCase()} (<${element.tag}> in ${element.file}, line ${element.line}${element.text ? `, "${element.text.value.slice(0, 60)}"` : ""})`;
-    if (await onAskAi(`Change ${where}: ${request.trim()}`)) setRequest("");
+    const sent = await onAskAi(`Change only ${where}: ${wanted}. Leave the rest of the site exactly as it is.`);
+    if (sent && !quick) setRequest("");
     setAsking(false);
   }
 
@@ -185,6 +202,51 @@ export function VisualInspector(props: Props) {
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
         {disabledReason && <p className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-300">{disabledReason}</p>}
         {error && <p role="alert" className="rounded bg-red-50 px-2 py-1 text-xs text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
+
+        <section ref={askRef} className="space-y-1.5 rounded-lg bg-violet-50 p-2 dark:bg-violet-950/40">
+          <label htmlFor="inspector-ask" className={heading}>✦ Ask the AI about this {name.toLowerCase()}</label>
+          <div className="flex flex-wrap gap-1">
+            {quickAsks(element.tag).map((quick) => (
+              <button
+                key={quick}
+                type="button"
+                disabled={Boolean(askBlockedReason) || asking}
+                onClick={() => void ask(quick)}
+                title={askBlockedReason ?? `Ask the AI: ${quick}`}
+                className="rounded-full border border-violet-200 bg-white px-2 py-0.5 text-xs hover:border-violet-400 disabled:opacity-40 dark:border-violet-800 dark:bg-zinc-900"
+              >
+                {quick}
+              </button>
+            ))}
+          </div>
+          <textarea
+            id="inspector-ask"
+            rows={2}
+            value={request}
+            placeholder="Or say anything, e.g. make this a two-column grid with icons"
+            onChange={(event) => setRequest(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void ask();
+            }}
+            className={field}
+          />
+          <button className={button} disabled={Boolean(askBlockedReason) || asking || !request.trim()} onClick={() => void ask()} title={askBlockedReason ?? undefined}>
+            {asking ? "Sending…" : "Ask the AI"}
+          </button>
+          {props.onOptions && (
+            <button
+              type="button"
+              disabled={Boolean(askBlockedReason)}
+              onClick={() => props.onOptions?.(`Redesign the ${name.toLowerCase()} (<${element.tag}> in ${element.file}, line ${element.line}${element.text ? `, "${element.text.value.slice(0, 60)}"` : ""})${request.trim() ? `: ${request.trim()}` : ""}. Change only this part; leave the rest of the site exactly as it is.`)}
+              className="ml-1 text-xs font-medium text-violet-700 underline disabled:opacity-40 dark:text-violet-300"
+              title="See three different designs for this part side by side, then pick one"
+            >
+              Or show me 3 options
+            </button>
+          )}
+          {askBlockedReason && <p className="text-xs text-zinc-500">{askBlockedReason}</p>}
+          <p className="text-xs text-zinc-500">Only this part changes; the rest of the site stays as it is.</p>
+        </section>
 
         {element.text ? (
           <section className="space-y-1">
@@ -337,24 +399,6 @@ export function VisualInspector(props: Props) {
           )}
         </section>
 
-        <section ref={askRef} className="space-y-1">
-          <label htmlFor="inspector-ask" className={heading}>Ask the AI</label>
-          <textarea
-            id="inspector-ask"
-            rows={2}
-            value={request}
-            placeholder="e.g. make this a two-column grid with icons"
-            onChange={(event) => setRequest(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void ask();
-            }}
-            className={field}
-          />
-          <button className={button} disabled={Boolean(askBlockedReason) || asking || !request.trim()} onClick={() => void ask()} title={askBlockedReason ?? undefined}>
-            {asking ? "Sending…" : "Ask the AI"}
-          </button>
-          {askBlockedReason && <p className="text-xs text-zinc-500">{askBlockedReason}</p>}
-        </section>
 
         <details className="rounded border border-zinc-200 px-2 py-1 dark:border-zinc-800">
           <summary className="cursor-pointer text-xs text-zinc-500">Advanced (code)</summary>

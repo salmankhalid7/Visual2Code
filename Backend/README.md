@@ -800,6 +800,27 @@ instructions).
   `done` or `failed`. Task state is kept in Redis for 15 minutes; each person
   may run 3 at once.
 
+## Design: Theme panel and 3 options
+
+- **Theme** (workspace rail, `Frontend/.../lib/siteTheme.ts`): the whole
+  site's main colour, fonts, corners, spacing, text size and shadows, with
+  quick looks (Clean & modern, Elegant, Friendly, Bold, Minimal) and the
+  brand kit. No AI: every stack uses Tailwind v4, whose utilities read CSS
+  variables, so one marked block at the end of the main stylesheet
+  (`/* site-theme:start {json} */ … /* site-theme:end */`, plus a Google Fonts
+  line at the top) restyles every page. A colour written as a hex in the code
+  is swapped in the files instead. Unsaved until Save, like any visual edit.
+- **Point and ask**: the selected part's panel starts with "Ask the AI about
+  this", one-tap requests for what it is (text, heading, button, image,
+  section…) and "Or show me 3 options"; the AI is told to change only that part.
+- **3 options** (`POST /projects/:id/options` `{ prompt, baseVersionId?, ai? }`,
+  `src/compare/compareService.js`): one AI, three runs with different design
+  directions (Refined, Bold, Fresh layout), kept as comparison runs until one
+  is used (an option of the site is saved as an AI change on top of it). **Mix**
+  (`POST /projects/:id/comparisons/:cid/mix` `{ keepJobId, fromJobId, prompt? }`)
+  saves the kept one, then starts an AI change that gets the other option's
+  code (`input.mixFrom`, up to 40k characters) to bring parts in.
+
 ## AI design suggestions
 
 "✨ Ideas" in the workspace (`POST /projects/:id/suggestions` with

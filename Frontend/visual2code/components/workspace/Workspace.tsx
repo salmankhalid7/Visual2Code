@@ -61,6 +61,8 @@ import { TranslatePanel } from "./TranslatePanel";
 import { StatsPanel } from "./StatsPanel";
 import { SuggestionsPanel } from "./SuggestionsPanel";
 import { BrandPanel } from "./BrandPanel";
+import { ThemePanel } from "./ThemePanel";
+import { OptionsPanel } from "./OptionsPanel";
 import { ProjectSkillsPanel } from "./ProjectSkillsPanel";
 import { SkillCheckPanel } from "./SkillCheckPanel";
 import { SkillTrialBar, SkillTrialCompare, trialPrompt } from "./SkillTrial";
@@ -133,6 +135,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [statsOpen, setStatsOpen] = useState(false);
   const [ideasOpen, setIdeasOpen] = useState(false);
   const [brandOpen, setBrandOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
+  // "3 options": open, with the request to start from ("" = type one).
+  const [optionsFor, setOptionsFor] = useState<string | null>(null);
   // The workspace's skills as this project uses them (src/skills/ on the server).
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [projectSkills, setProjectSkills] = useState<ProjectSkills | null>(null);
@@ -375,7 +380,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     setError(null);
     try {
       const source = Object.fromEntries(Object.entries(files).filter(([path]) => !isReadOnly(path)));
-      const words: Record<EditKind, string> = { text: "text", photo: "photos", link: "links", style: "style", layout: "layout", undo: "" };
+      const words: Record<EditKind, string> = { text: "text", photo: "photos", link: "links", style: "style", layout: "layout", theme: "theme", undo: "" };
       const changed = editKinds.map((kind) => words[kind]).filter(Boolean);
       const saved = await saveVersion(projectId, { baseVersionId: current.id, files: source, ...(changed.length ? { label: `Visual edits: ${changed.join(", ")}` } : {}) });
       setCurrent(saved);
@@ -594,6 +599,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     ...(project && canEdit && versions.length > 0 ? [{ id: "blocks", label: "Add section", hint: "Contact form, booking, menu, WhatsApp, map, reviews…", icon: "add" as const, onClick: () => setBlocksOpen(true) }] : []),
     ...(project && current ? [{ id: "photos", label: "Photos", hint: "Swap placeholder images for real photos, or change any photo", icon: "photo" as const, onClick: () => setPhotosOpen(true) }] : []),
     ...(project ? [{ id: "files", label: "Files", hint: "Your logo, photos, fonts and files for the site", icon: "files" as const, onClick: () => setFilesOpen(true), badge: project.assets.filter(isSiteAsset).length || undefined }] : []),
+    ...(project && canEdit ? [{ id: "options", label: "3 options", hint: "See three different designs side by side, then pick one or mix two", icon: "options" as const, onClick: () => setOptionsFor(""), active: optionsFor !== null }] : []),
+    ...(project && current ? [{ id: "theme", label: "Theme", hint: "Colour, fonts, corners and spacing for the whole site, instantly", icon: "sliders" as const, onClick: () => setThemeOpen(true), active: themeOpen }] : []),
     ...(project ? [{ id: "brand", label: "Brand", hint: "Your colours and fonts, made from your logo", icon: "brand" as const, onClick: () => setBrandOpen(true) }] : []),
     ...(project ? [{ id: "skills", label: "Skills", hint: "Design styles and rules the AI follows in this project", icon: "spark" as const, onClick: () => { setSkillsOpen(true); void loadSkills(); }, badge: projectSkills?.skills.filter((s) => s.active).length || undefined }] : []),
     ...(project && canEdit && versions.length > 0 ? [{ id: "languages", label: "Languages", hint: "Add languages to your site, or translate it", icon: "globe" as const, onClick: () => setTranslateOpen(true) }] : []),
@@ -813,6 +820,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             editing={current ? {
               disabledReason: project && !canEdit ? "You have view-only access to this project." : job ? "Wait for the AI to finish first." : null,
               askBlockedReason: job ? "Wait for the AI to finish first." : blockedReason,
+              onOptions: canEdit ? (prompt) => setOptionsFor(prompt) : undefined,
               canEditFile: (path) => !isReadOnly(path) && path in original,
               // Like typing in the code editor: an unsaved edit until Save.
               onChangeFile: (path, content, kind) => {
@@ -978,6 +986,38 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             if (await trySkill(skill.id, skill.title)) setSkillsOpen(false);
           }}
           onCheck={current && canEdit ? () => { setSkillsOpen(false); setCheckFor({ id: current.id, number: current.number }); } : undefined}
+        />
+      )}
+
+      {optionsFor !== null && project && (
+        <OptionsPanel
+          key={optionsFor}
+          projectId={projectId}
+          baseVersionId={versions[0]?.id ?? null}
+          stack={stack}
+          initialPrompt={optionsFor}
+          canEdit={canEdit}
+          blockedReason={dirty ? "Save or discard your edits first." : job ? "Wait for the AI to finish first." : null}
+          onUsed={async () => { await refresh(true); }}
+          onMixStarted={followJob}
+          onClose={() => setOptionsFor(null)}
+        />
+      )}
+
+      {themeOpen && project && current && files && (
+        <ThemePanel
+          key={current.id}
+          projectId={projectId}
+          files={files}
+          blockedReason={!canEdit ? "You have view-only access to this project." : job ? "Wait for the AI to finish first." : viewingOld ? "Open the latest version to change its theme." : null}
+          dirty={dirty}
+          saving={saving}
+          onDraft={(changes) => {
+            setDrafts((d) => ({ ...d, ...changes }));
+            setEditKinds((list) => (list.includes("theme") ? list : [...list, "theme"]));
+          }}
+          onSave={() => void save()}
+          onClose={() => setThemeOpen(false)}
         />
       )}
 

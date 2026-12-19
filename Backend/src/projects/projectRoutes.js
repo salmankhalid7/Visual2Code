@@ -52,7 +52,7 @@ import {
 } from "./lifecycleService.js";
 import { createProjectGithubRouter } from "../github/githubRoutes.js";
 import { createProjectDeployRouter } from "../deploy/deployRoutes.js";
-import { getComparison, getRunFiles, listComparisons, startComparison, useRun } from "../compare/compareService.js";
+import { getComparison, getRunFiles, listComparisons, mixRuns, startComparison, startOptions, useRun } from "../compare/compareService.js";
 
 const pass = (req, res, next) => next();
 
@@ -364,6 +364,13 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   });
   router.get("/:projectId/comparisons/:comparisonId/runs/:jobId/files", async (req, res) => {
     res.json({ data: await getRunFiles(accessFrom(req), req.params.projectId, req.params.comparisonId, req.params.jobId) });
+  });
+  // "3 options": { prompt, baseVersionId?, assetIds?, ai? }; then use one, or mix two.
+  router.post("/:projectId/options", generationLimit, async (req, res) => {
+    res.status(202).json({ data: await startOptions(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.post("/:projectId/comparisons/:comparisonId/mix", generationLimit, async (req, res) => {
+    res.status(202).json({ data: await mixRuns(accessFrom(req), req.params.projectId, req.params.comparisonId, req.body) });
   });
   // Make a finished run the project's newest version.
   router.post("/:projectId/comparisons/:comparisonId/runs/:jobId/use", async (req, res) => {

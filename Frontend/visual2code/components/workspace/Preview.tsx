@@ -16,7 +16,7 @@ import { VisualInspector, MultiInspector, type InspectorFocus } from "./VisualIn
 import { EditorSidePanel, type LayerNode } from "./EditorSidePanel";
 
 /** What kind of change a visual edit was (for the saved version's caption). */
-export type EditKind = "text" | "photo" | "link" | "style" | "layout" | "undo";
+export type EditKind = "text" | "photo" | "link" | "style" | "layout" | "theme" | "undo";
 
 /** What the visual editor needs from the workspace. */
 export type VisualEditing = {
@@ -27,6 +27,8 @@ export type VisualEditing = {
   canEditFile: (path: string) => boolean;
   onChangeFile: (path: string, content: string, kind?: EditKind) => void;
   onAskAi: (prompt: string) => Promise<boolean>;
+  /** "3 options": opens three designs of the given request side by side. */
+  onOptions?: (prompt: string) => void;
   /** Photos: upload one (returns the address to use), search free ones, credit a picked one. */
   media?: {
     upload: (file: File) => Promise<string>;
@@ -1011,6 +1013,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             onPaste={() => postToPage({ type: "place", kind: "clipboard" })}
             onStartTyping={() => postToPage({ type: "edit-text" })}
             onAskAi={editing.onAskAi}
+            onOptions={editing.onOptions}
             onShowCode={onShowCode ? () => onShowCode(selected.file, selected.line) : undefined}
             error={editError}
             onClose={() => selectOnly(null)}

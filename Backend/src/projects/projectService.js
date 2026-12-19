@@ -525,7 +525,7 @@ export async function getPdfPage(access, projectId, assetId, number) {
   return readStoredFile(page.storageKey);
 }
 
-export async function startGeneration(access, projectId, body, idempotencyKey) {
+export async function startGeneration(access, projectId, body, idempotencyKey, { extraInput = null } = {}) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
   // Fix the AI and whose key pays now (the default, if none was named), so
   // the job runs with exactly what was chosen even if settings change while
@@ -546,7 +546,8 @@ export async function startGeneration(access, projectId, body, idempotencyKey) {
   const { job, created } = await submitGenerationJob(body, idempotencyKey, {
     userId: access.user.id,
     projectId: project.id,
-    ...(ai ? { inputOverrides: { ai } } : {}),
+    // extraInput: fields the server adds itself (e.g. the other design to mix in), never from the request.
+    ...(ai || extraInput ? { inputOverrides: { ...(extraInput ?? {}), ...(ai ? { ai } : {}) } } : {}),
     beforeCreate: async (input) => {
       // One generation at a time per project. In a team, two members' AI edits
       // would otherwise each start from the version they had open, and the

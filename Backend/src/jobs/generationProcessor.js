@@ -256,8 +256,25 @@ async function completeComparisonRun(job, record, { files, meta, pageFacts, imag
   return { comparison: true, comparisonId: record.comparisonId };
 }
 
+/**
+ * The request as the AI reads it: for a mix ("3 options"), the other
+ * option's code follows the person's words, so the AI can bring parts of it in.
+ */
+export function promptWithMix(input) {
+  const mix = input.mixFrom;
+  if (!mix || typeof mix !== "object" || !mix.files || typeof mix.files !== "object") return input.prompt;
+  const listing = Object.entries(mix.files).map(([path, content]) => `<file path="${path}">\n${content}</file>`).join("\n\n");
+  return `${input.prompt}
+
+Another design was made for this site ("${String(mix.label ?? "the other option").slice(0, 40)}"). Its code is below, for reference only: take from it what the request asks for (its layout, look or parts), and keep everything else as the current files have it.
+<other_design>
+${listing}
+</other_design>`;
+}
+
 async function processProjectJob(job, record, provider) {
-  const { baseVersionId, prompt } = record.input;
+  const { baseVersionId } = record.input;
+  const prompt = promptWithMix(record.input);
 
   await setProgress(job, record.id, 10);
   const { images, documents } = await loadReferences(record);

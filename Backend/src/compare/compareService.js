@@ -11,7 +11,8 @@ import { resolveAiChoice } from "../ai/resolve.js";
 import { workspaceCredentialIds } from "../ai/credentials.js";
 import { submitGenerationJob, toPublicJob } from "../jobs/generationService.js";
 import { createProjectVersion } from "../projects/versionStore.js";
-import { findAccessibleProject, rejectWhileGenerating } from "../projects/projectService.js";
+import { findAccessibleProject, rejectWhileGenerating, startGeneration } from "../projects/projectService.js";
+import { loadVersionFiles } from "../projects/versionStore.js";
 import { validateGenerationRequest } from "../jobs/generationValidation.js";
 import { assertWithinBudget } from "../usage/usageService.js";
 import { backendPending, baseStackOfProject, stackById, stackPending } from "../stacks/index.js";
@@ -35,6 +36,9 @@ function publicRun(job) {
   const ai = job.input?.ai ?? {};
   return {
     jobId: job.id,
+    // "3 options": which design direction this run took.
+    option: job.input?.option ?? null,
+    optionLabel: OPTION_DIRECTIONS.find((d) => d.id === job.input?.option)?.label ?? null,
     provider: ai.provider ?? null,
     providerLabel: catalogEntry(ai.provider, { includeMock: true })?.label ?? ai.provider ?? "AI",
     model: result.model ?? ai.model ?? null,
@@ -57,6 +61,9 @@ function publicRun(job) {
 function publicComparison(comparison) {
   return {
     id: comparison.id,
+    // "models": several AIs; "options": one AI, three design directions.
+    kind: comparison.input?.kind === "options" ? "options" : "models",
+    baseVersionId: comparison.input?.baseVersionId ?? null,
     createdAt: comparison.createdAt,
     prompt: comparison.input?.prompt ?? null,
     imageCount: comparison.input?.assetIds?.length ?? 0,
@@ -212,9 +219,12 @@ export async function useRun(access, projectId, comparisonId, jobId) {
   const { files, match, ...rest } = run.result;
   // Not version meta: the comparison flag and the run's own figures.
   const meta = Object.fromEntries(Object.entries(rest).filter(([key]) => !["comparison", "scores", "durationMs", "fileCount"].includes(key)));
+  // An option made from the current site is an AI change on top of it.
+  const baseVersionId = typeof run.input?.baseVersionId === "string" ? run.input.baseVersionId : null;
   const version = await createProjectVersion({
     projectId,
-    source: ProjectVersionSource.GENERATION,
+    parentId: baseVersionId,
+    source: baseVersionId ? ProjectVersionSource.CHAT_EDIT : ProjectVersionSource.GENERATION,
     prompt: run.comparison.input?.prompt ?? null,
     // Links the version to the run; using the same run twice returns that version.
     generationJobId: run.id,
@@ -228,4 +238,114 @@ export async function useRun(access, projectId, comparisonId, jobId) {
     projectId, targetType: "version", targetId: version.id, metadata: { number: version.number, fromComparison: true, model: meta.model },
   });
   return { versionId: version.id, versionNumber: version.number };
+}
+
+// ---------------------------------------------------------------------------
+// "3 options": one AI, the same request, three design directions side by side.
+
+export const OPTION_DIRECTIONS = [
+  { id: "refined", label: "Refined", text: "Design direction for this option: clean and refined. Polish spacing, alignment and hierarchy; calm, classic and easy to read." },
+  { id: "bold", label: "Bold", text: "Design direction for this option: bold and striking. Stronger contrast, bigger type, more personality, while staying easy to read." },
+  { id: "fresh", label: "Fresh layout", text: "Design direction for this option: a clearly different layout and composition (arrangement, image placement, section structure), with the same content and purpose." },
+];
+const MAX_OPTION_PROMPT = 9_500;
+const MAX_MIX_CHARS = 40_000;
+
+/**
+ * Starts three options: { prompt, baseVersionId?, assetIds?, ai? }. With a
+ * base version they're edits of it (a section, or the whole site); without,
+ * new sites. Nothing is saved until one is picked (useRun) or two are mixed.
+ */
+export async function startOptions(access, projectId, body) {
+  const project = await findProject(access, projectId, Permission.PROJECT_EDIT);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) throw badRequest("Send the request as a JSON object");
+  const { prompt, baseVersionId, assetIds } = body;
+  if (typeof prompt !== "string" || !prompt.trim()) throw badRequest("Say what the options should be, e.g. \"a new hero section\".");
+  if (prompt.length > MAX_OPTION_PROMPT) throw badRequest(`Keep the request under ${MAX_OPTION_PROMPT} characters.`);
+  const hasImages = Array.isArray(assetIds) && assetIds.length > 0;
+  const request = { prompt: prompt.trim(), ...(baseVersionId ? { baseVersionId } : {}), ...(hasImages ? { assetIds } : {}) };
+  validateGenerationRequest(request);
+  if (baseVersionId && await prisma.projectVersion.count({ where: { projectId, id: baseVersionId } }) !== 1) {
+    throw badRequest("That version isn't part of this project.");
+  }
+  const requested = body.ai !== null && typeof body.ai === "object" ? body.ai : undefined;
+  const ai = resolveAiChoice(requested, { hasImages, connected: await workspaceCredentialIds(access) });
+  const running = await prisma.generationJob.count({
+    where: { projectId, type: "comparison", status: { in: [GenerationJobStatus.QUEUED, GenerationJobStatus.ACTIVE, GenerationJobStatus.RETRYING] } },
+  });
+  if (running > 0) throw conflict("Options or a comparison are already being made for this project. Wait for them to finish.");
+  await assertWithinBudget(access, ai);
+  if (hasImages) {
+    const problem = await referenceProblem(projectId, assetIds, env.maxReferenceImages);
+    if (problem) throw badRequest(problem);
+  }
+
+  const comparison = await prisma.aiComparison.create({
+    data: { projectId: project.id, createdById: access.user.id, input: { ...request, kind: "options" } },
+  });
+  for (const direction of OPTION_DIRECTIONS) {
+    const run = { ...request, prompt: `${request.prompt}\n\n${direction.text}` };
+    try {
+      await submitGenerationJob(run, `options:${comparison.id}:${direction.id}`, {
+        userId: access.user.id,
+        projectId: project.id,
+        type: "comparison",
+        comparisonId: comparison.id,
+        inputOverrides: { ai, option: direction.id },
+      });
+    } catch (error) {
+      if (error.status && error.status < 500) throw error;
+      await prisma.generationJob.create({
+        data: {
+          id: randomUUID(), userId: access.user.id, projectId: project.id, type: "comparison", comparisonId: comparison.id,
+          input: { ...run, ai, option: direction.id }, status: GenerationJobStatus.FAILED, error: "Couldn't start this option. Try again.", completedAt: new Date(),
+        },
+      });
+    }
+  }
+  await recordAudit(access, AuditAction.COMPARISON_STARTED, {
+    projectId, targetType: "comparison", targetId: comparison.id,
+    metadata: { kind: "options", models: [`${ai.provider}/${ai.model}`], edit: Boolean(baseVersionId) },
+  });
+  return getComparison(access, projectId, comparison.id);
+}
+
+/** The files a run changed or added compared with `base` (all of them without one). */
+export function changedFiles(files, base) {
+  return Object.fromEntries(Object.entries(files).filter(([path, content]) => !base || base[path] !== content));
+}
+
+/**
+ * Mixes two options: { keepJobId, fromJobId, prompt? }. The kept one becomes
+ * the newest version, then the AI brings in what the person asks for from
+ * the other (as a normal AI change, followed like any build).
+ */
+export async function mixRuns(access, projectId, comparisonId, body = {}) {
+  const keep = await findRun(access, projectId, comparisonId, body?.keepJobId, Permission.PROJECT_EDIT);
+  const from = await findRun(access, projectId, comparisonId, body?.fromJobId, Permission.PROJECT_EDIT);
+  if (keep.id === from.id) throw badRequest("Pick two different options to mix.");
+  if (from.status !== GenerationJobStatus.COMPLETED || !from.result?.files) throw conflict("That option hasn't finished");
+  const words = typeof body?.prompt === "string" && body.prompt.trim()
+    ? body.prompt.trim().slice(0, 2000)
+    : "Combine the two designs: keep this one, and bring in the best parts of the other design.";
+  const { versionId } = await useRun(access, projectId, comparisonId, keep.id);
+  const baseId = typeof keep.input?.baseVersionId === "string" ? keep.input.baseVersionId : null;
+  const base = baseId ? await loadVersionFiles(projectId, baseId) : null;
+  // The other option's own changes, small files first, within the AI's reading budget.
+  const files = {};
+  let total = 0;
+  for (const [path, content] of Object.entries(changedFiles(from.result.files, base)).sort((a, b) => a[1].length - b[1].length)) {
+    if (!/\.(html?|css|jsx?|tsx?|vue)$/i.test(path) || total + content.length > MAX_MIX_CHARS) continue;
+    files[path] = content;
+    total += content.length;
+  }
+  const label = OPTION_DIRECTIONS.find((d) => d.id === from.input?.option)?.label ?? "the other option";
+  const ai = from.input?.ai ? { provider: from.input.ai.provider, ...(from.input.ai.model ? { model: from.input.ai.model } : {}) } : undefined;
+  const { job } = await startGeneration(access, projectId, {
+    prompt: words,
+    baseVersionId: versionId,
+    ...(ai ? { ai } : {}),
+    metadata: { label: `Mixed in: ${label}` },
+  }, `mix:${randomUUID()}`, { extraInput: { mixFrom: { label, files } } });
+  return { versionId, job };
 }

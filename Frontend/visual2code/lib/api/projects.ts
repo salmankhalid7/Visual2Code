@@ -357,6 +357,9 @@ export async function saveSeoSettings(projectId: string, settings: Omit<SeoSetti
 
 export type ComparisonRun = {
   jobId: string;
+  /** "3 options": the design direction this run took ("refined", "bold", "fresh"). */
+  option: string | null;
+  optionLabel: string | null;
   provider: string | null;
   providerLabel: string;
   model: string | null;
@@ -376,6 +379,10 @@ export type ComparisonRun = {
 
 export type Comparison = {
   id: string;
+  /** "models": several AIs; "options": one AI, three design directions. */
+  kind: "models" | "options";
+  /** For options made from the site: the version they change. */
+  baseVersionId: string | null;
   createdAt: string;
   prompt: string | null;
   imageCount: number;
@@ -405,6 +412,20 @@ export async function getComparisonRunFiles(projectId: string, comparisonId: str
     `/projects/${projectId}/comparisons/${comparisonId}/runs/${jobId}/files`,
   )).data;
   return Object.fromEntries(files.map((file) => [file.path, file.content]));
+}
+
+/** "3 options": one AI makes three designs side by side (of the site when baseVersionId is given). */
+export async function startOptions(
+  projectId: string,
+  input: { prompt: string; baseVersionId?: string; ai?: { provider: string; model?: string } | null },
+): Promise<Comparison> {
+  const body = { prompt: input.prompt, ...(input.baseVersionId ? { baseVersionId: input.baseVersionId } : {}), ...(input.ai ? { ai: input.ai } : {}) };
+  return (await apiFetch<Data<Comparison>>(`/projects/${projectId}/options`, { method: "POST", body: JSON.stringify(body) })).data;
+}
+
+/** Keeps one option and has the AI bring in parts of another: the kept one's version, and the AI change that follows. */
+export async function mixOptions(projectId: string, comparisonId: string, input: { keepJobId: string; fromJobId: string; prompt?: string }): Promise<{ versionId: string; job: Job }> {
+  return (await apiFetch<Data<{ versionId: string; job: Job }>>(`/projects/${projectId}/comparisons/${comparisonId}/mix`, { method: "POST", body: JSON.stringify(input) })).data;
 }
 
 /** Makes a finished run the project's newest version. */
