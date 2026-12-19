@@ -63,6 +63,7 @@ import { SuggestionsPanel } from "./SuggestionsPanel";
 import { BrandPanel } from "./BrandPanel";
 import { ThemePanel } from "./ThemePanel";
 import { OptionsPanel } from "./OptionsPanel";
+import { PaymentsPanel } from "./PaymentsPanel";
 import { ProjectSkillsPanel } from "./ProjectSkillsPanel";
 import { SkillCheckPanel } from "./SkillCheckPanel";
 import { SkillTrialBar, SkillTrialCompare, trialPrompt } from "./SkillTrial";
@@ -160,6 +161,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [timelapseOpen, setTimelapseOpen] = useState(false);
   // Messages from the site's forms: the panel, and how many are unread.
   const [inboxOpen, setInboxOpen] = useState(false);
+  // Payments: open, and whether we just came back from Stripe's sign-up.
+  const [paymentsOpen, setPaymentsOpen] = useState(false);
+  const [paymentsBack, setPaymentsBack] = useState<"done" | "retry" | null>(null);
   const [inboxUnread, setInboxUnread] = useState(0);
   const [compareOpen, setCompareOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
@@ -284,6 +288,13 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           setGithubOpen(true);
           if (back.get("then") === "backup") setGithubIntent("backup");
           // So a reload doesn't do it again.
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+        // Back from Stripe's sign-up (Payments).
+        const stripeResult = back.get("payments");
+        if (stripeResult === "done" || stripeResult === "retry") {
+          setPaymentsBack(stripeResult);
+          setPaymentsOpen(true);
           window.history.replaceState(null, "", window.location.pathname);
         }
         // Back from Vercel (the one-click connect): carry on publishing, or say what happened.
@@ -607,6 +618,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     ...(project && canEdit && current ? [{ id: "ideas", label: "Ideas", hint: "The AI looks at your site and suggests improvements", icon: "bulb" as const, onClick: () => setIdeasOpen(true) }] : []),
     ...(current ? [{ id: "seo", label: "Google", hint: "Search, accessibility and speed score, and how the site appears in Google", icon: "search" as const, onClick: () => setSeoOpen(true) }] : []),
     ...(project && versions.length > 0 ? [{ id: "visitors", label: "Visitors", hint: "How many people visit your published site", icon: "chart" as const, onClick: () => setStatsOpen(true) }] : []),
+    ...(project ? [{ id: "payments", label: "Payments", hint: "Sell things or take booking deposits, paid to your own Stripe", icon: "card" as const, onClick: () => setPaymentsOpen(true), active: paymentsOpen }] : []),
     ...(project && versions.length > 0 ? [{ id: "inbox", label: "Messages", hint: "Messages sent from your site's forms", icon: "inbox" as const, onClick: () => setInboxOpen(true), badge: inboxUnread || undefined }] : []),
     ...(project && (feedbackCount > 0 || feedbackOpen) ? [{ id: "feedback", label: "Feedback", hint: "Notes people left on your share link", icon: "note" as const, onClick: () => setFeedbackOpen(true), badge: feedbackCount || undefined }] : []),
     ...(project && versions.length > 1 ? [{ id: "history", label: "Time-lapse", hint: "Watch how your site grew, version by version", icon: "clock" as const, onClick: () => setTimelapseOpen(true) }] : []),
@@ -958,6 +970,18 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           blockedReason={job ? "Wait for the AI to finish first." : blockedReason}
           onStarted={followJob}
           onClose={() => setBusinessOpen(false)}
+        />
+      )}
+
+      {paymentsOpen && project && (
+        <PaymentsPanel
+          projectId={projectId}
+          canEdit={canEdit}
+          hasSite={versions.length > 0}
+          aiBusyReason={job ? "Wait for the AI to finish first." : dirty ? "Save or discard your edits first." : null}
+          justBack={paymentsBack}
+          onJobStarted={followJob}
+          onClose={() => { setPaymentsOpen(false); setPaymentsBack(null); }}
         />
       )}
 

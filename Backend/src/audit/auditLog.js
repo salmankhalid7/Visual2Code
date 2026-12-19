@@ -45,6 +45,8 @@ export const AuditAction = Object.freeze({
   SKILL_REMOVED: "skill.removed",
   SKILL_TOGGLED: "skill.toggled",
   SKILL_EDITED: "skill.edited",
+  PAYMENTS_CONNECTED: "payments.connected",
+  PAYMENTS_DISCONNECTED: "payments.disconnected",
 });
 
 /**

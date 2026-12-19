@@ -7,6 +7,7 @@ import { createAiRouter } from './ai/aiRoutes.js';
 import generationRoutes from './jobs/generationRoutes.js';
 import { createProjectRouter } from './projects/projectRoutes.js';
 import { createFormRouter } from './forms/formRoutes.js';
+import { createPayRouter, createPaymentWebhookRouter } from './payments/paymentRoutes.js';
 import { createStatsRouter } from './stats/statsRoutes.js';
 import { createUsageRouter } from './usage/usageRoutes.js';
 import { createSkillRouter } from './skills/skillRoutes.js';
@@ -122,6 +123,15 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
             { name: 'form-submit', limit: limits.formSubmissionsPerHour, windowSeconds: 3600, key: (req) => `ip:${req.ip}`, message: 'Too many messages. Please try again later.' },
         ]),
     }));
+
+    // Pay buttons on generated sites (src/payments/): public, any website, limited per address.
+    app.use('/pay', createPayRouter({
+        payLimit: rateLimit(limiter, [
+            { name: 'checkout', limit: limits.checkoutsPerHour, windowSeconds: 3600, key: (req) => `ip:${req.ip}`, message: 'Too many tries. Please wait a while.' },
+        ]),
+    }));
+    // Stripe's events; checked by signature, so no sign-in.
+    app.use('/payments', createPaymentWebhookRouter());
 
     // Everything below needs a signed-in Clerk user.
     // Token checks always use the real Clerk client (tests pass a local

@@ -800,6 +800,31 @@ instructions).
   `done` or `failed`. Task state is kept in Redis for 15 minutes; each person
   may run 3 at once.
 
+## Payments on sites (Stripe Connect)
+
+Site owners sell things or take booking deposits (`src/payments/`). Each
+project connects the owner's **own** Stripe account (Stripe's sign-up and
+checks); visitors pay on Stripe's hosted checkout, so card details never
+touch this app and the money goes to the owner.
+
+- **Setup:** `STRIPE_SECRET_KEY` (use `sk_test_…` while testing), and a
+  *Connect* webhook (events on connected accounts) pointing at
+  `<FORMS_PUBLIC_URL>/payments/webhook`, with its signing secret in
+  `STRIPE_WEBHOOK_SECRET`. Events used: `checkout.session.completed`,
+  `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
+  `checkout.session.expired`, `charge.refunded`, `account.updated`. Locally:
+  `stripe listen --forward-connect-to localhost:3000/payments/webhook`.
+  `PAYMENTS_FEE_PERCENT` (default 0) takes a platform share of each payment.
+- **Owner side** (`/projects/:id/payments…`): connect / finish sign-up /
+  disconnect (creator or team admin only), products in `settings.payments`,
+  "Add Pay button" (an AI change that adds a plain HTML form), orders.
+- **Visitor side:** the button posts to `POST /pay/:token/:productId`
+  (public, limited per address), which creates a Checkout Session on the
+  owner's account and redirects (303) to it. Back on the site, `?paid=1`.
+- **Orders:** `PaymentOrder` rows; a paid one also lands in the Inbox
+  (Messages) and is emailed like a form message. Webhooks may repeat: an
+  order is marked paid and announced only once.
+
 ## Design: Theme panel and 3 options
 
 - **Theme** (workspace rail, `Frontend/.../lib/siteTheme.ts`): the whole

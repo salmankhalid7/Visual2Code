@@ -14,3 +14,4 @@ export * from "./live";
 export * from "./timelapse";
 export * from "./chatgpt";
 export * from "./skills";
+export * from "./payments";

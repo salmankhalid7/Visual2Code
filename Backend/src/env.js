@@ -253,6 +253,7 @@ export function readEnv(source = process.env) {
       shareViewsPerMinute: int("RATE_LIMIT_SHARE_VIEWS_PER_MINUTE", 120, { min: 1 }),
       shareCommentsPerHour: int("RATE_LIMIT_SHARE_COMMENTS_PER_HOUR", 30, { min: 1 }),
       formSubmissionsPerHour: int("RATE_LIMIT_FORM_SUBMISSIONS_PER_HOUR", 20, { min: 1 }),
+      checkoutsPerHour: int("RATE_LIMIT_CHECKOUTS_PER_HOUR", 30, { min: 1 }),
       photoSearchesPerHour: int("RATE_LIMIT_PHOTO_SEARCHES_PER_HOUR", 200, { min: 1 }),
       siteVisitsPerHour: int("RATE_LIMIT_SITE_VISITS_PER_HOUR", 600, { min: 1 }),
     }),
@@ -321,6 +322,17 @@ export function readEnv(source = process.env) {
     // Where forms on generated sites send their messages (src/forms/): this
     // API as the world reaches it. Default: the app's address + /api.
     formsPublicUrl: readString(source, "FORMS_PUBLIC_URL", `${readString(source, "APP_URL", "http://localhost:3001").replace(/\/+$/, "")}/api`).replace(/\/+$/, ""),
+    // Payments on users' sites (src/payments/), through Stripe Connect: each
+    // site owner connects their own Stripe account and the money goes to
+    // them. Without STRIPE_SECRET_KEY the Payments panel says it isn't set
+    // up. STRIPE_WEBHOOK_SECRET is the signing secret of a *Connect* webhook
+    // (events on connected accounts) pointing at <FORMS_PUBLIC_URL>/payments/webhook.
+    stripe: {
+      secretKey: readString(source, "STRIPE_SECRET_KEY", undefined),
+      webhookSecret: readString(source, "STRIPE_WEBHOOK_SECRET", undefined),
+      // Adnah's share of each payment, in percent (0 = none).
+      feePercent: Math.min(20, Math.max(0, Number(readString(source, "PAYMENTS_FEE_PERCENT", "0")) || 0)),
+    },
     // Emails about new form messages, through Resend (resend.com). Without
     // these, messages are only in the project's Inbox.
     resendApiKey: readString(source, "RESEND_API_KEY", undefined),

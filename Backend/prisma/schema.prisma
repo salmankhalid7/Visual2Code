@@ -181,6 +181,7 @@ model Project {
   versions       ProjectVersion[]
   assets         Asset[]
   comparisons    AiComparison[]
+  paymentOrders  PaymentOrder[]
   repository     ProjectRepository?
   deployments    Deployment[]
   shares         ProjectShare[]
@@ -560,6 +561,33 @@ model FormSubmission {
   readAt    DateTime?
 
   @@index([projectId, createdAt])
+}
+
+/// A payment on a project's site (src/payments/): a Stripe Checkout made
+/// on the site owner's own connected Stripe account. Money goes to them.
+model PaymentOrder {
+  id              String    @id @default(uuid()) @db.Uuid
+  projectId       String    @db.Uuid
+  project         Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  productId       String
+  productName     String
+  // "buy" or "deposit"
+  kind            String    @default("buy")
+  sessionId       String    @unique
+  paymentIntentId String?
+  // "pending", "paid", "expired", "failed" or "refunded"
+  status          String    @default("pending")
+  quantity        Int       @default(1)
+  // In the currency's smallest unit (cents).
+  amount          Int
+  currency        String
+  customerEmail   String?
+  customerName    String?
+  createdAt       DateTime  @default(now())
+  paidAt          DateTime?
+
+  @@index([projectId, createdAt])
+  @@index([paymentIntentId])
 }
 
 /// One page view on a published site (src/stats/). No cookies and nothing

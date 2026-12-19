@@ -15,6 +15,7 @@ import { startTask } from "../lib/backgroundTask.js";
 import { taskOwner } from "../skills/skillRoutes.js";
 import { fillPlaceholders, listImages, recordPhotoUse, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
+import { addPayButton, addProduct, connectStripe, disconnectStripe, getPayments, listOrders, refreshStripe, removeProduct, updateProduct } from "../payments/paymentService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
 import { env } from "../env.js";
 import { accessFrom } from "../auth/currentUser.js";
@@ -365,6 +366,36 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   router.get("/:projectId/comparisons/:comparisonId/runs/:jobId/files", async (req, res) => {
     res.json({ data: await getRunFiles(accessFrom(req), req.params.projectId, req.params.comparisonId, req.params.jobId) });
   });
+  // Payments on the site (src/payments/): Stripe Connect, what's for sale, orders.
+  router.get("/:projectId/payments", async (req, res) => {
+    res.json({ data: await getPayments(accessFrom(req), req.params.projectId) });
+  });
+  router.post("/:projectId/payments/connect", async (req, res) => {
+    res.json({ data: await connectStripe(accessFrom(req), req.params.projectId) });
+  });
+  router.post("/:projectId/payments/refresh", async (req, res) => {
+    res.json({ data: await refreshStripe(accessFrom(req), req.params.projectId) });
+  });
+  router.delete("/:projectId/payments/connect", async (req, res) => {
+    res.json({ data: await disconnectStripe(accessFrom(req), req.params.projectId) });
+  });
+  router.post("/:projectId/payments/products", async (req, res) => {
+    res.status(201).json({ data: await addProduct(accessFrom(req), req.params.projectId, req.body) });
+  });
+  router.patch("/:projectId/payments/products/:productId", async (req, res) => {
+    res.json({ data: await updateProduct(accessFrom(req), req.params.projectId, req.params.productId, req.body) });
+  });
+  router.delete("/:projectId/payments/products/:productId", async (req, res) => {
+    await removeProduct(accessFrom(req), req.params.projectId, req.params.productId);
+    res.status(204).end();
+  });
+  router.post("/:projectId/payments/products/:productId/button", generationLimit, async (req, res) => {
+    res.status(202).json({ data: await addPayButton(accessFrom(req), req.params.projectId, req.params.productId, req.body) });
+  });
+  router.get("/:projectId/payments/orders", async (req, res) => {
+    res.json({ data: await listOrders(accessFrom(req), req.params.projectId, { all: req.query.all === "1" }) });
+  });
+
   // "3 options": { prompt, baseVersionId?, assetIds?, ai? }; then use one, or mix two.
   router.post("/:projectId/options", generationLimit, async (req, res) => {
     res.status(202).json({ data: await startOptions(accessFrom(req), req.params.projectId, req.body) });
