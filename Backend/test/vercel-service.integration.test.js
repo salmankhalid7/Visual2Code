@@ -1,9 +1,6 @@
 // Publishing through the real service and database, with a fake Vercel.
 // Opt in with RUN_INFRASTRUCTURE_INTEGRATION_TESTS=1 (it uses the database in .env).
-process.env.VERCEL_API_URL = "http://127.0.0.1:48711";
-process.env.VERCEL_CLIENT_ID = "test-client";
-process.env.VERCEL_CLIENT_SECRET = "test-secret";
-process.env.VERCEL_INTEGRATION_SLUG = "visual2code-test";
+import "./helpers/vercelTestEnv.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";

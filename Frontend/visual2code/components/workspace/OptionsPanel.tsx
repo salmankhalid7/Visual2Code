@@ -61,7 +61,8 @@ export function OptionsPanel({ projectId, baseVersionId, stack, initialPrompt = 
     let active = true;
     listComparisons(projectId).then((list) => {
       const latest = list[0];
-      if (active && latest?.kind === "options" && (latest.runs.some((r) => !FINISHED.has(r.job.status)) || !latest.chosenJobId)) setComparison(latest);
+      const recent = latest && Date.now() - new Date(latest.createdAt).getTime() < 24 * 3600 * 1000;
+      if (active && latest?.kind === "options" && (latest.runs.some((r) => !FINISHED.has(r.job.status)) || (recent && !latest.chosenJobId))) setComparison(latest);
     }, () => {});
     return () => { active = false; };
   }, [projectId, initialPrompt]);
@@ -98,6 +99,8 @@ export function OptionsPanel({ projectId, baseVersionId, stack, initialPrompt = 
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't mix them");
+      // The kept option may already be saved (the AI part is what failed): show it.
+      void onUsed("").catch(() => {});
     } finally {
       setMixing(false);
     }

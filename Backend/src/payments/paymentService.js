@@ -230,7 +230,7 @@ The button must be a plain HTML form that posts to the payment page, exactly:
     <button type="submit">${label}</button>
   </form>
 Keep that method and action address exactly as written (styling, classes and wrapping elements are fine; in React use the same form as JSX). Don't add JavaScript to it, don't use any other payment service, and don't ask for card details on the site: the button takes the visitor to Stripe's secure checkout page. Below the button, add a small muted line: "Secure payment by Stripe".
-Also: when the page's address has ?paid=1 (the visitor is back from paying), show a friendly "Thank you! Your payment went through." message near the top of the page.`;
+Also: when the address has ?paid=1 (the visitor is back from paying; they may land on any page, often the home page), show a friendly "Thank you! Your payment went through." message near the top. Do this on every page: in the shared layout or a small shared script if there is one, otherwise on each page.`;
   const { job } = await startGeneration(access, project.id, {
     prompt,
     baseVersionId: latest.id,
