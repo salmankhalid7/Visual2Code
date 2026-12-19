@@ -51,10 +51,15 @@ function costLabel(version: Version): string | null {
 /** "Built with UI/UX Pro Max, Mobile-first (+ Taste Skill for this build)". */
 function skillsSummary(version: Version): string | null {
   const used = version.meta?.skills ?? [];
-  if (!used.length) return null;
-  const always = used.filter((s) => !s.oneBuild).map((s) => s.title);
+  const parts = version.meta?.components ?? [];
+  if (!used.length && !parts.length) return null;
+  const always = used.filter((s) => !s.oneBuild && !s.auto).map((s) => s.title);
   const once = used.filter((s) => s.oneBuild).map((s) => s.title);
-  return `Built with ${[...always, ...once.map((t) => `${t} (this build)`)].join(", ")}`;
+  const auto = used.filter((s) => s.auto).map((s) => s.title);
+  const names = [...always, ...once.map((t) => `${t} (this build)`), ...auto.map((t) => `${t} (AI's pick)`)];
+  const libraryTitle: Record<string, string> = { kokonutui: "Kokonut UI", smoothui: "SmoothUI", bklit: "Bklit UI" };
+  const added = parts.map((c) => `${c.title} (${libraryTitle[c.library] ?? c.library})`);
+  return [names.length ? `Built with ${names.join(", ")}` : null, added.length ? `Added ${added.join(", ")}` : null].filter(Boolean).join(". ");
 }
 
 /** "Check skills", or how the kept check went. */

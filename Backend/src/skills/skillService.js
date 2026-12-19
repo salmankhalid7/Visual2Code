@@ -499,6 +499,76 @@ export async function activeSkillsFor(project, fallbackUserId, oneBuildIds = [])
   }
 }
 
+// Catalogue skills read from GitHub for automatic picks, kept for an hour.
+const catalogSkillCache = new Map();
+const CATALOG_CACHE_MS = 60 * 60 * 1000;
+
+async function catalogSkill(entry) {
+  if (entry.kind === "builtin") return { ...entry.skill };
+  const hit = catalogSkillCache.get(entry.id);
+  if (hit && Date.now() - hit.at < CATALOG_CACHE_MS) return hit.skill;
+  const source = await fetchSkillSource(entry.url);
+  if (source.kind !== "skill") throw new SkillSourceError("That skill has moved.");
+  const { name, description, instructions } = buildSkill(source);
+  const skill = { name, description, instructions };
+  catalogSkillCache.set(entry.id, { at: Date.now(), skill });
+  return skill;
+}
+
+/**
+ * Skills the app may pick by itself for a build of `project`: the
+ * workspace's own skills that aren't on, and the recommended ones it
+ * doesn't have. [{ ref, name, title, description }]; `ref` is "ws:<id>" or
+ * "cat:<catalogId>". `active`: the skills already used (left out).
+ */
+export async function pickableSkills(project, fallbackUserId, active = []) {
+  const activeIds = new Set(active.map((skill) => skill.id));
+  const activeNames = new Set(active.map((skill) => skill.name));
+  let rows = [];
+  try {
+    rows = await prisma.skill.findMany({
+      where: { workspace: workspaceOfProject(project, fallbackUserId) },
+      select: { id: true, name: true, description: true, catalogId: true },
+    });
+  } catch (error) {
+    log.warn("Couldn't load skills to pick from", { projectId: project?.id, error: error?.message });
+  }
+  // A project can switch a skill off for itself: then it's never picked.
+  const off = new Set(Object.entries(overridesOf(project)).filter(([, use]) => use === false).map(([id]) => id));
+  const own = rows
+    .filter((row) => !activeIds.has(row.id) && !off.has(row.id))
+    .map((row) => ({ ref: `ws:${row.id}`, name: row.name, title: catalogEntry(row.catalogId)?.title ?? titleOf(row.name), description: row.description }));
+  const have = new Set([...rows.map((row) => row.catalogId), ...rows.map((row) => row.name), ...activeNames]);
+  const recommended = SKILL_CATALOG
+    .filter((entry) => !have.has(entry.id) && !have.has(entry.skill?.name))
+    .map((entry) => ({ ref: `cat:${entry.id}`, name: entry.skill?.name ?? entry.id, title: entry.title, description: entry.skill?.description ?? entry.tagline }));
+  return [...own, ...recommended];
+}
+
+/** The picked skills ("ws:…" / "cat:…" refs) ready for a build, each { …, auto: true }. Never throws. */
+export async function loadPickedSkills(refs, project, fallbackUserId) {
+  const out = [];
+  for (const ref of refs) {
+    try {
+      if (ref.startsWith("ws:")) {
+        const row = await prisma.skill.findFirst({
+          where: { id: ref.slice(3), workspace: workspaceOfProject(project, fallbackUserId) },
+          select: { id: true, name: true, description: true, instructions: true, catalogId: true },
+        });
+        if (row) out.push({ id: row.id, name: row.name, title: catalogEntry(row.catalogId)?.title ?? titleOf(row.name), description: row.description, instructions: row.instructions, oneBuild: false, auto: true });
+      } else if (ref.startsWith("cat:")) {
+        const entry = catalogEntry(ref.slice(4));
+        if (!entry) continue;
+        const skill = await catalogSkill(entry);
+        out.push({ id: ref, ...skill, title: entry.title, oneBuild: false, auto: true });
+      }
+    } catch (error) {
+      log.warn("Couldn't load a picked skill", { ref, error: error?.message });
+    }
+  }
+  return out;
+}
+
 /** The workspace's skills as a project uses them. */
 export async function projectSkills(access, projectId) {
   const project = await findAccessibleProject(access, projectId);
@@ -513,6 +583,8 @@ export async function projectSkills(access, projectId) {
     })),
     canEdit: can(access, Permission.PROJECT_EDIT, project),
     canManage: can(access, Permission.SKILLS_MANAGE),
+    // The AI picks extra skills and components for each build (src/library/buildPlanner.js).
+    autoPick: project.settings?.autoPick !== false,
     packs: publicPacks(),
     limits: { enabled: MAX_ENABLED_SKILLS, oneBuild: MAX_ONE_BUILD_SKILLS },
   };
@@ -524,6 +596,12 @@ export async function projectSkills(access, projectId) {
  */
 export async function setProjectSkill(access, projectId, body) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  // { autoPick: true | false }: let the AI pick skills and components for each build.
+  if (body && typeof body.autoPick === "boolean" && body.skillId === undefined) {
+    const fresh = await prisma.project.findUnique({ where: { id: project.id }, select: { settings: true } });
+    await prisma.project.update({ where: { id: project.id }, data: { settings: { ...(fresh?.settings ?? {}), autoPick: body.autoPick } } });
+    return projectSkills(access, projectId);
+  }
   const use = body?.use;
   if (!(use === true || use === false || use === null)) throw badRequest("Say whether to use the skill: { skillId, use: true | false | null }");
   const rows = await prisma.skill.findMany({ where: { workspace: workspaceOfProject(project, access.user.id) }, select: { id: true, enabled: true, name: true } });

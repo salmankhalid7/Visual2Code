@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { applyProjectSkillPack, getTaste, packState, setProjectSkill, type TasteStatus, type ProjectSkill, type ProjectSkills, type SkillPack } from "@/lib/api";
+import { applyProjectSkillPack, getTaste, packState, setProjectAutoPick, setProjectSkill, type TasteStatus, type ProjectSkill, type ProjectSkills, type SkillPack } from "@/lib/api";
 
 /**
  * Which of the workspace's skills this project uses. Each follows the
@@ -75,6 +75,18 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
     }
   }
 
+  async function chooseAutoPick(on: boolean) {
+    setBusy("autoPick");
+    setError(null);
+    try {
+      onChange(await setProjectAutoPick(projectId, on));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change the setting");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const activeCount = state?.skills.filter((s) => s.active).length ?? 0;
   return (
     <div className="fixed inset-0 z-40 flex items-start justify-center overflow-auto bg-black/30 p-4" onClick={onClose}>
@@ -97,6 +109,25 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
           </div>
           <button onClick={onClose} aria-label="Close" className="rounded-md px-2 text-xl leading-none text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">×</button>
         </div>
+
+        {state && (
+          <label className="mt-4 flex items-start gap-3 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4"
+              checked={state.autoPick !== false}
+              disabled={!state.canEdit || busy === "autoPick"}
+              onChange={(e) => chooseAutoPick(e.target.checked)}
+            />
+            <span className="text-sm">
+              <span className="font-medium">Let the AI pick for each change</span>
+              <span className="mt-0.5 block text-zinc-600 dark:text-zinc-400">
+                Before each change, the AI picks up to 3 more skills from your library and the recommended list. On React
+                sites it also picks up to 4 ready-made components from Kokonut UI, SmoothUI and Bklit UI and adds them for you.
+              </span>
+            </span>
+          </label>
+        )}
 
         {state && state.canEdit && (state.packs?.length ?? 0) > 0 && (
           <div className="mt-4">

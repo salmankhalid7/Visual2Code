@@ -1435,3 +1435,16 @@ curl localhost:3000/projects/<project id>/versions/latest -H "$H"
 curl -X POST localhost:3000/projects/<project id>/versions/<version id>/restore -H "$H"
 curl -OJ localhost:3000/projects/<project id>/versions/latest/export -H "$H"
 ```
+
+## Automatic picks: skills and real components
+
+Before each build, one short AI call (`src/library/buildPlanner.js`) picks what suits the request, so owners don't have to:
+
+- **Skills**: up to 3 more, from the workspace's library (ones not switched on) and the recommended list. Recommended GitHub skills are read from GitHub when picked (kept for an hour); nothing is added to the workspace.
+- **Components** (React sites only): up to 4 for a new site, 2 for an edit, from Kokonut UI, SmoothUI and Bklit UI (all MIT). `src/library/componentLibrary.js` reads each library's shadcn registry, turns the TypeScript into plain JSX, fixes `@/` imports, adds shadcn's colour tokens to `src/index.css`, test-builds the component, and saves it under `src/library/<library>/`. Edits list those files by name only, so their code isn't resent every time.
+
+Generated React sites may use these packages (`src/generation/sitePackages.js`, kept in step with the workspace preview in the frontend's `lib/preview.ts`): lucide-react, react-router, motion, clsx, tailwind-merge, class-variance-authority, @base-ui/react, @number-flow/react, d3-array, d3-scale and d3-shape.
+
+Big skills never push others out: `fitSkills` drops their extra reference files first, then gives each skill a fair share of the space.
+
+A project can turn the picks off in its Skills window ("Let the AI pick for each change"; `settings.autoPick`). Picks are skipped for "try a skill" builds, and a failed pick never stops a build.

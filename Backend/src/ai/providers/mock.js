@@ -61,6 +61,13 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
         onText?.(text);
         return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
       }
+      // Planning a build (src/library/buildPlanner.js): picks nothing, so
+      // tests never reach the internet for skills or components.
+      if (purpose === "plan_build") {
+        const text = '{"skills": [], "components": [], "why": "mock"}';
+        onText?.(text);
+        return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
+      }
       // Choosing a stack for a beginner: a fixed, cheap answer.
       if (purpose === "choose_stack") {
         const words = request.toLowerCase();

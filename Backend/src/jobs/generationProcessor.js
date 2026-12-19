@@ -16,7 +16,9 @@ import { backendPending, baseStackOfProject, stackOfProject, stackPending } from
 import { withBackend } from "../stacks/backend.js";
 import { chooseStack } from "../stacks/choose.js";
 import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
-import { activeSkillsFor } from "../skills/skillService.js";
+import { activeSkillsFor, loadPickedSkills, pickableSkills } from "../skills/skillService.js";
+import { planBuild } from "../library/buildPlanner.js";
+import { componentMenu, installComponents } from "../library/componentLibrary.js";
 import { runGeneration } from "../generation/pipeline.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { createProjectVersion, loadVersionFiles } from "../projects/versionStore.js";
@@ -192,7 +194,7 @@ async function markCancelled(record) {
 }
 
 // Job progress per pipeline stage; the UI turns these into words (ChatPanel stageFor).
-const STAGE_PROGRESS = { choosing: 15, generating: 25, continuing: 55, checking: 80, repairing: 83, polishing: 84, comparing: 86 };
+const STAGE_PROGRESS = { choosing: 15, planning: 20, generating: 25, continuing: 55, checking: 80, repairing: 83, polishing: 84, comparing: 86 };
 
 let browserPath;
 /**
@@ -284,7 +286,7 @@ async function processProjectJob(job, record, provider) {
   const siteAssets = await loadSiteAssets(record.projectId, { withContent: Boolean(browser()) });
   const project = await prisma.project.findUnique({
     where: { id: record.projectId },
-    select: { userId: true, organizationId: true, framework: true, settings: true },
+    select: { id: true, name: true, userId: true, organizationId: true, framework: true, settings: true },
   });
   // The technology to generate in (src/stacks/). A beginner's project may
   // leave it to the AI ("auto"): it's picked below, before the first answer.
@@ -358,6 +360,47 @@ async function processProjectJob(job, record, provider) {
   // The project's skills, plus any picked for this build only.
   const skills = await activeSkillsFor(project, record.userId, record.input.skillIds);
   const tried = typeof record.input.metadata?.trySkillId === "string" ? skills.find((skill) => skill.id === record.input.metadata.trySkillId) : null;
+
+  // Automatic picks (src/library/buildPlanner.js): skills and, for React
+  // sites, real components that suit this build, so the owner doesn't have
+  // to choose. Off for a project that turned it off, and for "try a skill"
+  // builds (they compare one skill alone).
+  let plan = { skills: [], components: [], why: null };
+  let components = { files: {}, installed: [], failed: [] };
+  if (project.settings?.autoPick !== false && !tried) {
+    await setProgress(job, record.id, STAGE_PROGRESS.planning);
+    try {
+      const [pickable, menu] = await Promise.all([
+        pickableSkills(project, record.userId, skills),
+        // The test AI never picks components: don't fetch the libraries for it.
+        stack.id === "react" && provider.name !== "mock" ? componentMenu() : [],
+      ]);
+      plan = await planBuild({
+        provider,
+        prompt: record.input.prompt ?? "",
+        edit: Boolean(base),
+        siteInfo: [project.name, project.settings?.seo?.businessType, project.settings?.seo?.description].filter((v) => typeof v === "string" && v && v !== "website").join(". "),
+        skills: pickable,
+        components: menu,
+        signal: controller.signal,
+        onCall,
+      });
+      skills.push(...await loadPickedSkills(plan.skills, project, record.userId));
+      if (plan.components.length) {
+        const current = base ? { ...base.scaffold, ...base.source } : stack.scaffold;
+        components = await installComponents(plan.components, current);
+      }
+      log.info("Build planned", { jobId: record.id, skills: plan.skills, components: components.installed.map((c) => c.id), failed: components.failed, why: plan.why });
+    } catch (error) {
+      if (controller.signal.aborted || error instanceof GenerationCancelledError) {
+        await monitor.stop();
+        return markCancelled(record);
+      }
+      // Picks improve a build; they never stop one.
+      log.warn("Couldn't plan the build", { jobId: record.id, error: error?.message });
+    }
+  }
+
   let result;
   try {
     result = await runGeneration({
@@ -372,6 +415,7 @@ async function processProjectJob(job, record, provider) {
       documents,
       brand: project.settings?.brand ?? null,
       skills,
+      components,
       visual: visualCheckFor(images, stack, siteAssets),
       onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
@@ -414,7 +458,9 @@ async function processProjectJob(job, record, provider) {
     keySource: billing.keySource,
     stack: stack.id,
     backend: Boolean(stack.backend),
-    ...(skills.length ? { skills: skills.map((skill) => ({ name: skill.name, title: skill.title, oneBuild: skill.oneBuild })) } : {}),
+    ...(skills.length ? { skills: skills.map((skill) => ({ name: skill.name, title: skill.title, oneBuild: skill.oneBuild, ...(skill.auto ? { auto: true } : {}) })) } : {}),
+    ...(components.installed.length ? { components: components.installed.map((c) => ({ id: c.id, title: c.title, library: c.library })) } : {}),
+    ...(plan.why ? { planned: plan.why } : {}),
     // "Try it": a build that applies one skill, to compare with the version before.
     ...(tried ? { trial: { skillId: tried.id, name: tried.name, title: tried.title, beforeVersionId: baseVersionId ?? null } } : {}),
     ...(stackChoice ? { stackChosenBy: "ai" } : {}),

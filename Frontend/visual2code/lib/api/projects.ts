@@ -94,7 +94,11 @@ export type VersionMeta = {
   restoredFromId?: string;
   restoredFromNumber?: number;
   /** The skills that shaped it; oneBuild: picked for this build only. */
-  skills?: { name: string; title: string; oneBuild: boolean }[];
+  skills?: { name: string; title: string; oneBuild: boolean; auto?: boolean }[];
+  /** Ready-made components the AI picked and installed for this build. */
+  components?: { id: string; title: string; library: string }[];
+  /** Why the AI picked them, in a sentence. */
+  planned?: string;
   /** "Try it": this version applied one skill to the version before. */
   trial?: { skillId: string; name: string; title: string; beforeVersionId: string | null };
   /** A kept check against the skills (see checkSkills). */

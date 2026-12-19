@@ -1,3 +1,5 @@
+import { SITE_PACKAGES } from "./sitePackages.js";
+
 /**
  * Fixed files of every generated React + Vite + Tailwind project. The model
  * writes only the app code under src/; these files make it a project that
@@ -16,10 +18,9 @@ export const REACT_SCAFFOLD = Object.freeze({
         preview: "vite preview",
       },
       dependencies: {
-        "lucide-react": "^1.84.0",
         react: "^19.3.1",
         "react-dom": "^19.3.1",
-        "react-router": "^8.5.3",
+        ...SITE_PACKAGES,
       },
       devDependencies: {
         "@tailwindcss/vite": "^4.3.5",

@@ -17,6 +17,43 @@ const REACT_ROUTER_VERSION = "8.5.3";
 // Icons available to generated code (same version as the scaffold's package.json).
 const LUCIDE_VERSION = "1.84.0";
 const TAILWIND_BROWSER = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5";
+// Other packages a generated site may use (Backend src/generation/sitePackages.js),
+// loaded from esm.sh only when the site imports them.
+const SITE_PACKAGES: Record<string, string> = {
+  motion: "15.0.3",
+  clsx: "2.1.1",
+  "tailwind-merge": "3.7.3",
+  "class-variance-authority": "0.7.1",
+  "@base-ui/react": "1.10.0",
+  "@number-flow/react": "0.6.2",
+  "d3-array": "3.2.5",
+  "d3-scale": "4.0.3",
+  "d3-shape": "3.2.1",
+};
+
+/** The package of a bare import ("motion/react" → "motion"). */
+function packageOf(specifier: string): string {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+}
+
+/** esm.sh addresses of the site packages the compiled modules import. */
+export function packageImports(modules: Record<string, string>): Record<string, string> {
+  const urls: Record<string, string> = {};
+  for (const code of Object.values(modules)) {
+    for (const match of code.matchAll(/require\(\s*["']([^"'.\/][^"']*)["']\s*\)/g)) {
+      const specifier = match[1];
+      const name = packageOf(specifier);
+      // react-dom itself (createPortal, flushSync); react-dom/client is loaded below anyway.
+      const version = name === "react-dom" && specifier !== "react-dom/client" ? REACT_VERSION : SITE_PACKAGES[name];
+      if (!version) continue;
+      // react-dom with the same query as react-dom/client below, so both share one copy.
+      const deps = name === "react-dom" ? `react@${REACT_VERSION}` : `react@${REACT_VERSION},react-dom@${REACT_VERSION}`;
+      urls[specifier] = `https://esm.sh/${name}@${version}${specifier.slice(name.length)}?deps=${deps}`;
+    }
+  }
+  return urls;
+}
 
 export type PreviewBuild = { html: string; errors: string[] };
 
@@ -94,6 +131,8 @@ export function buildPreviewHtml(files: Record<string, string>, route = "/"): Pr
     }
   }
 
+  const packages = packageImports(modules);
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -136,7 +175,13 @@ if (compileErrors.length) {
       ${usesRouter ? `import("https://esm.sh/react-router@${REACT_ROUTER_VERSION}?deps=react@${REACT_VERSION},react-dom@${REACT_VERSION}")` : "null"},
     ]);
     const sources = ${embedJson(modules)};
+    const packageUrls = ${embedJson(packages)};
+    const packageModules = Object.fromEntries(await Promise.all(
+      // __esModule: default imports (clsx) get the module's default export, not the namespace.
+      Object.entries(packageUrls).map(async ([spec, url]) => [spec, { ...(await import(url)), __esModule: true }]),
+    ));
     const external = {
+      ...packageModules,
       react: React,
       "react-dom/client": ReactDOMClient,
       "react/jsx-runtime": JsxRuntime,

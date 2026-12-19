@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { SITE_PACKAGE_NAMES } from "./sitePackages.js";
 
 /**
  * Checks a generated project before it is saved: bundles src/main.jsx from
@@ -15,7 +16,7 @@ import { build } from "esbuild";
 // React stays external; lucide-react is bundled from this server's copy so a
 // made-up icon name is reported as a missing export.
 const INSTALLED_PACKAGES = ["react", "react-dom"];
-const CHECKED_PACKAGES = ["lucide-react", "react-router"];
+const CHECKED_PACKAGES = SITE_PACKAGE_NAMES;
 const SERVER_ROOT = path.dirname(fileURLToPath(new URL("../../package.json", import.meta.url)));
 const MAX_ERRORS = 20;
 const NAMESPACE = "v2c";
@@ -60,7 +61,7 @@ export async function checkProject(files) {
         }
         return {
           errors: [{
-            text: `The package "${args.path}" isn't installed. Only React, react-router (routing) and lucide-react (icons) are available: write it without that package.`,
+            text: `The package "${args.path}" isn't installed. Only React and ${SITE_PACKAGE_NAMES.join(", ")} are available: write it without that package.`,
           }],
         };
       });

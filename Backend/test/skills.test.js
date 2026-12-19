@@ -62,7 +62,9 @@ test("the AI is told to follow skills only within its own rules", () => {
   const many = Array.from({ length: 3 }, (_, i) => ({ name: `s${i}`, description: "d", instructions: "y".repeat(25_000) }));
   const capped = skillsPromptText(many);
   assert.ok(capped.length < MAX_PROMPT_CHARS + 2000);
-  assert.match(capped, /Not included, too long together: s2/);
+  // Every skill stays, each shortened to a fair share.
+  for (const name of ["s0", "s1", "s2"]) assert.match(capped, new RegExp(`<skill name="${name}">`));
+  assert.match(capped, /shortened to fit/);
 });
 
 test("GitHub links: repository, folder, file and raw", () => {

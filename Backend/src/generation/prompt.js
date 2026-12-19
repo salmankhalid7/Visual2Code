@@ -13,6 +13,8 @@ export const REACT_PROMPT_PARTS = Object.freeze({
 - Tailwind CSS v4 utility classes for all styling. src/index.css already contains @import "tailwindcss".
 - Icons: lucide-react is installed. Import icons by name, e.g. import { Menu, ArrowRight, Star } from "lucide-react", and size them with Tailwind classes (className="size-5"). Use only icons that exist in lucide-react.
 - Routing: react-router is installed and the app already runs inside a <BrowserRouter>.
+- Animation: motion is installed (import { motion, AnimatePresence } from "motion/react"). Use it for entrances, hover and scroll effects when they help; keep motion subtle and respect reduced motion (useReducedMotion).
+- Also installed: clsx and tailwind-merge (class names), class-variance-authority, @base-ui/react, @number-flow/react (animated numbers), d3-array, d3-scale and d3-shape (charts).
 - No other npm packages are installed, and you cannot add any.`,
   stylesheet: "src/index.css",
   structure: `- Split the page into a few components in src/components/ where it helps readability, one component per file. Do not add abstractions, state or features the reference does not need.
@@ -22,7 +24,7 @@ export const REACT_PROMPT_PARTS = Object.freeze({
 - Paths must be under src/. Allowed extensions: .jsx, .js, .css.
 - Do not write package.json, vite.config.js, index.html or src/main.jsx.`,
   keep: ["src/App.jsx", "src/index.css"],
-  repairHint: "Use only React, react-router (routing) and lucide-react (icons): no other packages are installed. A missing export from lucide-react means that icon doesn't exist: pick a similar one that does.",
+  repairHint: "Use only React, react-router (routing), lucide-react (icons), motion (animation), clsx, tailwind-merge, class-variance-authority, @base-ui/react, @number-flow/react and d3-array/d3-scale/d3-shape: no other packages are installed. A missing export from lucide-react means that icon doesn't exist: pick a similar one that does.",
 });
 
 /** The system prompt for a new page in the stack described by `parts`. */
@@ -108,12 +110,21 @@ export function buildGenerationContent({ images, instructions }) {
  * Builds the user turn for an edit: the current src/ files, any new
  * reference images, then the change request.
  */
+// Installed library components (src/library/componentLibrary.js): shown by
+// name only, so every edit doesn't resend their code.
+const LIBRARY_FILES = "src/library/";
+
 export function buildEditContent({ files, images = [], instructions, heading = "Change request from the user:" }) {
+  const libraryFiles = Object.keys(files).filter((filePath) => filePath.startsWith(LIBRARY_FILES)).sort();
   const listing = Object.entries(files)
+    .filter(([filePath]) => !filePath.startsWith(LIBRARY_FILES))
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([filePath, contents]) => `<file path="${filePath}">\n${contents}</file>`)
     .join("\n\n");
-  const content = [{ type: "text", text: `Current project files:\n\n${listing}` }];
+  const libraryNote = libraryFiles.length
+    ? `\n\nAlso in the project, not shown: library components installed from open-source component libraries (${libraryFiles.length} files). Keep importing and using them as the files above do; don't rewrite or delete them:\n${libraryFiles.filter((filePath) => !/\/(lib|hooks|utils)\b/.test(filePath)).slice(0, 40).join("\n")}`
+    : "";
+  const content = [{ type: "text", text: `Current project files:\n\n${listing}${libraryNote}` }];
 
   images.forEach((image, index) => {
     const label = image.label ? ` (${image.label})` : "";

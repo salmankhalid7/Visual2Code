@@ -18,6 +18,7 @@ import { websiteTextNote } from "../assets/websiteCapture.js";
 import { brandPromptText } from "../brand/brandService.js";
 import { figmaTextNote } from "../figma/figmaDesign.js";
 import { skillsPromptText } from "../skills/skillFormat.js";
+import { installedComponentsNote, keepLibraryCss } from "../library/componentLibrary.js";
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -62,6 +63,9 @@ export async function runGeneration({
   brand = null,
   // The workspace's switched-on skills (src/skills/): { name, description, instructions }.
   skills = [],
+  // Components installed for this build (src/library/componentLibrary.js):
+  // { files, installed: [{ id, title, library, path, source }] }.
+  components = { files: {}, installed: [] },
   maxContinuations = 2,
   maxRepairs = 1,
   // One AI pass to remove generic-AI design tells (src/generation/slopCheck.js).
@@ -81,6 +85,8 @@ export async function runGeneration({
     assetsPromptText(assets),
     brandPromptText(brand),
     skillsPromptText(skills),
+    // Their code is shown here: edits list library files by name only.
+    installedComponentsNote(components.installed),
   ].filter(Boolean);
   const checkProject = async (files) => {
     const check = await stack.check(files);
@@ -90,12 +96,14 @@ export async function runGeneration({
   };
   const applyModelEdit = (files, text) => applyEdit(files, text, rules);
   const parseModelOutput = (text) => parseOutput(text, rules);
-  const validateOrThrow = (source) => validateSourceFiles(source, { complete: true, rules });
+  // The components' CSS in src/index.css survives an AI rewrite of that file.
+  const validateOrThrow = (source) => keepLibraryCss(start.source, validateSourceFiles(source, { complete: true, rules }));
   const applyLeniently = (files, text, options) => applyLenientlyWith(files, text, { ...options, rules });
   // New versions always get the stack's current fixed files (package.json,
   // main.jsx…), so older projects pick up improvements such as routing.
   const fresh = splitSourceFiles(stack.scaffold, rules);
-  const start = base ? { source: base.source, scaffold: fresh.scaffold } : fresh;
+  const initial = base ? { source: base.source, scaffold: fresh.scaffold } : fresh;
+  const start = { ...initial, source: { ...initial.source, ...components.files } };
   const usage = { inputTokens: 0, outputTokens: 0 };
   const calls = [];
   const call = async (purpose, request) => {
@@ -245,7 +253,7 @@ export async function runGeneration({
 
   return {
     files: { ...start.scaffold, ...source },
-    changes: describeChanges(start.source, source),
+    changes: describeChanges(initial.source, source),
     model: calls.at(-1)?.model ?? provider.model,
     usage,
     pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck, polish },

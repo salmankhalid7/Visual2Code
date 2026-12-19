@@ -82,7 +82,7 @@ export type ProjectSkill = Skill & {
   projectSetting: boolean | null;
   active: boolean;
 };
-export type ProjectSkills = { skills: ProjectSkill[]; packs: SkillPack[]; canEdit: boolean; canManage: boolean; limits: { enabled: number; oneBuild: number } };
+export type ProjectSkills = { skills: ProjectSkill[]; packs: SkillPack[]; canEdit: boolean; canManage: boolean; autoPick?: boolean; limits: { enabled: number; oneBuild: number } };
 
 export const getProjectSkills = async (projectId: string) =>
   (await apiFetch<Data<ProjectSkills>>(`/projects/${projectId}/skills`)).data;
@@ -90,6 +90,10 @@ export const getProjectSkills = async (projectId: string) =>
 /** use: true / false for this project only, null to follow the workspace. */
 export const setProjectSkill = async (projectId: string, skillId: string, use: boolean | null) =>
   (await apiFetch<Data<ProjectSkills>>(`/projects/${projectId}/skills`, { method: "PUT", body: JSON.stringify({ skillId, use }) })).data;
+
+/** Lets the AI pick skills and components for each build of the project (on by default). */
+export const setProjectAutoPick = async (projectId: string, autoPick: boolean) =>
+  (await apiFetch<Data<ProjectSkills>>(`/projects/${projectId}/skills`, { method: "PUT", body: JSON.stringify({ autoPick }) })).data;
 
 /** Saves a changed SKILL.md over a skill. */
 export const editSkill = async (id: string, text: string) =>
