@@ -48,7 +48,7 @@ test("a clean answer is saved after one call", async () => {
   assert.deepEqual(stages, ["generating", "checking"]);
   assert.deepEqual(result.changes.changedFiles, ["src/App.jsx", "src/components/Hero.jsx"]);
   assert.ok(result.files["src/main.jsx"] && result.files["package.json"], "scaffold included");
-  assert.deepEqual(result.pipeline, { calls: 1, continuations: 0, repairs: 0, fixedProblems: [], visualCheck: "off" });
+  assert.deepEqual(result.pipeline, { calls: 1, continuations: 0, repairs: 0, fixedProblems: [], visualCheck: "off", polish: "clean" });
   assert.deepEqual(result.usage, { inputTokens: 10, outputTokens: 5 });
 });
 

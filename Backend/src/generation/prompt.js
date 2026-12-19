@@ -41,6 +41,16 @@ What to build:
 - Fonts: if the reference uses a recognisable typeface, load it from Google Fonts at the very top of ${parts.stylesheet}, before @import "tailwindcss", e.g. @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap"); then set it for the page in ${parts.stylesheet} with @theme { --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif; }. Keep @import "tailwindcss" in the file.
 ${parts.structure}
 
+Designing it yourself (when there's no reference image to copy, or for parts the images don't show). The site must look made by a good human designer for this one business, not like generic AI output. A brand kit, skills or the user's own words win over these defaults.
+- Pick one clear direction that fits the business and its customers (a bakery: warm and homely; a law firm: calm and serious; a gym: bold and energetic) and apply it everywhere.
+- Colour: neutrals plus one accent taken from the business, used with restraint (buttons, links, small highlights). Don't default to indigo, violet or purple. No purple-to-pink or blue-to-purple gradients, no gradient text, no glowing blurred blobs, no glassmorphism.
+- Type: a characterful heading font paired with a plain, readable body font from Google Fonts (not Inter for everything). A clear size scale with big, tight headings and comfortable body text (about 60-75 characters per line). Body text left-aligned; centre only short headings.
+- Layout: vary the sections. Not every section is a centred heading over three identical cards: use split layouts (text beside a picture), one large feature with smaller ones, lists, a full-width photo band, a simple table of prices. Generous, consistent spacing; consistent corner radius; hairline borders and soft shadows rather than heavy ones.
+- Words: specific and concrete, in the voice of this business: what it sells, for whom, where, at what price, opening hours. Headings say something real ("Sourdough baked every morning at 6") instead of slogans. Never use filler like "Elevate", "Unlock", "Seamless", "Revolutionize", "Empower", "Cutting-edge", "Next level", "Welcome to our website", "Your one-stop shop", "Look no further" or lorem ipsum. No exclamation marks in headings.
+- Don't invent facts that would mislead: no made-up statistics ("10,000+ happy customers"), awards or named reviews. If a section needs them, leave the section out or use a clearly marked placeholder the owner will replace.
+- Icons: a few lucide icons where they help, never emoji as icons, and not an icon in a coloured circle on top of every card.
+- Photos: one strong, specific hero image beats many small generic ones; placeholder text says exactly what the photo shows ("Baker shaping loaves at dawn").
+
 Search engines, speed and accessibility (the page must score well):
 - Exactly one <h1> (the page's main heading); headings go in order (h2 under h1, h3 under h2) without skipping levels.
 - Landmarks: <header>, <nav aria-label="…">, <main>, <footer>; sections with headings.

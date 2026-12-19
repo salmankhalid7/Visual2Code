@@ -1,3 +1,4 @@
+import { findSlop, slopInstructions } from "./slopCheck.js";
 import { GenerationCancelledError, permanentProviderError } from "../ai/errors.js";
 import { GeneratedOutputError, applyModelEdit as applyEdit, parseModelOutput as parseOutput, splitSourceFiles, validateSourceFiles } from "./parseFiles.js";
 import { formatProblems } from "./checkProject.js";
@@ -63,6 +64,8 @@ export async function runGeneration({
   skills = [],
   maxContinuations = 2,
   maxRepairs = 1,
+  // One AI pass to remove generic-AI design tells (src/generation/slopCheck.js).
+  polishSlop = true,
 }) {
   const onStage = (stage) => {
     live?.setStage(stage);
@@ -180,6 +183,31 @@ export async function runGeneration({
     );
   }
 
+  // 4b. Slop check (new sites designed from words, not copied from images):
+  //     generic-AI tells get one polish pass. Like the visual check, a polish
+  //     that doesn't build never fails the run: the working version is kept.
+  let polish = "off";
+  if (!base && images.length === 0 && polishSlop) {
+    const found = findSlop(source);
+    polish = found.length ? "kept" : "clean";
+    if (found.length) {
+      await onStage("polishing");
+      const answer = await call("polish", {
+        system: EDIT_SYSTEM,
+        content: buildEditContent({ files: source, instructions: slopInstructions(found), heading: "Instructions:" }),
+      });
+      try {
+        const candidate = validateOrThrow(applyModelEdit(source, answer.text).files);
+        if ((await checkProject({ ...start.scaffold, ...candidate })).ok) {
+          source = candidate;
+          polish = `polished: ${found.map((f) => f.id).join(", ")}`;
+        }
+      } catch (error) {
+        if (!(error instanceof GeneratedOutputError)) throw error;
+      }
+    }
+  }
+
   // 5. Visual check: render the result, show it next to the reference, and
   //    let the model fix what looks different. Only with reference images.
   //    A failed render or a "fix" that doesn't build never fails the run:
@@ -220,7 +248,7 @@ export async function runGeneration({
     changes: describeChanges(start.source, source),
     model: calls.at(-1)?.model ?? provider.model,
     usage,
-    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck },
+    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck, polish },
     seo,
   };
 }

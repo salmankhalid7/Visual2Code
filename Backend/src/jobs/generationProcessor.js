@@ -192,7 +192,7 @@ async function markCancelled(record) {
 }
 
 // Job progress per pipeline stage; the UI turns these into words (ChatPanel stageFor).
-const STAGE_PROGRESS = { choosing: 15, generating: 25, continuing: 55, checking: 80, repairing: 83, comparing: 86 };
+const STAGE_PROGRESS = { choosing: 15, generating: 25, continuing: 55, checking: 80, repairing: 83, polishing: 84, comparing: 86 };
 
 let browserPath;
 /**
