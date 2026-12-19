@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Visual2Code",
-  description: "Turn screenshots into working React code",
+  description: "Your business website, ready in minutes: from a picture, a website you like or a few words. Change it, publish it and take payments, no coding needed.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
