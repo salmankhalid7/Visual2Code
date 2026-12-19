@@ -950,6 +950,13 @@ npm run build
 \`\`\`
 
 The static site is written to \`dist/\`.
+
+## What's inside
+
+- Pages: ${routes.map((route) => `\`${route}\``).join(", ")}.
+- ${stack?.id === "html" ? "Each page is an HTML file in \`src/\`; shared styles and scripts sit next to them." : "The site's code is in \`src/\`: pages, the components they use, and the styles."}
+- Styling uses Tailwind CSS classes written in the markup, so most look changes are edits to class names.
+- To change the words or the look without code, open the project in Visual2Code and ask for the change; to keep both in step, connect the project to GitHub there.
 ${stack?.backend ? `
 ${BACKEND_README}` : ""}${assets.length ? `
 ## Files
