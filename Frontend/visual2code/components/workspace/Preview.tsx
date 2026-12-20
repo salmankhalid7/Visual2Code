@@ -788,10 +788,11 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     <section aria-label="Preview" className="flex h-full min-h-0 flex-col">
       <div className="flex flex-wrap items-center gap-1 border-b border-zinc-200 px-2 py-1.5 dark:border-zinc-800">
         <span className="px-1 text-xs font-medium text-zinc-500">Preview</span>
-        {showEditor && (
+        {/* While testing, the editing tools stay in place (greyed out) so the toolbar doesn't jump. */}
+        {editOn && editing_ && (
           <>
-            <button onClick={() => setPanel((p) => (p === "add" ? null : "add"))} aria-pressed={panel === "add"} title="Add text, buttons, photos, columns…" className={panel === "add" ? toggleOn : toolbarButton}>＋ Add</button>
-            <button onClick={() => setPanel((p) => (p === "layers" ? null : "layers"))} aria-pressed={panel === "layers"} title="Everything on the page as a list" className={panel === "layers" ? toggleOn : toolbarButton}>Layers</button>
+            <button onClick={() => setPanel((p) => (p === "add" ? null : "add"))} disabled={testing} aria-pressed={showEditor && panel === "add"} title={testing ? "Press “Back to editing” to add things" : "Add text, buttons, photos, columns…"} className={`${showEditor && panel === "add" ? toggleOn : toolbarButton} disabled:cursor-not-allowed disabled:opacity-40`}>＋ Add</button>
+            <button onClick={() => setPanel((p) => (p === "layers" ? null : "layers"))} disabled={testing} aria-pressed={showEditor && panel === "layers"} title={testing ? "Press “Back to editing” to see the layers" : "Everything on the page as a list"} className={`${showEditor && panel === "layers" ? toggleOn : toolbarButton} disabled:cursor-not-allowed disabled:opacity-40`}>Layers</button>
           </>
         )}
         {routes.length > 1 ? (
@@ -848,14 +849,13 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
             >
               {testing ? "Back to editing" : "Test"}
             </button>
-            {!testing && (
-              <span role="radiogroup" aria-label="When you drag something" className="inline-flex rounded border border-zinc-200 p-px dark:border-zinc-700">
+            <span role="radiogroup" aria-label="When you drag something" className="inline-flex rounded border border-zinc-200 p-px dark:border-zinc-700">
                 {(["snap", "free"] as const).map((mode) => (
                   <button
                     key={mode}
                     role="radio"
                     aria-checked={placement === mode}
-                    disabled={mode === "free" && viewport === "mobile"}
+                    disabled={testing || (mode === "free" && viewport === "mobile")}
                     onClick={() => setPlacement(mode)}
                     title={mode === "snap"
                       ? "Snap: dragged things drop into the layout (a blue line shows where). Works on every screen."
@@ -870,7 +870,6 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
                   </button>
                 ))}
               </span>
-            )}
             <button onClick={() => travel("undo")} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo" className={toolbarButton}>↶</button>
             <button onClick={() => travel("redo")} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" className={toolbarButton}>↷</button>
             {editing?.save && (
