@@ -187,15 +187,18 @@ export async function addRecommended(access, body) {
   assertCan(access, Permission.SKILLS_MANAGE);
   const entry = catalogEntry(body?.id);
   if (!entry) throw badRequest("Pick one of the recommended skills.");
+  // { enabled: false } adds it switched off for the workspace (e.g. to use
+  // it in one project only).
+  const enabled = typeof body?.enabled === "boolean" ? body.enabled : undefined;
   if (entry.kind === "builtin") {
     const skill = { ...entry.skill, warnings: [] };
-    return saveSkill(access, skill, { source: "recommended", catalogId: entry.id });
+    return saveSkill(access, skill, { source: "recommended", catalogId: entry.id, enabled });
   }
   let source;
   try {
     source = await fetchSkillSource(entry.url, await githubOptions(access));
     if (source.kind !== "skill") throw new SkillSourceError("That skill has moved. Try again later.");
-    return await saveSkill(access, buildSkill(source), { source: "recommended", sourceUrl: entry.url, catalogId: entry.id });
+    return await saveSkill(access, buildSkill(source), { source: "recommended", sourceUrl: entry.url, catalogId: entry.id, enabled });
   } catch (error) {
     if (!(error instanceof SkillSourceError || error instanceof SkillFormatError)) throw error;
     log.warn("Couldn't read a recommended skill", { id: entry.id, error: error.message });

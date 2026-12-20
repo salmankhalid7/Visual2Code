@@ -1,12 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { applyProjectSkillPack, getTaste, packState, setProjectAutoPick, setProjectSkill, type TasteStatus, type ProjectSkill, type ProjectSkills, type SkillPack } from "@/lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { addSkill, getSkills, getTaste, setProjectAutoPick, setProjectSkill, type CatalogSkill, type ProjectSkill, type ProjectSkills, type TasteStatus } from "@/lib/api";
+
+/** One row of the list: a skill already in the library, or a recommended one not added yet. */
+type Row =
+  | { kind: "library"; key: string; title: string; text: string; category: string; on: boolean; skill: ProjectSkill }
+  | { kind: "catalog"; key: string; title: string; text: string; category: string; on: false; entry: CatalogSkill };
 
 /**
- * Which of the workspace's skills this project uses. Each follows the
- * workspace (the Skills page) unless switched on or off here.
+ * The skills this project uses, as one simple list: every skill (the
+ * workspace's and the recommended ones) with one button to use it here.
+ * A recommended skill is added to the library on first use, switched on
+ * for this project only.
  */
 export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry, onChange, onClose, onTry, tryBlockedReason = null, onCheck }: {
   projectId: string;
@@ -26,10 +33,13 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
   const [busy, setBusy] = useState<string | null>(null);
   const [trying, setTrying] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [packNotice, setPackNotice] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [catalog, setCatalog] = useState<CatalogSkill[]>([]);
   const [taste, setTaste] = useState<TasteStatus | null>(null);
+
   useEffect(() => {
     let active = true;
+    getSkills().then((data) => active && setCatalog(data.catalog)).catch(() => {});
     getTaste().then((data) => active && setTaste(data)).catch(() => {});
     return () => { active = false; };
   }, []);
@@ -40,34 +50,55 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
       : `You seem to have a style: we've seen ${taste.edits + taste.prompts} changes you made.`
     : null;
 
-  async function choosePack(pack: SkillPack) {
-    setBusy(`pack:${pack.id}`);
-    setError(null);
-    setPackNotice(null);
-    try {
-      onChange(await applyProjectSkillPack(projectId, pack.id));
-      setPackNotice(`${pack.emoji} ${pack.title} is on for this project. Your next change uses it.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not use the pack");
-    } finally {
-      setBusy(null);
-    }
-  }
   const dialogRef = useRef<HTMLDivElement>(null);
   // Keyboard and screen reader users start inside the window.
   useEffect(() => dialogRef.current?.focus(), []);
-
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  async function choose(skill: ProjectSkill, use: boolean | null) {
-    setBusy(skill.id);
+  const rows = useMemo<Row[]>(() => {
+    if (!state) return [];
+    const inLibrary = new Set(state.skills.map((s) => s.catalogId).filter(Boolean));
+    const byCatalogId = new Map(catalog.map((c) => [c.id, c]));
+    const library: Row[] = state.skills.map((skill) => ({
+      kind: "library",
+      key: skill.id,
+      title: skill.title,
+      text: (skill.catalogId && byCatalogId.get(skill.catalogId)?.tagline) || skill.description,
+      category: (skill.catalogId && byCatalogId.get(skill.catalogId)?.category) || "Yours",
+      on: skill.active,
+      skill,
+    }));
+    const extra: Row[] = state.canManage
+      ? catalog.filter((c) => !inLibrary.has(c.id)).map((entry) => ({
+        kind: "catalog", key: `cat:${entry.id}`, title: entry.title, text: entry.tagline, category: entry.category, on: false, entry,
+      }))
+      : [];
+    return [...library, ...extra];
+  }, [state, catalog]);
+
+  const words = query.trim().toLowerCase();
+  const shown = words ? rows.filter((r) => `${r.title} ${r.text} ${r.category}`.toLowerCase().includes(words)) : rows;
+  const using = shown.filter((r) => r.on);
+  const others = shown.filter((r) => !r.on);
+  const activeCount = state?.skills.filter((s) => s.active).length ?? 0;
+  const full = state ? activeCount >= state.limits.enabled : false;
+
+  async function toggle(row: Row) {
+    if (!state) return;
+    setBusy(row.key);
     setError(null);
     try {
-      onChange(await setProjectSkill(projectId, skill.id, use));
+      if (row.kind === "library") {
+        onChange(await setProjectSkill(projectId, row.skill.id, !row.on));
+      } else {
+        // Added switched off for the workspace, then on for this project only.
+        const added = await addSkill({ id: row.entry.id, enabled: false });
+        onChange(await setProjectSkill(projectId, added.id, true));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not change the skill");
     } finally {
@@ -87,7 +118,49 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
     }
   }
 
-  const activeCount = state?.skills.filter((s) => s.active).length ?? 0;
+  const rowView = (row: Row) => {
+    const working = busy === row.key;
+    const blocked = !state?.canEdit || busy !== null || (!row.on && full);
+    return (
+      <li key={row.key}>
+        <button
+          onClick={() => void toggle(row)}
+          disabled={blocked}
+          aria-pressed={row.on}
+          title={!row.on && full ? `${state?.limits.enabled} skills are already in use. Stop one first.` : undefined}
+          className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed ${row.on
+            ? "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40"
+            : "border-zinc-200 hover:border-zinc-400 hover:bg-zinc-50 disabled:opacity-60 dark:border-zinc-800 dark:hover:border-zinc-600 dark:hover:bg-zinc-800/50"}`}
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium">{row.title}</span>
+            <span className="block truncate text-xs text-zinc-500">{row.text}</span>
+          </span>
+          <span
+            className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold ${row.on
+              ? "bg-emerald-600 text-white"
+              : "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"}`}
+          >
+            {working ? (row.kind === "catalog" ? "Adding…" : "…") : row.on ? "✓ Using" : "Use"}
+          </span>
+        </button>
+        {!row.on && row.kind === "library" && onTry && state?.canEdit && (
+          <button
+            onClick={async () => {
+              setTrying(row.skill.id);
+              try { await onTry(row.skill); } finally { setTrying(null); }
+            }}
+            disabled={tryBlockedReason !== null || trying !== null}
+            title={tryBlockedReason ?? "Rebuild the site with this skill, then compare before and after"}
+            className="ml-3 mt-0.5 text-xs text-violet-700 underline disabled:opacity-40 dark:text-violet-300"
+          >
+            {trying === row.skill.id ? "Starting…" : "Try it first"}
+          </button>
+        )}
+      </li>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-40 flex items-start justify-center overflow-auto bg-black/30 p-4" onClick={onClose}>
       <div
@@ -97,151 +170,82 @@ export function ProjectSkillsPanel({ projectId, state, loadError = null, onRetry
         aria-modal="true"
         aria-labelledby="project-skills-title"
         onClick={(e) => e.stopPropagation()}
-        className="mt-10 w-full outline-none max-w-xl rounded-xl bg-white p-5 shadow-xl dark:bg-zinc-900"
+        className="mt-10 flex max-h-[85vh] w-full max-w-lg flex-col rounded-xl bg-white shadow-xl outline-none dark:bg-zinc-900"
       >
-        <div className="flex items-start gap-3">
-          <div className="flex-1">
-            <h2 id="project-skills-title" className="text-lg font-semibold">Skills for this project</h2>
-            <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-              The AI follows these on every change here. Switch one on or off for this project only; the rest follow your
-              workspace&apos;s <Link href="/skills" target="_blank" className="underline">Skills page</Link>.
-            </p>
+        <div className="border-b border-zinc-200 p-4 dark:border-zinc-800">
+          <div className="flex items-center gap-3">
+            <h2 id="project-skills-title" className="flex-1 text-lg font-semibold">Skills</h2>
+            {state && <span className="text-xs text-zinc-500">{activeCount} of {state.limits.enabled} in use</span>}
+            <button onClick={onClose} aria-label="Close" className="rounded-md px-2 text-xl leading-none text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">×</button>
           </div>
-          <button onClick={onClose} aria-label="Close" className="rounded-md px-2 text-xl leading-none text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">×</button>
+          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">Click a skill to use it on this site. Click again to stop.</p>
+          {state && (
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search skills (e.g. design, animation, SEO)"
+              aria-label="Search skills"
+              className="mt-3 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+            />
+          )}
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          {error && <p role="alert" className="mb-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
+
+          {!state && loadError ? (
+            <div role="alert" className="space-y-2 text-sm">
+              <p className="text-red-700 dark:text-red-400">{loadError}</p>
+              {onRetry && <button onClick={onRetry} className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800">Try again</button>}
+            </div>
+          ) : !state ? (
+            <p className="text-sm text-zinc-500">Loading…</p>
+          ) : shown.length === 0 ? (
+            <p className="text-sm text-zinc-500">{words ? `No skills match “${query}”.` : "No skills yet."}</p>
+          ) : (
+            <>
+              {using.length > 0 && (
+                <>
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Using on this site</h3>
+                  <ul className="mb-5 space-y-2">{using.map(rowView)}</ul>
+                </>
+              )}
+              {others.length > 0 && (
+                <>
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">{using.length > 0 ? "More skills" : "All skills"}</h3>
+                  <ul className="space-y-2">{others.map(rowView)}</ul>
+                </>
+              )}
+            </>
+          )}
+          {state && !state.canEdit && <p className="mt-3 text-xs text-zinc-500">You have view-only access to this project.</p>}
         </div>
 
         {state && (
-          <label className="mt-4 flex items-start gap-3 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-            <input
-              type="checkbox"
-              className="mt-0.5 size-4"
-              checked={state.autoPick !== false}
-              disabled={!state.canEdit || busy === "autoPick"}
-              onChange={(e) => chooseAutoPick(e.target.checked)}
-            />
-            <span className="text-sm">
-              <span className="font-medium">Let the AI pick for each change</span>
-              <span className="mt-0.5 block text-zinc-600 dark:text-zinc-400">
-                Before each change, the AI picks up to 3 more skills from your library and the recommended list. On React
-                sites it also picks up to 4 ready-made components from Kokonut UI, SmoothUI and Bklit UI and adds them for you.
-              </span>
-            </span>
-          </label>
-        )}
-
-        {state && state.canEdit && (state.packs?.length ?? 0) > 0 && (
-          <div className="mt-4">
-            <p className="text-xs font-medium text-zinc-500">What kind of site is this? Pick a pack for this project:</p>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {state.packs.map((pack) => {
-                const all = packState(pack, state.skills.map((s) => ({ catalogId: s.catalogId, on: s.active }))).all;
-                return (
-                  <button
-                    key={pack.id}
-                    onClick={() => void choosePack(pack)}
-                    disabled={busy !== null || all}
-                    aria-pressed={all}
-                    title={`${pack.tagline} Skills: ${pack.skills.map((s) => s.title).join(", ")}.`}
-                    className={`rounded-full border px-2.5 py-1 text-xs font-medium disabled:cursor-default ${all
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                      : "border-zinc-300 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"}`}
-                  >
-                    <span aria-hidden>{pack.emoji}</span> {busy === `pack:${pack.id}` ? "Switching on…" : pack.title}{all && " ✓"}
-                  </button>
-                );
-              })}
+          <div className="space-y-2 border-t border-zinc-200 p-4 text-sm dark:border-zinc-800">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                className="size-4"
+                checked={state.autoPick !== false}
+                disabled={!state.canEdit || busy !== null}
+                onChange={(e) => void chooseAutoPick(e.target.checked)}
+              />
+              <span>Also let the AI pick extra skills and components for each change</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500">
+              <Link href="/skills" target="_blank" className="underline">Add your own skill</Link>
+              {onCheck && activeCount > 0 && <button onClick={onCheck} className="underline">Check the site follows its skills</button>}
             </div>
-            {packNotice && <p role="status" className="mt-2 text-xs text-emerald-700 dark:text-emerald-400">{packNotice}</p>}
+            {tasteHint && (
+              <p className="rounded-md bg-violet-50 px-3 py-2 text-xs text-violet-900 dark:bg-violet-950/50 dark:text-violet-200">
+                ✨ {tasteHint}{" "}
+                <Link href="/skills" target="_blank" className="font-medium underline">{taste?.skill ? "Learn again" : "Learn my taste"}</Link>
+              </p>
+            )}
           </div>
         )}
-
-        {error && <p role="alert" className="mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
-
-        {!state && loadError ? (
-          <div role="alert" className="mt-6 space-y-2 text-sm">
-            <p className="text-red-700 dark:text-red-400">{loadError}</p>
-            {onRetry && <button onClick={onRetry} className="rounded-md border border-zinc-300 px-3 py-1.5 font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800">Try again</button>}
-          </div>
-        ) : !state ? (
-          <p className="mt-6 text-sm text-zinc-500">Loading…</p>
-        ) : state.skills.length === 0 ? (
-          <div className="mt-6 rounded-lg border border-dashed border-zinc-300 p-4 text-sm dark:border-zinc-700">
-            <p className="text-zinc-600 dark:text-zinc-400">Your workspace has no skills yet.</p>
-            <Link href="/skills" target="_blank" className="mt-2 inline-block rounded-md bg-zinc-900 px-3 py-1.5 font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
-              Browse skills
-            </Link>
-          </div>
-        ) : (
-          <>
-            <p className="mt-4 text-xs text-zinc-500">{activeCount} of up to {state.limits.enabled} in use here.</p>
-            <ul className="mt-2 divide-y divide-zinc-200 dark:divide-zinc-800">
-              {state.skills.map((skill) => (
-                <li key={skill.id} className="flex items-start gap-3 py-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-medium">{skill.title}</p>
-                    <p className="line-clamp-2 text-sm text-zinc-600 dark:text-zinc-400">{skill.description}</p>
-                    {!skill.active && onTry && state.canEdit && (
-                      <button
-                        onClick={async () => {
-                          setTrying(skill.id);
-                          try { await onTry(skill); } finally { setTrying(null); }
-                        }}
-                        disabled={tryBlockedReason !== null || trying !== null}
-                        title={tryBlockedReason ?? "Rebuild the site with this skill, then compare before and after"}
-                        className="mt-1.5 rounded-md border border-violet-300 px-2 py-0.5 text-xs font-medium text-violet-800 hover:bg-violet-50 disabled:opacity-40 dark:border-violet-800 dark:text-violet-200 dark:hover:bg-violet-950"
-                      >
-                        {trying === skill.id ? "Starting…" : "✦ Try it"}
-                      </button>
-                    )}
-                    <p className="mt-1 text-xs text-zinc-500">
-                      {skill.projectSetting === null
-                        ? `Same as workspace (${skill.workspaceEnabled ? "on" : "off"})`
-                        : `${skill.projectSetting ? "On" : "Off"} for this project only`}
-                      {skill.projectSetting !== null && state.canEdit && (
-                        <>
-                          {" · "}
-                          <button onClick={() => void choose(skill, null)} disabled={busy === skill.id} className="underline">Same as workspace</button>
-                        </>
-                      )}
-                    </p>
-                  </div>
-                  <button
-                    role="switch"
-                    aria-checked={skill.active}
-                    aria-label={`${skill.title} for this project`}
-                    disabled={!state.canEdit || busy === skill.id || (!skill.active && activeCount >= state.limits.enabled)}
-                    title={!skill.active && activeCount >= state.limits.enabled ? `${state.limits.enabled} skills are already in use here. Switch one off first.` : undefined}
-                    onClick={() => void choose(skill, !skill.active)}
-                    className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${skill.active ? "bg-emerald-600" : "bg-zinc-300 dark:bg-zinc-700"}`}
-                  >
-                    <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${skill.active ? "translate-x-5" : "translate-x-0.5"}`} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-        {state && state.skills.some((s) => !s.active) && onTry && state.canEdit && (
-          <p className="mt-3 text-xs text-zinc-500">
-            {tryBlockedReason ?? "“Try it” rebuilds the site with that skill so you can compare before and after, then keep it or go back."}
-          </p>
-        )}
-        {onCheck && state?.skills.some((s) => s.active) && (
-          <div className="mt-4 flex items-center gap-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-            <p className="flex-1 text-xs text-zinc-500">Is the site following these skills?</p>
-            <button onClick={onCheck} className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800">
-              Check the site
-            </button>
-          </div>
-        )}
-        {tasteHint && (
-          <p className="mt-4 rounded-md bg-violet-50 px-3 py-2 text-xs text-violet-900 dark:bg-violet-950/50 dark:text-violet-200">
-            ✨ {tasteHint}{" "}
-            <Link href="/skills" target="_blank" className="font-medium underline">{taste?.skill ? "Learn again" : "Learn my taste"}</Link>
-            {" "}so new sites start the way you like them.
-          </p>
-        )}
-        {state && !state.canEdit && <p className="mt-3 text-xs text-zinc-500">You have view-only access to this project.</p>}
       </div>
     </div>
   );

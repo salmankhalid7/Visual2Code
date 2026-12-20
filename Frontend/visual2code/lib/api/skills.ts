@@ -67,7 +67,7 @@ export const previewSkill = async (url: string) =>
   (await apiFetch<Data<SkillPreview>>("/skills/preview", { method: "POST", body: JSON.stringify({ url }) })).data;
 
 /** Adds a recommended skill ({ id }), a link ({ url }) or a pasted SKILL.md ({ text }). */
-export const addSkill = async (body: { id: string } | { url: string } | { text: string; websiteUrl?: string }) =>
+export const addSkill = async (body: { id: string; enabled?: boolean } | { url: string } | { text: string; websiteUrl?: string }) =>
   (await apiFetch<Data<Skill>>("/skills", { method: "POST", body: JSON.stringify(body) })).data;
 
 export const setSkillEnabled = async (id: string, enabled: boolean) =>
