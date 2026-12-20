@@ -98,12 +98,29 @@ export const STORAGE_SHIM = `<script>
  */
 export const LINK_GUARD = `<script>
 (() => {
+  // A page's own "scroll to this part" (buttons, menus) scrolls only the
+  // preview, never the workspace around it.
+  Element.prototype.scrollIntoView = function (options) {
+    const box = this.getBoundingClientRect();
+    const block = options === false ? "end" : (options && typeof options === "object" && options.block) || "start";
+    let top = box.top;
+    if (block === "end") top = box.bottom - window.innerHeight;
+    else if (block === "center") top = box.top - (window.innerHeight - box.height) / 2;
+    else if (block === "nearest") {
+      if (box.top >= 0 && box.bottom <= window.innerHeight) return;
+      top = box.top < 0 ? box.top : box.bottom - window.innerHeight;
+    }
+    const smooth = options && typeof options === "object" && options.behavior === "smooth";
+    window.scrollTo({ top: top + window.scrollY, behavior: smooth ? "smooth" : "auto" });
+  };
   const scrollToHash = (hash) => {
     let id = hash.slice(1);
     try { id = decodeURIComponent(id); } catch {}
     if (!id || id === "top") { window.scrollTo({ top: 0 }); return; }
     const target = document.getElementById(id) || document.getElementsByName(id)[0];
-    if (target) target.scrollIntoView();
+    // Scroll only this page: scrollIntoView would also scroll the workspace
+    // around the preview and push its toolbar out of sight.
+    if (target) window.scrollTo({ top: target.getBoundingClientRect().top + window.scrollY });
   };
   const lower = (text) => String(text || "").trim().toLowerCase();
   const isWeb = (href) => href.startsWith("http://") || href.startsWith("https://") || href.startsWith("//");
