@@ -229,6 +229,17 @@ export const SKILL_CATALOG = [
     url: "https://github.com/anthropics/skills/tree/main/skills/frontend-design",
   },
   {
+    id: "impeccable",
+    kind: "github",
+    title: "Impeccable",
+    tagline: "Design vocabulary for polished UI: bolder, polish, critique, audit, no AI slop.",
+    category: "Design",
+    author: "pbakaus",
+    license: "Apache-2.0",
+    stars: "129k",
+    url: "https://github.com/pbakaus/impeccable/tree/main/.claude/skills/impeccable",
+  },
+  {
     id: "hallmark",
     kind: "github",
     title: "Hallmark",

@@ -18,6 +18,8 @@ import { SkillFormatError } from "./skillFormat.js";
  */
 
 const MAX_FILE_BYTES = 400_000;
+// GitHub's answers (a big repository's file list runs to megabytes).
+const MAX_API_BYTES = 10_000_000;
 const MAX_EXTRA_FILES = 12;
 const TIMEOUT_MS = 15_000;
 const EXTRA_FILE = /\.(md|markdown|txt)$/i;
@@ -39,11 +41,11 @@ async function readText(url, { fetchImpl, headers = {}, redirect = "follow" }) {
   return response;
 }
 
-async function bodyText(response) {
+async function bodyText(response, limit = MAX_FILE_BYTES) {
   const length = Number(response.headers.get("content-length") ?? 0);
-  if (length > MAX_FILE_BYTES) throw new SkillSourceError("That file is too big to be a skill.");
+  if (length > limit) throw new SkillSourceError("That file is too big to be a skill.");
   const text = await response.text();
-  if (text.length > MAX_FILE_BYTES) throw new SkillSourceError("That file is too big to be a skill.");
+  if (text.length > limit) throw new SkillSourceError("That file is too big to be a skill.");
   return text;
 }
 
@@ -106,7 +108,7 @@ function createGithub({ fetchImpl, token, apiUrl }) {
     if (response.status === 404) throw new SkillSourceError("Couldn't find that on GitHub. Is the repository public and the link right?");
     if (response.status === 403 || response.status === 429) throw new GithubLimitError("GitHub is limiting requests right now. Try again in a few minutes, or paste the link to the SKILL.md file itself.");
     if (!response.ok) throw new SkillSourceError("GitHub didn't answer. Try again in a moment.");
-    return JSON.parse(await bodyText(response));
+    return JSON.parse(await bodyText(response, MAX_API_BYTES));
   };
   const raw = async (owner, repo, ref, path, { missingOk = false } = {}) => {
     const encoded = path.split("/").map(encodeURIComponent).join("/");
