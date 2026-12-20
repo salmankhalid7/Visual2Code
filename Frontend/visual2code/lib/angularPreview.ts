@@ -1,5 +1,5 @@
 import { transform } from "sucrase";
-import { STORAGE_SHIM, type PreviewBuild } from "./preview";
+import { LINK_GUARD, STORAGE_SHIM, type PreviewBuild } from "./preview";
 
 /**
  * In-browser preview of an Angular project. Each .ts file is compiled here
@@ -196,6 +196,7 @@ export function buildAngularPreview(files: Record<string, string>, route = "/"):
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 ${STORAGE_SHIM}
+${LINK_GUARD}
 <script type="importmap">${embedJson(importMap)}</script>
 <script src="${TAILWIND_BROWSER}"></script>
 ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}

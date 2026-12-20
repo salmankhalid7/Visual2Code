@@ -83,6 +83,54 @@ export const STORAGE_SHIM = `<script>
 })();
 </script>`;
 
+/**
+ * Keeps clicks inside the preview. The preview is an in-memory page
+ * (srcdoc), so the browser reads a link like "#reviews" or "/about" against
+ * the workspace's own address: following it would load the whole app into
+ * the frame, which can't run there and shows a blank page. Runs last (on
+ * window, after the page's and the router's own handlers), only for clicks
+ * nobody handled:
+ *   - "#section" links scroll to that part of the page;
+ *   - links to other websites open in a new tab;
+ *   - other local links (pages the preview can't show) do nothing;
+ *   - forms posting to a local address don't leave the page.
+ * mailto:, tel: and similar links work as usual. Goes in <head>.
+ */
+export const LINK_GUARD = `<script>
+(() => {
+  const scrollToHash = (hash) => {
+    let id = hash.slice(1);
+    try { id = decodeURIComponent(id); } catch {}
+    if (!id || id === "top") { window.scrollTo({ top: 0 }); return; }
+    const target = document.getElementById(id) || document.getElementsByName(id)[0];
+    if (target) target.scrollIntoView();
+  };
+  const lower = (text) => String(text || "").trim().toLowerCase();
+  const isWeb = (href) => href.startsWith("http://") || href.startsWith("https://") || href.startsWith("//");
+  const keepAsIs = ["mailto:", "tel:", "sms:", "javascript:", "data:", "blob:"];
+  window.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+    if (!link) return;
+    const href = (link.getAttribute("href") || "").trim();
+    if (keepAsIs.some((scheme) => lower(href).startsWith(scheme))) return;
+    event.preventDefault();
+    if (isWeb(lower(href))) {
+      try { window.open(href, "_blank", "noopener"); } catch {}
+      return;
+    }
+    const hashAt = href.indexOf("#");
+    if (hashAt >= 0) scrollToHash(href.slice(hashAt));
+    else if (["", "/", "./", "index.html", "./index.html"].includes(lower(href))) window.scrollTo({ top: 0 });
+  });
+  window.addEventListener("submit", (event) => {
+    if (event.defaultPrevented) return;
+    const action = event.target && event.target.getAttribute ? lower(event.target.getAttribute("action")) : "";
+    if (!action.startsWith("http://") && !action.startsWith("https://")) event.preventDefault();
+  });
+})();
+</script>`;
+
 /** Makes a value safe to embed inside an inline <script>. */
 function embedJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
@@ -139,6 +187,7 @@ export function buildPreviewHtml(files: Record<string, string>, route = "/"): Pr
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 ${STORAGE_SHIM}
+${LINK_GUARD}
 <script src="${TAILWIND_BROWSER}"></script>
 ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}
 <style type="text/tailwindcss">${escapeStyle(css)}</style>
@@ -310,6 +359,7 @@ export function buildHtmlPreview(files: Record<string, string>, page = "index.ht
   html = html.replace(LOCAL_STYLESHEET, "");
 
   const head = `${STORAGE_SHIM}
+${LINK_GUARD}
 <script src="${TAILWIND_BROWSER}"></script>
 ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(href)}" />`).join("\n")}
 <style type="text/tailwindcss">${escapeStyle(css)}</style>
