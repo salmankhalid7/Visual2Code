@@ -1,7 +1,8 @@
 import { prisma } from "../prisma.js";
 import { badRequest, notFound } from "../lib/httpError.js";
 import { Permission } from "../auth/permissions.js";
-import { findAccessibleProject, saveManualVersion } from "../projects/projectService.js";
+import { findAccessibleProject, MAX_ASSETS_PER_PROJECT, saveManualVersion, toPublicAsset } from "../projects/projectService.js";
+import { copyPhotoToProject, mustCopy, PhotoCopyError } from "./photoCopies.js";
 import { loadVersionFiles } from "../projects/versionStore.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { stackOfProject } from "../stacks/index.js";
@@ -189,20 +190,38 @@ function cleanCredit(credit) {
  */
 export async function recordPhotoUse(access, projectId, body) {
   await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
-  const url = typeof body?.url === "string" ? body.url.trim() : "";
+  let url = typeof body?.url === "string" ? body.url.trim() : "";
   if (!/^https:\/\/[^\s"'`<>\\]{4,1500}$/.test(url)) throw badRequest("Pick a photo to use.");
+  const original = url;
+  url = await copiedIfNeeded(access, projectId, url, body);
   const credit = cleanCredit(body.credit);
   if (credit?.name) await saveCredits(projectId, [{ url, credit }]);
   if (typeof body.download === "string" && body.download.startsWith("https://api.unsplash.com/")) reportPhotoUse({ source: "unsplash", download: body.download });
-  return { url, credited: Boolean(credit?.name) };
+  // A copied photo (Pixabay): the page should use the project's copy, which is now one of its files.
+  const asset = url !== original ? await prisma.asset.findFirst({ where: { projectId, fileName: url.replace(/^\/assets\//, "") } }) : null;
+  return { url, credited: Boolean(credit?.name), ...(asset ? { asset: toPublicAsset(asset) } : {}) };
+}
+
+/** A photo that mustn't be linked to (Pixabay) becomes the project's own copy: its /assets/ address. */
+async function copiedIfNeeded(access, projectId, url, body) {
+  if (!mustCopy(url)) return url;
+  try {
+    const id = typeof body?.id === "string" ? body.id.slice(0, 100) : null;
+    const name = cleanText(body?.alt, 100) || "photo";
+    return (await copyPhotoToProject({ projectId, userId: access.user?.id ?? null, photo: { id, url, alt: name, credit: cleanCredit(body?.credit) }, name, maxAssets: MAX_ASSETS_PER_PROJECT })).url;
+  } catch (error) {
+    if (error instanceof PhotoCopyError) throw badRequest(`${error.message} Try another photo.`);
+    throw error;
+  }
 }
 
 /** Puts one chosen photo in place of an image: { versionId, from, to, credit?, download? }. */
 export async function replaceImage(access, projectId, body) {
   const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
   const from = typeof body?.from === "string" ? body.from : "";
-  const to = typeof body?.to === "string" ? body.to.trim() : "";
+  let to = typeof body?.to === "string" ? body.to.trim() : "";
   if (!/^https:\/\/[^\s"'`<>\\]{4,1500}$/.test(to) || to.includes("${")) throw badRequest("Pick a photo to use.");
+  to = await copiedIfNeeded(access, projectId, to, body);
   const versionId = typeof body?.versionId === "string" ? body.versionId : await latestVersionId(projectId);
   const source = await sourceOf(project, versionId);
   const { files, count } = replaceInFiles(source, from, to);
@@ -214,41 +233,75 @@ export async function replaceImage(access, projectId, body) {
   return { version, replaced: count };
 }
 
-/** Swaps every placeholder that says what it shows for a matching photo, as one new version. */
-export async function fillPlaceholders(access, projectId, body, { search = searchPhotos } = {}) {
-  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
-  const versionId = typeof body?.versionId === "string" ? body.versionId : await latestVersionId(projectId);
-  let files = await sourceOf(project, versionId);
+/**
+ * Swaps the placeholder images in a set of files for matching stock photos:
+ * { files, replaced, credits: [{ url, credit }], skipped }. Searches run a
+ * few at a time; with `deadline` (a time in ms), placeholders not reached
+ * by then stay as they are. A failed search never throws.
+ */
+export async function fillPlaceholderFiles(files, { search = searchPhotos, deadline = Infinity, copy = null } = {}) {
   const placeholders = findImages(files).filter((image) => image.placeholder).slice(0, MAX_FILL);
-  if (!placeholders.length) throw badRequest("There are no placeholder images to replace in this version.");
-
   const used = new Set();
   const credits = [];
   const skipped = [];
-  // A few searches at a time; each placeholder gets a photo not used for another one.
   const picks = new Array(placeholders.length);
   // Openverse is slow and limits callers without a key: fewer at a time.
   const atOnce = photoProvider() === "openverse" ? 3 : 6;
   for (let i = 0; i < placeholders.length; i += atOnce) {
+    if (Date.now() >= deadline) break;
     const batch = placeholders.slice(i, i + atOnce);
-    const results = await Promise.all(batch.map((image) => (image.query ? search(image.query, { orientation: orientationOf(image.width, image.height) }) : [])));
+    const results = await Promise.all(batch.map((image) => (image.query
+      ? Promise.resolve().then(() => search(image.query, { orientation: orientationOf(image.width, image.height) })).catch(() => [])
+      : [])));
     results.forEach((photos, j) => { picks[i + j] = photos; });
   }
   let replaced = 0;
-  placeholders.forEach((image, index) => {
+  let next = files;
+  for (const [index, image] of placeholders.entries()) {
+    // Each placeholder gets a photo not used for another one.
     const photo = picks[index]?.find((candidate) => !used.has(candidate.id));
     if (!photo) {
       skipped.push({ url: image.url, query: image.query });
-      return;
+      continue;
     }
     used.add(photo.id);
-    const to = sizedUrl(photo, image.width, image.height);
-    const result = replaceInFiles(files, image.url, to);
-    files = result.files;
+    let to = sizedUrl(photo, image.width, image.height);
+    // Photos that mustn't be linked to (Pixabay) are copied into the project first.
+    if (photo.copy) {
+      if (!copy) {
+        skipped.push({ url: image.url, query: image.query });
+        continue;
+      }
+      try {
+        to = await copy({ id: photo.id, url: to, alt: photo.alt, credit: photo.credit }, image.query);
+      } catch {
+        skipped.push({ url: image.url, query: image.query });
+        continue;
+      }
+    }
+    next = replaceInFiles(next, image.url, to).files;
     replaced += 1;
     credits.push({ url: to, credit: photo.credit });
     reportPhotoUse(photo);
-  });
+  }
+  return { files: next, replaced, credits, skipped };
+}
+
+/** The copier fillPlaceholderFiles needs for a project: (photo, name) -> "/assets/<name>". */
+export function projectPhotoCopier(projectId, userId = null) {
+  return async (photo, name) => (await copyPhotoToProject({ projectId, userId, photo, name, maxAssets: MAX_ASSETS_PER_PROJECT })).url;
+}
+
+/** Records where added photos came from (shown as credits). */
+export const savePhotoCredits = (projectId, credits) => saveCredits(projectId, credits);
+
+/** Swaps every placeholder that says what it shows for a matching photo, as one new version. */
+export async function fillPlaceholders(access, projectId, body, { search = searchPhotos } = {}) {
+  const project = await findAccessibleProject(access, projectId, Permission.PROJECT_EDIT);
+  const versionId = typeof body?.versionId === "string" ? body.versionId : await latestVersionId(projectId);
+  const source = await sourceOf(project, versionId);
+  if (!findImages(source).some((image) => image.placeholder)) throw badRequest("There are no placeholder images to replace in this version.");
+  const { files, replaced, credits, skipped } = await fillPlaceholderFiles(source, { search, copy: projectPhotoCopier(projectId, access.user?.id ?? null) });
   if (!replaced) throw badRequest("Couldn't find matching photos right now. Try again, or pick photos one by one.");
   const version = await saveManualVersion(access, projectId, { baseVersionId: versionId, files }, { label: `Real photos added (${replaced})` });
   await saveCredits(projectId, credits);

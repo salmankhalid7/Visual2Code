@@ -914,12 +914,24 @@ the placeholder's size), or puts a chosen photo in place of one image
 change is a new version ("Real photos added (3)"), so it can be undone.
 Photo credits are kept in the project's settings and shown in the panel.
 
-Photos come from Pexels with `PEXELS_API_KEY` (free at pexels.com/api, the
-best choice), else Unsplash with `UNSPLASH_ACCESS_KEY`, else Openverse:
-public-domain photos from Flickr and Wikimedia that need no key or credit,
-but searches take 5-30 seconds and match less well. A long description that
-finds nothing is retried with its key words. Searches count against
+Photos come from Pixabay with `PIXABAY_API_KEY` (free at pixabay.com/api/docs,
+100 searches a minute, the best choice), else Pexels with `PEXELS_API_KEY`,
+else Unsplash with `UNSPLASH_ACCESS_KEY`, else Openverse: public-domain photos
+from Flickr and Wikimedia that need no key or credit, but searches are slow,
+match less well and are often refused ("too many requests"; the app then
+pauses Openverse for 10 minutes). A long description that finds nothing is
+retried with its key words. Searches count against
 `RATE_LIMIT_PHOTO_SEARCHES_PER_HOUR`.
+
+Pixabay's photo addresses expire and mustn't be linked to, so a Pixabay photo
+that is used (after a build, "Use real photos", picking one) is copied into
+the project as a site image (`src/photos/photoCopies.js`), served at
+`/assets/photo-<what it shows>.jpg` and published with the site. The same
+photo is copied once per project.
+
+After every build, placeholders are swapped for real photos automatically
+(at most 45 seconds; `project.settings.autoPhotos: false` turns it off), and
+the version's `meta.photos` says how many were added and left.
 
 ## Sections for small businesses, and form messages
 

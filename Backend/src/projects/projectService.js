@@ -46,7 +46,8 @@ import {
   validateSourceFiles,
 } from "../generation/parseFiles.js";
 
-const MAX_ASSETS_PER_PROJECT = 50;
+// Room for uploads plus the stock photos copied in for the site (src/photos/photoCopies.js).
+export const MAX_ASSETS_PER_PROJECT = 150;
 
 
 export function toPublicAsset(asset) {

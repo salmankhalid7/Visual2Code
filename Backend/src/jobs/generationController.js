@@ -1,3 +1,4 @@
+import { readLiveDrafts } from "../generation/liveDrafts.js";
 import { isValidJobId } from "./generationValidation.js";
 import {
   cancelGenerationJob,
@@ -27,6 +28,13 @@ export async function readGenerationProgress(req, res) {
   requireJobId(req.params.id);
   const job = await getGenerationJob(req.params.id, req.user.id);
   res.json({ data: { jobId: job.id, status: job.status, progress: job.progress } });
+}
+
+/** The code the AI has finished so far, for the live preview: { rev, files }. */
+export async function readGenerationDrafts(req, res) {
+  requireJobId(req.params.id);
+  await getGenerationJob(req.params.id, req.user.id);
+  res.json({ data: await readLiveDrafts(req.params.id) });
 }
 
 export async function readGenerationResult(req, res) {

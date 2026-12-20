@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { findImages, replaceInFiles } from "../src/photos/photoService.js";
-import { clearPhotoCache, fallbackQueries, orientationOf, photoProvider, searchPhotos, sizedUrl } from "../src/photos/photoSearch.js";
+import { clearPhotoCache, describes, fallbackQueries, orientationOf, photoProvider, searchPhotos, sizedUrl } from "../src/photos/photoSearch.js";
 
 const APP = `const team = [
   { name: "Head baker", image: "https://placehold.co/400x400?text=Head+baker" },
@@ -77,7 +77,7 @@ test("photo services: Pexels or Unsplash with a key, else Openverse; sized addre
 });
 
 test("a long description that finds nothing is tried with its key words", async () => {
-  assert.deepEqual(fallbackQueries("Fresh bread on the counter"), ["Fresh bread counter", "Fresh bread"]);
+  assert.deepEqual(fallbackQueries("Fresh bread on the counter"), ["Fresh bread counter", "Fresh bread", "bread counter"]);
   assert.deepEqual(fallbackQueries("Bread"), []);
   assert.deepEqual(fallbackQueries("Head baker"), []);
   clearPhotoCache();
@@ -85,9 +85,29 @@ test("a long description that finds nothing is tried with its key words", async 
   const fetchImpl = async (url) => {
     const q = new URL(url).searchParams.get("q");
     asked.push(q);
-    return new Response(JSON.stringify({ results: q === "Fresh bread" ? [{ id: "x", url: "https://live.staticflickr.com/x.jpg", license: "cc0" }] : [] }), { status: 200 });
+    return new Response(JSON.stringify({ results: q === "Fresh bread" ? [{ id: "x", url: "https://live.staticflickr.com/x.jpg", license: "cc0", title: "Fresh breads", tags: [{ name: "bakery" }] }] : [] }), { status: 200 });
   };
   const found = await searchPhotos("Fresh bread on the counter", { config: {}, fetchImpl });
   assert.equal(found.length, 1);
   assert.deepEqual(asked, ["Fresh bread on the counter", "Fresh bread counter", "Fresh bread"]);
+});
+
+test("free photos must mention what was searched for", () => {
+  const viking = { title: "Viking warrior at Karak castle", tags: [{ name: "costume" }] };
+  const chai = { title: "Masala chai in clay cups", tags: [{ name: "tea" }] };
+  assert.equal(describes(viking, "karak chai"), false);
+  assert.equal(describes(chai, "chai clay cup"), true);
+  assert.equal(describes(chai, "chai"), true);
+  assert.equal(describes({ title: "" }, "the"), false);
+});
+
+test("after Openverse says too many requests, it isn't asked again for a while", async () => {
+  clearPhotoCache();
+  let asked = 0;
+  const fetchImpl = async () => { asked += 1; return new Response("{}", { status: 429 }); };
+  assert.deepEqual(await searchPhotos("Fresh bread on the counter", { config: {}, fetchImpl }), []);
+  const afterFirst = asked;
+  assert.deepEqual(await searchPhotos("Cafe interior wooden tables", { config: {}, fetchImpl }), []);
+  assert.equal(asked, afterFirst, "no more requests while resting");
+  clearPhotoCache();
 });

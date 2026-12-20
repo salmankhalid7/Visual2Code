@@ -80,6 +80,7 @@ export function editSystemPromptFor(parts) {
 
 You are now editing an existing project. Its current files are given to you.
 - Make only the change the user asks for. Keep everything else exactly as it is.
+- When the user asks to improve, restyle or redesign the look (or to apply the skills), the look of the whole site is the change: restyle every section boldly, following the skills, and keep the content, pages and features.
 - Return only the files you change or add, each in full, in the same <file> format.
 - To remove a file, write <delete path="…"/>. Never delete ${parts.keep.join(" or ")}.`;
 }
@@ -203,3 +204,20 @@ export function buildVisualCheckContent({ files, references, renders, runtimeErr
   });
   return content;
 }
+
+/**
+ * True when an edit asks for a better look overall ("make the UI better",
+ * "redesign it", "use these skills") rather than one specific change.
+ */
+export function isRedesignRequest(prompt) {
+  const text = String(prompt ?? "").toLowerCase();
+  return /\b(re-?design|revamp|restyle|overhaul|makeover|facelift)\b/.test(text)
+    || /\b(make|look|looks|looking)\b.{0,40}\b(better|nicer|premium|modern|professional|beautiful|prettier|stunning|polished|less generic|less ai|unique|fancy|elegant|classy)\b/.test(text)
+    || /\b(improve|upgrade|polish|refresh|enhance|elevate)\b.{0,30}\b(ui|ux|design|look|style|styling|site|website|page|layout|visuals?)\b/.test(text)
+    || /\b(ui|ux|design|look)\b.{0,30}\b(better|nicer|premium|modern|professional|beautiful)\b/.test(text)
+    || /\b(use|apply|follow)\b.{0,30}\bskills?\b/.test(text)
+    || /\bai[- ]?slop\b|\bgeneric\b/.test(text);
+}
+
+/** Added to a redesign request so the AI really changes the look. */
+export const REDESIGN_NOTE = `This is a redesign of the whole look. Apply the skills you were given to every section: a distinctive type pairing and scale, a deliberate colour palette, real layout variety (not the same centred block repeated), considered spacing, and motion where it helps. Don't stop at small tweaks: a visitor should see a clearly better, more distinctive site. Keep the business's content, pages, links and features.`;

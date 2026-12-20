@@ -13,9 +13,15 @@ import { logger } from "../lib/logger.js";
 // Openverse often takes 8-12 seconds.
 const TIMEOUT_MS = 20_000;
 const CACHE_MS = 10 * 60_000;
+// Pixabay asks that search answers be kept for 24 hours rather than asked again.
+const PIXABAY_CACHE_MS = 24 * 60 * 60_000;
 const cache = new Map();
+// Openverse said "too many requests": no searches there until this time.
+const OPENVERSE_REST_MS = 10 * 60_000;
+let openverseRestingUntil = 0;
 
 export function photoProvider(config = env) {
+  if (config.pixabayApiKey) return "pixabay";
   if (config.pexelsApiKey) return "pexels";
   if (config.unsplashAccessKey) return "unsplash";
   return "openverse";
@@ -40,6 +46,23 @@ function pexels(photo) {
     height: photo.height,
     alt: photo.alt || "",
     credit: { name: photo.photographer, link: photo.url, license: "Pexels License" },
+  };
+}
+
+// Pixabay's photo addresses expire and mustn't be linked to for good: a
+// photo used on a site is copied into the project (photoCopies.js), so
+// `copy: true`. Its search answers may be kept for a day.
+function pixabay(hit) {
+  return {
+    id: `pixabay:${hit.id}`,
+    source: "pixabay",
+    base: hit.largeImageURL,
+    thumb: hit.webformatURL || hit.previewURL,
+    width: hit.imageWidth ?? null,
+    height: hit.imageHeight ?? null,
+    alt: hit.tags || "",
+    credit: { name: hit.user || "Pixabay", link: hit.pageURL || "https://pixabay.com", license: "Pixabay Content License" },
+    copy: true,
   };
 }
 
@@ -92,11 +115,18 @@ async function getJson(url, headers, fetchImpl, retry = true) {
 
 const STOP_WORDS = new Set("a an the of on in at to for with and or by from our your my their its is are this that these those some photo photos image picture showing shot view close up closeup".split(" "));
 
-/** Shorter searches to try when a long description finds nothing: "Fresh bread on the counter" → "Fresh bread counter" → "Fresh bread" (never one word: "Head baker" isn't "Head"). */
+/** Shorter searches to try when a long description finds nothing: "Fresh bread on the counter" → "Fresh bread counter" → "Fresh bread" → "bread counter" (never one word: "Head baker" isn't "Head"). */
 export function fallbackQueries(query) {
   const words = query.split(/[\s,.;:!?/|()-]+/).filter((w) => w && !STOP_WORDS.has(w.toLowerCase()));
-  const tries = words.length >= 2 ? [words.join(" "), words.slice(0, 2).join(" ")] : [];
+  const tries = words.length >= 2 ? [words.join(" "), words.slice(0, 2).join(" "), words.slice(-2).join(" ")] : [];
   return [...new Set(tries.filter((t) => t && t.toLowerCase() !== query.toLowerCase()))];
+}
+
+/** True when an Openverse photo's title and tags mention every key word of the search (word starts, so "cups" matches "cup"). */
+export function describes(photo, query) {
+  const text = ` ${[photo.title, ...(photo.tags ?? []).map((tag) => tag?.name)].filter(Boolean).join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+  const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !STOP_WORDS.has(w));
+  return words.length > 0 && words.every((word) => text.includes(` ${word.slice(0, Math.max(3, Math.min(word.length - 1, 5)))}`));
 }
 
 /**
@@ -109,7 +139,7 @@ export async function searchPhotos(query, options = {}) {
   if (!q) return [];
   const first = await searchOnce(q, options);
   if (first.length || (options.page ?? 1) > 1) return first;
-  for (const shorter of fallbackQueries(q).slice(0, 2)) {
+  for (const shorter of fallbackQueries(q).slice(0, 3)) {
     const found = await searchOnce(shorter, options);
     if (found.length) return found;
   }
@@ -120,22 +150,35 @@ async function searchOnce(q, { orientation = "landscape", perPage = 15, page = 1
   const provider = photoProvider(config);
   const key = `${provider}|${orientation}|${perPage}|${page}|${q.toLowerCase()}`;
   const hit = cache.get(key);
-  if (hit && hit.at > Date.now() - CACHE_MS) return hit.photos;
+  if (hit && hit.at > Date.now() - (provider === "pixabay" ? PIXABAY_CACHE_MS : CACHE_MS)) return hit.photos;
 
   let photos = [];
   try {
-    if (provider === "pexels") {
+    if (provider === "pixabay") {
+      const url = `https://pixabay.com/api/?${new URLSearchParams({ key: config.pixabayApiKey, q, image_type: "photo", orientation: orientation === "portrait" ? "vertical" : orientation === "landscape" ? "horizontal" : "all", safesearch: "true", per_page: String(Math.max(3, Math.min(200, perPage))), page: String(page) })}`;
+      photos = ((await getJson(url, {}, fetchImpl)).hits ?? []).filter((hit) => /^https:\/\//.test(hit.largeImageURL ?? "")).map(pixabay);
+    } else if (provider === "pexels") {
       const url = `https://api.pexels.com/v1/search?${new URLSearchParams({ query: q, per_page: String(perPage), page: String(page), orientation })}`;
       photos = (await getJson(url, { Authorization: config.pexelsApiKey }, fetchImpl)).photos.map(pexels);
     } else if (provider === "unsplash") {
       const url = `https://api.unsplash.com/search/photos?${new URLSearchParams({ query: q, per_page: String(perPage), page: String(page), orientation: orientation === "square" ? "squarish" : orientation, content_filter: "high" })}`;
       photos = (await getJson(url, { Authorization: `Client-ID ${config.unsplashAccessKey}`, "Accept-Version": "v1" }, fetchImpl)).results.map(unsplash);
     } else {
+      // Openverse limits callers without a key: after a "too many requests",
+      // don't ask again for a while (each refusal only adds to the wait).
+      if (Date.now() < openverseRestingUntil) return [];
       // No shape filter: Openverse has far fewer photos, and the site crops them to fit.
       const url = `https://api.openverse.org/v1/images/?${new URLSearchParams({ q, license: "cc0,pdm", source: "flickr,wikimedia", category: "photograph", mature: "false", page_size: String(perPage), page: String(page) })}`;
-      photos = (await getJson(url, {}, fetchImpl)).results.filter((p) => /^https:\/\//.test(p.url ?? "")).map(openverse);
+      // Openverse matches loosely ("karak chai" finds a Viking at Karak
+      // castle): keep only photos whose title or tags have every search word.
+      photos = (await getJson(url, {}, fetchImpl)).results.filter((p) => /^https:\/\//.test(p.url ?? "") && describes(p, q)).map(openverse);
     }
   } catch (error) {
+    if (provider === "openverse" && error?.status === 429) {
+      openverseRestingUntil = Date.now() + OPENVERSE_REST_MS;
+      logger.warn("Free photo search is limiting requests; pausing it. Set PEXELS_API_KEY for reliable photos.", { component: "photos", provider });
+      return [];
+    }
     logger.warn("Photo search failed", { component: "photos", provider, error });
     return [];
   }
@@ -152,4 +195,5 @@ export function reportPhotoUse(photo, { config = env, fetchImpl = fetch } = {}) 
 
 export function clearPhotoCache() {
   cache.clear();
+  openverseRestingUntil = 0;
 }

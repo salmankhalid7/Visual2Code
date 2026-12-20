@@ -15,6 +15,7 @@ import {
   duplicateProject,
   cancelGeneration,
   getJob,
+  getJobDrafts,
   getProject,
   getVersion,
   downloadVersionZip,
@@ -187,6 +188,25 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const isReadOnly = useCallback((path: string) => !isEditableFile(path, stack), [stack]);
   const original = useMemo(() => toMap(current), [current]);
   const files = useMemo(() => (current ? { ...original, ...drafts } : null), [current, original, drafts]);
+
+  // Live preview while the AI works: the files it has finished so far, laid
+  // over the current version, so the page changes on screen as it's written.
+  const [liveCode, setLiveCode] = useState<{ jobId: string; rev: number; files: Record<string, string> } | null>(null);
+  const liveRev = job?.live?.rev ?? 0;
+  const liveJobId = job?.id ?? null;
+  useEffect(() => {
+    if (!liveJobId || liveRev === 0) return;
+    let active = true;
+    getJobDrafts(liveJobId).then(
+      (next) => active && next.rev > 0 && setLiveCode((now) => (now?.jobId === liveJobId && now.rev >= next.rev ? now : { jobId: liveJobId, ...next })),
+      () => {},
+    );
+    return () => { active = false; };
+  }, [liveJobId, liveRev]);
+  const liveFiles = liveCode && liveCode.jobId === liveJobId && Object.keys(liveCode.files).length > 0 ? liveCode.files : null;
+  const previewFiles = useMemo(() => (liveFiles ? { ...(files ?? {}), ...liveFiles } : files), [files, liveFiles]);
+  const writing = job?.live?.files.find((file) => !file.done)?.path.split("/").pop();
+  const liveNote = job ? (writing ? `Live: the AI is writing ${writing}` : liveFiles ? "Live: the AI is updating your site" : null) : null;
   const modified = useMemo(
     () => new Set(Object.keys(drafts).filter((path) => drafts[path] !== original[path])),
     [drafts, original],
@@ -333,10 +353,14 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     let cancelled = false;
     const finish = async (outcome: "completed" | "failed" | "cancelled", message?: string | null) => {
       clearInterval(timer);
-      setJob(null);
-      setWatching(false);
       if (outcome === "failed") setError(message ?? "Generation failed");
-      await refresh(outcome === "completed");
+      // Load the new version before the live view goes, so the page doesn't jump back to the old one.
+      try {
+        await refresh(outcome === "completed");
+      } finally {
+        setJob(null);
+        setWatching(false);
+      }
     };
     const timer = setInterval(async () => {
       try {
@@ -820,7 +844,8 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           )}
           <div className="min-h-0 flex-1">
           <Preview
-            files={files}
+            files={previewFiles}
+            live={liveNote}
             autoEdit
             onShowCode={(file, line) => {
               setMode("code");
@@ -847,7 +872,17 @@ function WorkspaceView({ projectId }: { projectId: string }) {
                   return asset.fileName ? `/assets/${asset.fileName}` : (asset.url ?? "");
                 },
                 search: async (query, size) => (await searchStockPhotos(projectId, query, size)).photos,
-                used: (photo) => void recordPhotoUse(projectId, photo).catch(() => undefined),
+                used: async (photo) => {
+                  try {
+                    const result = await recordPhotoUse(projectId, photo);
+                    // A copied photo is now one of the project's files: the preview needs it.
+                    const asset = result.asset;
+                    if (asset) setProject((p) => (p ? { ...p, assets: [...p.assets.filter((a) => a.id !== asset.id), asset] } : p));
+                    return result.url;
+                  } catch {
+                    return null;
+                  }
+                },
               } : undefined,
               brandColors,
               save: canEdit ? { dirty, saving, onSave: () => void save() } : undefined,

@@ -8,6 +8,8 @@ import { providerForJob } from "../ai/resolve.js";
 import { loadCredentialKey } from "../ai/credentials.js";
 import { GenerationCancelledError, permanentProviderError } from "../ai/errors.js";
 import { createLiveTracker } from "../generation/liveTracker.js";
+import { saveLiveDrafts } from "../generation/liveDrafts.js";
+import { fillPlaceholderFiles, projectPhotoCopier, savePhotoCredits } from "../photos/photoService.js";
 import { findBrowser, renderProject } from "../generation/renderPreview.js";
 import { cleanAiSuggestion, seoSettingsOf } from "../seo/seoSettings.js";
 import { collectPageFacts, scoreAudit } from "../seo/audit.js";
@@ -143,6 +145,9 @@ function startJobMonitor(recordId, live, controller) {
     busy = true;
     try {
       const snapshot = live.takeIfChanged();
+      // The finished files' code, for the live preview (Redis, not the database).
+      const drafts = live.takeDraftsIfChanged();
+      if (drafts) await saveLiveDrafts(recordId, drafts).catch((error) => log.warn("Could not save the live preview", { jobId: recordId, error: error?.message }));
       const row = snapshot
         ? await prisma.generationJob.update({ where: { id: recordId }, data: { live: snapshot }, select: { cancelRequestedAt: true } })
         : await prisma.generationJob.findUnique({ where: { id: recordId }, select: { cancelRequestedAt: true } });
@@ -162,6 +167,8 @@ function startJobMonitor(recordId, live, controller) {
     stop() {
       stopped ??= (async () => {
         clearInterval(timer);
+        const drafts = live.takeDraftsIfChanged();
+        if (drafts) await saveLiveDrafts(recordId, drafts).catch(() => {});
         const snapshot = live.takeIfChanged();
         if (snapshot) {
           await prisma.generationJob.update({ where: { id: recordId }, data: { live: snapshot } }).catch(() => {});
@@ -194,7 +201,10 @@ async function markCancelled(record) {
 }
 
 // Job progress per pipeline stage; the UI turns these into words (ChatPanel stageFor).
-const STAGE_PROGRESS = { choosing: 15, planning: 20, generating: 25, continuing: 55, checking: 80, repairing: 83, polishing: 84, comparing: 86 };
+const STAGE_PROGRESS = { choosing: 15, planning: 20, generating: 25, continuing: 55, checking: 80, repairing: 83, polishing: 84, comparing: 86, photos: 88 };
+
+// Real photos for placeholders: at most this long, then the rest stay placeholders.
+const PHOTO_TIME_MS = 45_000;
 
 let browserPath;
 /**
@@ -438,8 +448,24 @@ async function processProjectJob(job, record, provider) {
     usage: result.usage,
     ...result.pipeline,
   });
-  const files = result.files;
+  let files = result.files;
   const changes = result.changes;
+
+  // Real photos instead of placeholder boxes (src/photos/photoService.js),
+  // so the site shows pictures straight away. Off for projects that turned
+  // it off, for side-by-side comparisons and for the test AI (no network).
+  let photos = null;
+  if (record.type !== "comparison" && provider.name !== "mock" && project.settings?.autoPhotos !== false) {
+    try {
+      await setProgress(job, record.id, STAGE_PROGRESS.photos);
+      const filled = await fillPlaceholderFiles(files, { deadline: Date.now() + PHOTO_TIME_MS, copy: projectPhotoCopier(record.projectId, record.userId) });
+      if (filled.replaced) files = filled.files;
+      photos = { added: filled.replaced, left: filled.skipped.length, credits: filled.credits };
+      if (filled.replaced || filled.skipped.length) log.info("Photos added", { jobId: record.id, added: filled.replaced, left: filled.skipped.length });
+    } catch (error) {
+      log.warn("Couldn't add photos", { jobId: record.id, error: error?.message });
+    }
+  }
 
   await setProgress(job, record.id, 90);
   const meta = {
@@ -461,6 +487,7 @@ async function processProjectJob(job, record, provider) {
     ...(skills.length ? { skills: skills.map((skill) => ({ name: skill.name, title: skill.title, oneBuild: skill.oneBuild, ...(skill.auto ? { auto: true } : {}) })) } : {}),
     ...(components.installed.length ? { components: components.installed.map((c) => ({ id: c.id, title: c.title, library: c.library })) } : {}),
     ...(plan.why ? { planned: plan.why } : {}),
+    ...(photos && (photos.added || photos.left) ? { photos: { added: photos.added, left: photos.left } } : {}),
     // "Try it": a build that applies one skill, to compare with the version before.
     ...(tried ? { trial: { skillId: tried.id, name: tried.name, title: tried.title, beforeVersionId: baseVersionId ?? null } } : {}),
     ...(stackChoice ? { stackChosenBy: "ai" } : {}),
@@ -483,6 +510,8 @@ async function processProjectJob(job, record, provider) {
     meta,
     files,
   });
+
+  if (photos?.credits.length) await savePhotoCredits(record.projectId, photos.credits).catch((error) => log.warn("Couldn't save photo credits", { jobId: record.id, error: error?.message }));
 
   const completed = await completeJob(job, record.id, {
     projectId: record.projectId,

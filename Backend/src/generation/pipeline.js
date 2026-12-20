@@ -8,6 +8,8 @@ import {
   buildVisualCheckContent,
   continuationInstructions,
   editSystemPromptFor,
+  isRedesignRequest,
+  REDESIGN_NOTE,
   repairInstructions,
   systemPromptFor,
 } from "./prompt.js";
@@ -126,8 +128,10 @@ export async function runGeneration({
 
   // 1. The first answer.
   await onStage("generating");
+  // "Make it better" / "use the skills": a redesign of the whole look, not a tweak.
+  const redesign = Boolean(base) && isRedesignRequest(prompt);
   let output = await call("generate", base
-    ? { system: EDIT_SYSTEM, content: buildEditContent({ files: base.source, images, instructions: prompt }) }
+    ? { system: EDIT_SYSTEM, content: buildEditContent({ files: base.source, images, instructions: redesign ? `${prompt}\n\n${REDESIGN_NOTE}` : prompt }) }
     : { system: SYSTEM, content: buildGenerationContent({ images, instructions: prompt }) });
   let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated });
   // The AI's SEO suggestions for a new page (prompt.js asks for a <seo> block).
@@ -191,11 +195,12 @@ export async function runGeneration({
     );
   }
 
-  // 4b. Slop check (new sites designed from words, not copied from images):
+  // 4b. Slop check (new sites designed from words, not copied from images,
+  //     and redesigns of existing ones):
   //     generic-AI tells get one polish pass. Like the visual check, a polish
   //     that doesn't build never fails the run: the working version is kept.
   let polish = "off";
-  if (!base && images.length === 0 && polishSlop) {
+  if ((!base || redesign) && images.length === 0 && polishSlop) {
     const found = findSlop(source);
     polish = found.length ? "kept" : "clean";
     if (found.length) {
@@ -256,7 +261,7 @@ export async function runGeneration({
     changes: describeChanges(initial.source, source),
     model: calls.at(-1)?.model ?? provider.model,
     usage,
-    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck, polish },
+    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck, polish, redesign },
     seo,
   };
 }

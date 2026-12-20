@@ -113,7 +113,8 @@ type Props = {
   media?: {
     upload: (file: File) => Promise<string>;
     search: (query: string, size: { width: number | null; height: number | null }) => Promise<StockPhoto[]>;
-    used: (photo: StockPhoto) => void;
+    /** Credits a picked photo; for one that must be copied (Pixabay), returns the project copy's address. */
+    used: (photo: StockPhoto) => Promise<string | null>;
   };
   brandColors: string[];
   /** The site's pages, offered for links. */
@@ -517,7 +518,7 @@ function ImageSection({ element, images, resolveImage, media, onEdit, disabled }
   const [tab, setTab] = useState<"free" | "mine">("free");
   const [query, setQuery] = useState(alt ?? "");
   const [photos, setPhotos] = useState<StockPhoto[] | null>(null);
-  const [busy, setBusy] = useState<"upload" | "search" | null>(null);
+  const [busy, setBusy] = useState<"upload" | "search" | "copy" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const computed = src === null;
 
@@ -536,6 +537,26 @@ function ImageSection({ element, images, resolveImage, media, onEdit, disabled }
       applyImage(await media.upload(file), file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " "));
     } catch (err) {
       setProblem(err instanceof Error ? err.message : "Couldn't upload that photo");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function pick(photo: StockPhoto) {
+    if (!media) return;
+    const description = photo.alt || query.trim();
+    if (photo.source !== "pixabay") {
+      applyImage(photo.url, description);
+      void media.used(photo);
+      return;
+    }
+    // Pixabay photos are copied into the project first; the page uses the copy.
+    setBusy("copy");
+    setProblem(null);
+    try {
+      const url = await media.used(photo);
+      if (url) applyImage(url, description);
+      else setProblem("Couldn't add that photo. Try another one.");
     } finally {
       setBusy(null);
     }
@@ -600,12 +621,9 @@ function ImageSection({ element, images, resolveImage, media, onEdit, disabled }
                     <button
                       key={photo.id}
                       type="button"
-                      disabled={disabled}
+                      disabled={disabled || busy === "copy"}
                       title={`${photo.alt || "Photo"}, by ${photo.credit.name}`}
-                      onClick={() => {
-                        applyImage(photo.url, photo.alt || query.trim());
-                        media.used(photo);
-                      }}
+                      onClick={() => void pick(photo)}
                       className="aspect-square overflow-hidden rounded border border-zinc-200 hover:ring-2 hover:ring-blue-600 disabled:opacity-40 dark:border-zinc-800"
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element -- stock photo thumbnail */}
@@ -614,7 +632,7 @@ function ImageSection({ element, images, resolveImage, media, onEdit, disabled }
                   ))}
                 </div>
               )}
-              {photos && photos.length > 0 && <p className="text-[11px] text-zinc-500">Free to use; the photographer is credited automatically.</p>}
+              {photos && photos.length > 0 && <p className="text-[11px] text-zinc-500">{busy === "copy" ? "Adding the photo to your site…" : "Free to use; the photographer is credited automatically."}</p>}
             </div>
           ) : images.length === 0 ? (
             <p className="text-xs text-zinc-500">Nothing uploaded yet. Upload a photo above.</p>

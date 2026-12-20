@@ -337,9 +337,11 @@ export function readEnv(source = process.env) {
     // these, messages are only in the project's Inbox.
     resendApiKey: readString(source, "RESEND_API_KEY", undefined),
     formEmailFrom: readString(source, "FORM_EMAIL_FROM", undefined),
-    // Real photos for sites (src/photos/): Pexels or Unsplash with a key, else Openverse (free, no key).
     // Visitor stats (src/stats/): the secret behind the daily visitor hashes (default: derived from CLERK_SECRET_KEY).
     statsSecret: readString(source, "STATS_SECRET", undefined),
+    // Real photos for sites (src/photos/): Pixabay, Pexels or Unsplash with a
+    // key (Pixabay's are copied into the project), else Openverse (free, no key).
+    pixabayApiKey: readString(source, "PIXABAY_API_KEY", undefined),
     pexelsApiKey: readString(source, "PEXELS_API_KEY", undefined),
     unsplashAccessKey: readString(source, "UNSPLASH_ACCESS_KEY", undefined),
 

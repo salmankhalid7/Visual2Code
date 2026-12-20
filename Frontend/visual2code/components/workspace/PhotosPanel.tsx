@@ -7,7 +7,7 @@ import {
 } from "@/lib/api";
 
 const small = "rounded-md border border-zinc-300 px-2 py-1 text-xs hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800";
-const SOURCE: Record<PhotoProvider, string> = { pexels: "Pexels", unsplash: "Unsplash", openverse: "Openverse (public domain)" };
+const SOURCE: Record<PhotoProvider, string> = { pixabay: "Pixabay", pexels: "Pexels", unsplash: "Unsplash", openverse: "Openverse (public domain)" };
 
 /**
  * Real photos instead of placeholders: swap them all in one click, or pick
@@ -101,7 +101,7 @@ export function PhotosPanel({ projectId, versionId, canEdit, blockedReason, onNe
           <>
             <p className="text-zinc-600 dark:text-zinc-400">
               Free stock photos from {SOURCE[provider]}. Each change is saved as a new version, so you can always go back.
-              {provider === "openverse" && " Searches are slower and the choice is smaller; with a free Pexels key set up, photos are better and faster."}
+              {provider === "openverse" && " Searches are slower and the choice is smaller; with a free Pixabay key set up, photos are better and faster."}
             </p>
             {images === null && !error && <p className="text-zinc-500">Looking for images…</p>}
             {images && images.length === 0 && <p className="text-zinc-500">This version has no images yet.</p>}

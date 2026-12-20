@@ -164,7 +164,10 @@ function escapeStyle(css: string): string {
   return css.replace(/<\/style/gi, "<\\/style");
 }
 
-export function buildPreviewHtml(files: Record<string, string>, route = "/"): PreviewBuild {
+/** live: a build still being written: missing files show as "being written" boxes and errors stay quiet. */
+export type PreviewOptions = { live?: boolean };
+
+export function buildPreviewHtml(files: Record<string, string>, route = "/", { live = false }: PreviewOptions = {}): PreviewBuild {
   // Sites with several pages run inside a MemoryRouter that starts on
   // `route` (main.jsx's BrowserRouter would read the preview's own address).
   const usesRouter = Object.entries(files).some(([path, content]) => path.startsWith("src/") && /from\s+["']react-router["']/.test(content));
@@ -217,7 +220,10 @@ ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(h
 <body>
 <div id="root"></div>
 <script type="module">
+const LIVE = ${live ? "true" : "false"};
 const report = (message) => {
+  // While the AI is still writing, a missing piece isn't an error yet.
+  if (LIVE) { console.warn(message); return; }
   let box = document.getElementById("v2c-error");
   if (!box) { box = document.createElement("pre"); box.id = "v2c-error"; document.body.appendChild(box); }
   box.textContent = message;
@@ -273,8 +279,12 @@ if (compileErrors.length) {
       for (const candidate of [base, base + ".jsx", base + ".js", base + "/index.jsx", base + "/index.js"]) {
         if (candidate in sources) return { path: candidate };
       }
+      if (LIVE) return { pending: spec };
       throw new Error('Cannot find "' + spec + '" imported by ' + from);
     };
+    // A file the AI hasn't written yet (live builds only): every export is a "being written" box.
+    const Pending = () => React.createElement("div", { style: { margin: "12px", padding: "28px 16px", border: "2px dashed #c4b5fd", borderRadius: "14px", background: "#faf5ff", color: "#7c3aed", font: "500 13px/1.4 system-ui, sans-serif", textAlign: "center" } }, "✦ The AI is writing this part…");
+    const pendingModule = new Proxy({ __esModule: true, default: Pending }, { get: (target, key) => (key in target ? target[key] : Pending) });
     const load = (path) => {
       if (cache[path]) return cache[path].exports;
       const module = { exports: {} };
@@ -283,6 +293,7 @@ if (compileErrors.length) {
         const target = resolve(path, spec);
         if (target.external) return target.external;
         if (target.css) return {};
+        if (target.pending) return pendingModule;
         return load(target.path);
       };
       new Function("require", "module", "exports", sources[path] + "\\n//# sourceURL=" + path)(require, module, module.exports);
@@ -296,7 +307,7 @@ if (compileErrors.length) {
       render() { return this.state.error ? null : this.props.children; }
     }
 
-    const App = load("src/App.jsx").default;
+    const App = LIVE && !("src/App.jsx" in sources) ? Pending : load("src/App.jsx").default;
     if (typeof App !== "function") throw new Error("src/App.jsx must default-export a component");
     const app = ReactRouter
       ? React.createElement(ReactRouter.MemoryRouter, { initialEntries: [${embedJson(route)}] }, React.createElement(App))
@@ -529,22 +540,22 @@ export function routeLabel(route: string): string {
 }
 
 /** The preview document for a project of `stack`, showing the page at `route`. */
-export function buildStackPreview(files: Record<string, string>, stack: string, route = "/"): PreviewBuild {
+export function buildStackPreview(files: Record<string, string>, stack: string, route = "/", options: PreviewOptions = {}): PreviewBuild {
   if (stack === "html") return buildHtmlPreview(files, route === "/" ? "index.html" : route.replace(/^\//, ""));
-  return buildPreviewHtml(files, route);
+  return buildPreviewHtml(files, route, options);
 }
 
 /**
  * Like buildStackPreview, for every stack: Vue's compiler is large, so it
  * loads (once) only when a Vue project is previewed.
  */
-export async function buildStackPreviewAsync(files: Record<string, string>, stack: string, route = "/"): Promise<PreviewBuild> {
-  const build = await buildStackPreviewWithoutServer(files, stack, route);
+export async function buildStackPreviewAsync(files: Record<string, string>, stack: string, route = "/", options: PreviewOptions = {}): Promise<PreviewBuild> {
+  const build = await buildStackPreviewWithoutServer(files, stack, route, options);
   // A project with a server (server/routes.js) gets its API inside the page.
   return { ...build, html: withPreviewApi(build.html, files) };
 }
 
-async function buildStackPreviewWithoutServer(files: Record<string, string>, stack: string, route: string): Promise<PreviewBuild> {
+async function buildStackPreviewWithoutServer(files: Record<string, string>, stack: string, route: string, options: PreviewOptions): Promise<PreviewBuild> {
   if (stack === "vue") {
     const { buildVuePreview } = await import("./vuePreview");
     return buildVuePreview(files, route);
@@ -553,5 +564,5 @@ async function buildStackPreviewWithoutServer(files: Record<string, string>, sta
     const { buildAngularPreview } = await import("./angularPreview");
     return buildAngularPreview(files, route);
   }
-  return buildStackPreview(files, stack, route);
+  return buildStackPreview(files, stack, route, options);
 }

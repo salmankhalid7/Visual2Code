@@ -77,3 +77,13 @@ test("a polish that breaks the build is dropped; edits and copies of pictures ar
   assert.equal(edited.pipeline.polish, "off");
   assert.equal(edit.requests.length, 1);
 });
+
+test("a redesign of an existing site gets the full restyle note and a polish pass", async () => {
+  const ai = scripted(asFile("src/App.jsx", SLOP["src/App.jsx"]), asFile("src/App.jsx", CLEAN["src/App.jsx"]));
+  const result = await runGeneration({ provider: ai.provider, base: { source: CLEAN }, images: [], prompt: "use these skills and make the UI better" });
+  assert.match(ai.requests[0].content.at(-1).text, /redesign of the whole look/);
+  assert.equal(ai.requests.length, 2);
+  assert.match(result.pipeline.polish, /^polished: /);
+  assert.equal(result.pipeline.redesign, true);
+  assert.match(result.files["src/App.jsx"], /Sourdough baked/);
+});

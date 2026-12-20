@@ -33,7 +33,8 @@ export type VisualEditing = {
   media?: {
     upload: (file: File) => Promise<string>;
     search: (query: string, size: { width: number | null; height: number | null }) => Promise<StockPhoto[]>;
-    used: (photo: StockPhoto) => void;
+    /** Credits a picked photo; for one that must be copied (Pixabay), returns the project copy's address. */
+    used: (photo: StockPhoto) => Promise<string | null>;
   };
   /** The brand kit's colours, offered first in the colour controls. */
   brandColors?: string[];
@@ -89,7 +90,10 @@ type Viewport = keyof typeof VIEWPORTS;
  * In edit mode it's a visual editor: click, type, drag, resize, add and
  * arrange things on the page, and every change is written into the code.
  */
-export function Preview({ files, stack = "react", assets = [], editing, comments, autoEdit = false, onShowCode }: {
+// How long a new page may take to say it's drawn before it's shown anyway.
+const BACK_PAGE_WAIT_MS = 6000;
+
+export function Preview({ files, stack = "react", assets = [], editing, comments, autoEdit = false, onShowCode, live = null }: {
   files: Record<string, string> | null;
   stack?: string;
   /** The project's site files (logo, fonts…), shown where the code uses /assets/<name>. */
@@ -102,6 +106,8 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   autoEdit?: boolean;
   /** "View in code": open the element's file at its line. */
   onShowCode?: (file: string, line: number) => void;
+  /** While the AI is writing: what it's doing ("Writing Hero.jsx"). The page redraws as each file is finished. */
+  live?: string | null;
 }) {
   const [debounced, setDebounced] = useState(files);
   const [viewport, setViewport] = useState<Viewport>("desktop");
@@ -119,7 +125,8 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [extraIds, setExtraIds] = useState<string[]>([]);
   const [editError, setEditError] = useState<string | null>(null);
-  const editing_ = canVisualEdit && editMode && parserFor === stack;
+  // Editing pauses while the AI rewrites the page live.
+  const editing_ = canVisualEdit && editMode && parserFor === stack && !live;
   const editOn = canVisualEdit && editMode;
   // Undo/redo of visual edits, the element to select once an edit lands,
   // typing in the page, which inspector section to open, and short notes.
@@ -233,17 +240,19 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   // Built asynchronously (a Vue project first loads Vue's compiler). The
   // last build stays on screen until the next one is ready.
   const [built, setBuilt] = useState<PreviewBuild | null>(null);
+  const isLive = Boolean(live);
   useEffect(() => {
     if (!debounced) return;
     let active = true;
     // In edit mode the page is built from a copy whose elements carry ids.
     const source = editing_ && isEditStack(stack) ? instrument(debounced, analyse(debounced, stack)) : debounced;
-    buildStackPreviewAsync(source, stack, shownRoute).then(
-      (result) => active && setBuilt(editing_ ? { ...result, html: withEditMode(result.html) } : result),
+    buildStackPreviewAsync(source, stack, shownRoute, { live: isLive }).then(
+      // A live step that doesn't compile yet keeps the last page on screen.
+      (result) => active && !(isLive && result.errors.length) && setBuilt(editing_ ? { ...result, html: withEditMode(result.html) } : result),
       (error) => active && setBuilt({ html: `<pre style="color:#991b1b;padding:16px">${String(error?.message ?? error).replace(/</g, "&lt;")}</pre>`, errors: [String(error)] }),
     );
     return () => { active = false; };
-  }, [debounced, stack, shownRoute, editing_]);
+  }, [debounced, stack, shownRoute, editing_, isLive]);
   const hasComments = Boolean(comments);
   // The latest handlers, for the message listener below.
   const commentsRef = useRef(comments);
@@ -285,8 +294,10 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     };
     sync();
     setTimeout(sync, 60);
+    // Swapped in when the page says it has drawn ("ready", below), or after
+    // a while anyway: the file loading isn't the site being drawn yet.
     if (swapTimer.current) clearTimeout(swapTimer.current);
-    swapTimer.current = setTimeout(() => setFront(page), 180);
+    swapTimer.current = setTimeout(() => setFront(page), BACK_PAGE_WAIT_MS);
   };
 
   // A loaded build posts "ready" (clearing the error) or "error"; no reset needed here.
@@ -298,6 +309,11 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
       if (event.source === backRef.current?.contentWindow && data?.source === "v2c-preview" && (data.type === "error" || data.type === "ready")) {
         if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
         else setRuntimeError(null);
+        const page = loadingRef.current;
+        if (page) {
+          if (swapTimer.current) clearTimeout(swapTimer.current);
+          swapTimer.current = setTimeout(() => setFront(page), 120);
+        }
         return;
       }
       if (event.source !== frameRef.current?.contentWindow) return;
@@ -897,6 +913,12 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         </p>
       )}
       <div className="relative min-h-0 flex-1 overflow-auto bg-zinc-100 dark:bg-zinc-950">
+        {live && (
+          <p role="status" className="pointer-events-none sticky top-2 z-30 mx-auto -mb-8 flex w-fit items-center gap-2 rounded-full bg-violet-600 px-3 py-1 text-xs font-medium text-white shadow-lg">
+            <span className="size-2 animate-pulse rounded-full bg-white" aria-hidden />
+            {live}
+          </p>
+        )}
         {shown ? (
           (loading ? [shown, loading] : [shown]).map((page) => (
             <iframe

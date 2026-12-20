@@ -168,7 +168,8 @@ export type Job = {
   progress: number;
   error: string | null;
   /** What the AI is doing right now: the files it is writing and has written. */
-  live?: { stage: string; chars: number; files: LiveFile[] } | null;
+  /** rev: goes up each time the AI finishes a file (then getJobDrafts has its code). */
+  live?: { stage: string; chars: number; files: LiveFile[]; rev?: number } | null;
   /** Cancel was pressed; the AI call stops within about a second. */
   cancelRequested?: boolean;
 };
@@ -326,6 +327,11 @@ export async function startGeneration(
 
 export async function getJob(jobId: string): Promise<Job> {
   return (await apiFetch<Data<Job>>(`/jobs/generation/${jobId}`)).data;
+}
+
+/** The code of the files a running build has finished so far, for the live preview. */
+export async function getJobDrafts(jobId: string): Promise<{ rev: number; files: Record<string, string> }> {
+  return (await apiFetch<Data<{ rev: number; files: Record<string, string> }>>(`/jobs/generation/${jobId}/drafts`)).data;
 }
 
 export type BusinessType = "website" | "organization" | "local_business" | "product" | "blog" | "portfolio";
