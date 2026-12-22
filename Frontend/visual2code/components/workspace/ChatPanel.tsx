@@ -8,6 +8,8 @@ import { AiPicker } from "./AiPicker";
 
 /** A picture or PDF for the next request. `assetId`: already saved (a captured website). */
 export type Attachment = { file: File; label: string; url: string; assetId?: string; source?: string };
+/** What attached pictures are for: copy the design, or only borrow its feel. */
+export type ReferenceUse = "copy" | "feel";
 
 const isPdfFile = (file: File) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 
@@ -96,6 +98,7 @@ export function ChatPanel({
   onSelectVersion,
   onCancel,
   onCaptureWebsite,
+  onFindDribbble,
   onImportFigma,
   onStartFromBusiness,
   skills = null,
@@ -107,12 +110,14 @@ export function ChatPanel({
   job: Job | null;
   blockedReason: string | null;
   /** Resolves to whether the request was accepted; errors are shown by the caller. */
-  onSend: (prompt: string, attachments: Attachment[], ai: AiChoice | null, skillIds: string[]) => Promise<boolean>;
+  onSend: (prompt: string, attachments: Attachment[], ai: AiChoice | null, skillIds: string[], referenceUse: ReferenceUse) => Promise<boolean>;
   onSelectVersion: (id: string) => void;
   /** Stops the running generation; absent for people who can't edit. */
   onCancel?: () => Promise<void>;
   /** "Start from a website": captures the page and returns its pictures. */
   onCaptureWebsite?: (url: string) => Promise<Attachment[]>;
+  /** "Find designs": picks designs from Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and galleries for the kind of site described. */
+  onFindDribbble?: (prompt: string) => Promise<Attachment[]>;
   /** "From Figma": imports a frame link (a token the first time) and returns its pictures. */
   onImportFigma?: (url: string, token: string | null) => Promise<Attachment[]>;
   /** Opens "Start from your business" (a whole site from a few questions), for a project with no site yet. */
@@ -129,11 +134,34 @@ export function ChatPanel({
   const [pickingSkill, setPickingSkill] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [referenceUse, setReferenceUse] = useState<ReferenceUse>("copy");
+  const hasPictures = attachments.some((a) => !isPdfFile(a.file));
+  const feel = hasPictures && referenceUse === "feel";
   const [sending, setSending] = useState(false);
   // "From a website": the address box, while open.
   const [siteUrl, setSiteUrl] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
+  // "From Dribbble": what to search for, while the box is open.
+  const [dribbbleQuery, setDribbbleQuery] = useState<string | null>(null);
+  const [searchingDribbble, setSearchingDribbble] = useState(false);
+  const [dribbbleError, setDribbbleError] = useState<string | null>(null);
+
+  async function findDribbble(event?: React.SyntheticEvent) {
+    event?.preventDefault();
+    if (!onFindDribbble || !dribbbleQuery?.trim() || searchingDribbble) return;
+    setSearchingDribbble(true);
+    setDribbbleError(null);
+    try {
+      const pictures = await onFindDribbble(dribbbleQuery.trim());
+      setAttachments((current) => [...current, ...pictures].slice(0, MAX_ATTACHMENTS));
+      setDribbbleQuery(null);
+    } catch (err) {
+      setDribbbleError(err instanceof Error ? err.message : "Couldn't find designs");
+    } finally {
+      setSearchingDribbble(false);
+    }
+  }
   // Which AI runs the next generation (null: the server default).
   const [ai, setAi] = useState<AiChoice | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -183,7 +211,7 @@ export function ChatPanel({
     }
   }
 
-  const canSend = !sending && !capturing && !job && !blockedReason &&
+  const canSend = !sending && !capturing && !searchingDribbble && !job && !blockedReason &&
     (isEdit ? prompt.trim().length > 0 : prompt.trim().length > 0 || attachments.length > 0);
 
   async function submit(event: React.FormEvent) {
@@ -193,7 +221,7 @@ export function ChatPanel({
     try {
       // On failure keep the prompt and images so the user can retry.
       const library = new Set(skills?.skills.map((skill) => skill.id) ?? []);
-      if (!(await onSend(prompt.trim(), attachments, ai, oneBuild.filter((id) => library.has(id))))) return;
+      if (!(await onSend(prompt.trim(), attachments, ai, oneBuild.filter((id) => library.has(id)), feel ? "feel" : "copy"))) return;
       attachments.forEach((a) => URL.revokeObjectURL(a.url));
       setAttachments([]);
       setPrompt("");
@@ -329,6 +357,29 @@ export function ChatPanel({
             ))}
           </ul>
         )}
+        {hasPictures && (
+          <div className="space-y-1">
+            <div role="radiogroup" aria-label="What the pictures are for" className="grid grid-cols-2 gap-1 rounded-md bg-zinc-100 p-0.5 text-xs dark:bg-zinc-900">
+              {([["copy", "Copy this design"], ["feel", "Borrow the feel"]] as const).map(([value, text]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={referenceUse === value}
+                  onClick={() => setReferenceUse(value)}
+                  className={`rounded px-2 py-1 ${referenceUse === value ? "bg-white font-medium shadow-sm dark:bg-zinc-700" : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400"}`}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-zinc-500">
+              {feel
+                ? "Keeps the look (layout, colours and fonts) and changes only the text, photos and logo to yours. Say what your business is below, or leave it empty."
+                : "Rebuilds the picture as closely as it can."}
+            </p>
+          </div>
+        )}
         {siteUrl !== null && (
           <div className="space-y-1 rounded-md border border-zinc-200 p-2 dark:border-zinc-800">
             <label htmlFor="site-url" className="block text-xs font-medium">Website address</label>
@@ -357,6 +408,33 @@ export function ChatPanel({
             {captureError && <p role="alert" className="text-xs text-red-600">{captureError}</p>}
           </div>
         )}
+        {dribbbleQuery !== null && (
+          <div className="space-y-1 rounded-md border border-zinc-200 p-2 dark:border-zinc-800">
+            <label htmlFor="dribbble-query" className="block text-xs font-medium">What kind of site?</label>
+            <div className="flex gap-2">
+              <input
+                id="dribbble-query"
+                autoFocus
+                value={dribbbleQuery}
+                onChange={(e) => setDribbbleQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void findDribbble(e);
+                  if (e.key === "Escape") setDribbbleQuery(null);
+                }}
+                placeholder="e.g. bakery website"
+                className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              />
+              <button type="button" onClick={() => void findDribbble()} disabled={searchingDribbble || !dribbbleQuery.trim()} className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">
+                {searchingDribbble ? "Searching…" : "Find designs"}
+              </button>
+              <button type="button" onClick={() => setDribbbleQuery(null)} aria-label="Cancel" className="rounded-md px-2 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">×</button>
+            </div>
+            <p className="text-xs text-zinc-500">
+              {searchingDribbble ? "Searching Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and live-site galleries, and downloading the best designs. This takes about 20 seconds." : "Picks matching designs from Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and live-site galleries, different ones each time. Your site keeps their look, with your own text, photos and logo."}
+            </p>
+            {dribbbleError && <p role="alert" className="text-xs text-red-600">{dribbbleError}</p>}
+          </div>
+        )}
         <label htmlFor="chat-prompt" className="sr-only">Message</label>
         <textarea
           id="chat-prompt"
@@ -367,7 +445,7 @@ export function ChatPanel({
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit(e);
           }}
           onPaste={(e) => addFiles(e.clipboardData.files)}
-          placeholder={isEdit ? "Describe a change, e.g. make the header sticky (or press Talk and say it)" : "Optional notes about the design"}
+          placeholder={isEdit ? "Describe a change, e.g. make the header sticky (or press Talk and say it)" : feel ? "Your business, e.g. Wickfield Bakehouse in Lahore, sourdough and pastries, open 7am to 9pm" : "Optional notes about the design"}
           className="w-full resize-none rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:focus:border-zinc-300"
         />
         {!blockedReason && <AiPicker needsVision={attachments.length > 0} onChange={setAi} />}
@@ -409,6 +487,16 @@ export function ChatPanel({
               className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
               From a website
+            </button>
+          )}
+          {onFindDribbble && dribbbleQuery === null && (
+            <button
+              type="button"
+              onClick={() => { setDribbbleQuery(prompt.trim().slice(0, 80)); setDribbbleError(null); }}
+              title="Find award-winning designs on Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble and Behance to borrow"
+              className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Find designs
             </button>
           )}
           {onImportFigma && (

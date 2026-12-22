@@ -14,6 +14,7 @@ import { checkSkills } from "../skills/skillAi.js";
 import { startTask } from "../lib/backgroundTask.js";
 import { taskOwner } from "../skills/skillRoutes.js";
 import { fillPlaceholders, listImages, recordPhotoUse, replaceImage, searchProjectPhotos } from "../photos/photoService.js";
+import { dribbbleReferencesForProject } from "../dribbble/dribbbleService.js";
 import { deleteSubmission, listSubmissions, markSubmission, setFormEmails } from "../forms/formService.js";
 import { addPayButton, addProduct, connectStripe, disconnectStripe, getPayments, listOrders, refreshStripe, removeProduct, updateProduct } from "../payments/paymentService.js";
 import { deleteComment, listComments, setCommentResolved, setLinkComments } from "./feedbackService.js";
@@ -288,6 +289,11 @@ export function createProjectRouter({ generationLimit = pass, uploadLimit = pass
   // Figma import (src/figma/): frames as reference pictures with their exact text, colours and fonts.
   router.post("/:projectId/assets/from-figma", uploadLimit, async (req, res) => {
     res.status(201).json({ data: await importFigma(accessFrom(req), req.params.projectId, req.body) });
+  });
+
+  // "From Dribbble" (src/dribbble/): the best matching designs as reference pictures, for "Borrow the feel".
+  router.post("/:projectId/assets/from-dribbble", uploadLimit, async (req, res) => {
+    res.status(201).json({ data: await dribbbleReferencesForProject(accessFrom(req), req.params.projectId, req.body) });
   });
 
   router.post("/:projectId/assets/from-website", uploadLimit, async (req, res) => {

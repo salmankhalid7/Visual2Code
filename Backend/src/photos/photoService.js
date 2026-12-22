@@ -239,6 +239,44 @@ export async function replaceImage(access, projectId, body) {
  * few at a time; with `deadline` (a time in ms), placeholders not reached
  * by then stay as they are. A failed search never throws.
  */
+// Words of a photo search that don't say what's in the photo.
+const NOT_SUBJECT = new Set(["the", "and", "with", "for", "from", "our", "your", "its", "their", "into", "onto", "over", "under", "near", "next", "beside", "photo", "image", "picture", "shot", "close", "view", "fresh", "big", "small", "very", "hot", "cold", "new", "best", "top", "flat", "front", "back", "side", "full", "being", "while", "some"]);
+
+/** The words of a photo search that name what's in it ("cooks at the flat-top" -> ["cooks"]). */
+export function subjectWords(query) {
+  return String(query ?? "").toLowerCase().split(/[^a-z]+/).filter((word) => word.length > 2 && !NOT_SUBJECT.has(word));
+}
+
+const stem = (word) => word.replace(/(ies|es|s|ing|ed)$/, "").slice(0, Math.max(4, word.length - 3));
+
+/**
+ * The photos whose description (Pixabay's tags, Unsplash's alt text) names
+ * something in the search, best match first. Stock sites match loosely
+ * ("flat-top" found a girl in a tank top), so a photo about none of the
+ * search's words is never used. Photos without a description are kept.
+ */
+export function relevantPhotos(query, photos) {
+  const wanted = subjectWords(query).map(stem);
+  if (!wanted.length) return photos;
+  const scored = photos.map((photo) => {
+    const words = String(photo.alt ?? "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
+    if (!words.length) return { photo, score: 0.5 };
+    return { photo, score: wanted.filter((want) => words.some((word) => word.startsWith(want) || want.startsWith(stem(word)))).length };
+  });
+  return scored.filter((item) => item.score > 0).sort((a, b) => b.score - a.score).map((item) => item.photo);
+}
+
+/** A search, then simpler ones (its single subject words, longest first) until some photos fit. */
+async function searchRelevant(search, query, options) {
+  const words = subjectWords(query);
+  const tries = [query, ...[...new Set(words)].sort((a, b) => b.length - a.length).slice(0, 2)];
+  for (const attempt of tries) {
+    const found = relevantPhotos(attempt, await search(attempt, options).catch(() => []));
+    if (found.length) return found;
+  }
+  return [];
+}
+
 export async function fillPlaceholderFiles(files, { search = searchPhotos, deadline = Infinity, copy = null } = {}) {
   const placeholders = findImages(files).filter((image) => image.placeholder).slice(0, MAX_FILL);
   const used = new Set();
@@ -251,7 +289,7 @@ export async function fillPlaceholderFiles(files, { search = searchPhotos, deadl
     if (Date.now() >= deadline) break;
     const batch = placeholders.slice(i, i + atOnce);
     const results = await Promise.all(batch.map((image) => (image.query
-      ? Promise.resolve().then(() => search(image.query, { orientation: orientationOf(image.width, image.height) })).catch(() => [])
+      ? searchRelevant(search, image.query, { orientation: orientationOf(image.width, image.height) }).catch(() => [])
       : [])));
     results.forEach((photos, j) => { picks[i + j] = photos; });
   }

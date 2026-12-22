@@ -51,3 +51,36 @@ test("the live view keeps each finished file's code for the preview", async () =
   assert.equal(second.files["src/App.jsx"], "v2\n");
   assert.ok(second.files["src/Hero.jsx"], "earlier files stay");
 });
+
+test("a one-file page is shown while it's being written, safely cut, and carried across parts", async () => {
+  const { createLiveTracker, showablePage } = await import("../src/generation/liveTracker.js");
+  assert.equal(showablePage("<!doctype html><html><body><h1>Fresh bread</h1><p cla"), "<!doctype html><html><body><h1>Fresh bread</h1>");
+  assert.equal(showablePage("<body><h1>Hi</h1><script>const a = 1 <"), "<body><h1>Hi</h1>");
+  let clock = 0;
+  const live = createLiveTracker({ now: () => clock });
+  live.beginCall();
+  live.addText('<file path="index.html">\n<!doctype html><html><body><header><h1>Wickfield Bakehouse</h1></header><main><section><h2>Our bread</h2><p>Sour');
+  clock = 2000;
+  const first = live.takeDraftsIfChanged();
+  assert.match(first.files["index.html"], /Our bread<\/h2><p>$/);
+  assert.equal(live.takeDraftsIfChanged(), null, "nothing new yet");
+  live.addText("dough baked at 5am.</p></section>");
+  clock = 2500;
+  assert.equal(live.takeDraftsIfChanged(), null, "not more often than every 1.5 seconds");
+  clock = 4000;
+  assert.match(live.takeDraftsIfChanged().files["index.html"], /baked at 5am\.<\/p><\/section>$/);
+  // Cut off: the next answer carries the page on.
+  live.beginCall();
+  live.addText('<continue path="index.html">\n<section><h2>Visit us</h2><p>Open 7am</p></section></main></body></html>\n</continue>');
+  clock = 6000;
+  const done = live.takeDraftsIfChanged();
+  assert.match(done.files["index.html"], /Our bread[\s\S]*Visit us[\s\S]*<\/html>\n$/);
+  assert.ok(done.rev > first.rev);
+});
+
+test("the live view says which stack the AI picked, so the page draws it right", async () => {
+  const { createLiveTracker } = await import("../src/generation/liveTracker.js");
+  const live = createLiveTracker();
+  live.setStack("html");
+  assert.equal(live.takeIfChanged().stack, "html");
+});

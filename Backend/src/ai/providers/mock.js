@@ -35,6 +35,25 @@ export function createMockProvider({ delayMs = 0, model = "mock" } = {}) {
         onText?.(text);
         return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
       }
+      // Dribbble design extraction (src/dribbble/): a fixed design system, so
+      // the pipeline can be tried end to end without a key.
+      if (purpose === "dribbble_design_extract") {
+        const text = JSON.stringify({
+          mood: "warm, artisanal, hand-crafted",
+          palette: { background: "#faf6ef", surface: "#ffffff", text: "#2b2016", muted: "#8a7a6a", accent: "#c2703d", accentText: "#ffffff" },
+          typography: {
+            display: { family: "a warm, slightly rounded serif", usage: "hero headline and section headings", size: "56px, 36px on phones", weight: "600-700" },
+            body: { family: "a clean, readable sans", usage: "body text", size: "16-18px", weight: "400-500" },
+          },
+          spacing: { sections: "generous, about 120px on desktop", density: "airy" },
+          layout: ["full-width hero photo with a centred headline", "split section, text beside a photo", "three product cards", "full-width photo band", "footer with hours and contact"],
+          buttons: "rounded-full, accent fill, white text, no heavy shadow",
+          imagery: "large, warm, natural-light photography",
+          notes: "hairline borders and soft shadows; one accent used with restraint",
+        });
+        onText?.(text);
+        return { text, model: dark ? "mock-dark" : "mock", truncated: false, usage: { inputTokens: 0, outputTokens: 0 } };
+      }
       // Skills (src/skills/): fixed answers, so the features can be tried without keys.
       if (purpose === "skill_from_website" || purpose === "skill_improve") {
         const text = purpose === "skill_improve"

@@ -44,7 +44,7 @@ test("only photo-service addresses are copied", () => {
 
 test("placeholders get the project's copy of a Pixabay photo, or stay when it can't be copied", async () => {
   const files = { "src/App.jsx": '<img src="https://placehold.co/600x400?text=Karak+chai" alt="Chai" />' };
-  const photo = { id: "pixabay:42", source: "pixabay", base: HIT.largeImageURL, thumb: "", width: 1, height: 1, alt: "tea", credit: { name: "Ana" }, copy: true };
+  const photo = { id: "pixabay:42", source: "pixabay", base: HIT.largeImageURL, thumb: "", width: 1, height: 1, alt: "chai, tea", credit: { name: "Ana" }, copy: true };
   const search = async () => [photo];
   const copied = [];
   const done = await fillPlaceholderFiles(files, { search, copy: async (p, name) => { copied.push([p.url, name]); return "/assets/photo-karak-chai.jpg"; } });
@@ -59,4 +59,15 @@ test("placeholders get the project's copy of a Pixabay photo, or stay when it ca
   const failing = await fillPlaceholderFiles(files, { search, copy: async () => { throw new Error("full"); } });
   assert.equal(failing.replaced, 0);
   assert.match(failing.files["src/App.jsx"], /placehold\.co/);
+});
+
+test("a stock photo about none of the search's words is never used", async () => {
+  const { relevantPhotos, subjectWords } = await import("../src/photos/photoService.js");
+  assert.deepEqual(subjectWords("cooks at the flat-top"), ["cooks"]);
+  const girl = { id: "a", alt: "girl, portrait, model, woman" };
+  const cook = { id: "b", alt: "cook, kitchen, grill, chef" };
+  assert.deepEqual(relevantPhotos("cooks at the flat-top", [girl, cook]), [cook]);
+  assert.deepEqual(relevantPhotos("cooks at the flat-top", [girl]), []);
+  const burger = { id: "c", alt: "burger, cheese, fries" };
+  assert.deepEqual(relevantPhotos("smash burger with melted cheese", [girl, burger]), [burger]);
 });

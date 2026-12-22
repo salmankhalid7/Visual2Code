@@ -686,6 +686,79 @@ workspace, encrypted like AI keys (an `AiCredential` row with provider
 one is connected, `DELETE /projects/figma` removes it, and
 `FIGMA_ACCESS_TOKEN` sets one for every workspace on the server.
 
+## Dribbble reference search
+
+`src/dribbble/` is a small, self-contained pipeline that builds an original
+website from a single prompt, borrowing the *feel* of a Dribbble design
+without copying any of it:
+
+1. **Prompt** — the user describes the site ("a bakery website").
+2. **Reference search** — `dribbbleSearch.js` searches dribbble.com in a
+   headless browser and picks the strongest website-style shots (landscape
+   images, web-y titles, the search engine's own order). "Find designs" in
+   the workspace (`designSearch.js`) mixes sources: Dribbble, Behance,
+   **Awwwards** (`awwwardsSearch.js`), **Made in Webflow**
+   (`webflowSearch.js`), **Aura** (`auraSearch.js`), **Lapa Ninja**
+   (`lapaSearch.js`), **v0** (`v0Search.js`), **Lovable**
+   (`lovableSearch.js`), **SaaS Landing Page**
+   (`saasLandingPageSearch.js`), One Page Love and Land-book.
+   Awwwards has no keyless API, so its topic pages
+   (`https://www.awwwards.com/websites/<topic>/`) are read in the headless
+   browser; each entry is a live site, captured as a desktop screenshot and
+   falling back to the Awwwards preview picture if the live site can't be
+   photographed.
+   Made in Webflow's topic pages (`/made-in-webflow/<topic>`) are fetched
+   with a plain request that says plainly who is asking; the entries come
+   from the page's JSON-LD `ItemList`. Each entry page gives the site's
+   `*.webflow.io` address and Webflow's screenshot; the live site is
+   screenshotted with that screenshot as fallback.
+   Aura's public designs are read from the same public Supabase table its
+   gallery uses (`shared_code`, with the public client key its browser code
+   ships); the preview screenshot (`preview-images/<slug>.*`) is the
+   reference.
+   Lapa Ninja is behind Cloudflare, so its search API
+   (`/api/search/?q=<topic>&page=1`) and entry pages are read in the
+   headless browser; each entry's page links to the live site, captured as
+   a desktop screenshot with Lapa's 2x screenshot as fallback.
+   v0's templates page (`v0.app/templates?q=<topic>`) carries its templates
+   in the Next.js RSC payload; a template with a live `vercel.app` deployment
+   is screenshotted, otherwise its screenshot picture is used.
+   Lovable's `/templates` gallery (about 227 server-rendered cards) is
+   filtered locally by topic; each template's page names its live
+   `*.lovable.app` site, which is screenshotted with the card image as
+   fallback.
+   SaaS Landing Page sits behind a small JavaScript browser check, so its
+   search (`?s=<topic>`) and entry pages are read in a headless browser
+   (launched with `--disable-blink-features=AutomationControlled` so the
+   check clears); each entry links to the live site, captured as a desktop
+   screenshot with the gallery screenshot as fallback.
+   Entries already used by the person are skipped, so each
+   build starts from a new reference. A blocked or unreadable source
+   returns nothing and the other sources still answer.
+3. **Design extraction** — `dribbbleCapture.js` screenshots the chosen shot's
+   image; `designExtract.js` asks a vision AI for only its *design system*
+   (mood, colour palette, typography hierarchy, spacing, section rhythm) as
+   JSON — never its logo, brand, wording or photos.
+4. **Rebuild** — `rebuild.js` runs the normal generation pipeline in
+   "feel" mode (reference images are inspiration, not a design to copy) with
+   the extracted design system spelled out in the prompt, producing a new,
+   responsive site with the business's own content.
+
+The API (signed in):
+
+- `POST /dribbble/references` `{ prompt }` — the ranked references.
+- `POST /dribbble/extract` `{ url, ai? }` — capture one shot and extract its
+  design system.
+- `POST /dribbble/generate` `{ prompt, stack?, ai?, maxReferences? }` — the
+  whole pipeline, returning the generated files plus the extracted design
+  system and the references used.
+
+It needs Chromium for the search and capture (`CHROMIUM_PATH`, or
+`npx playwright install chromium-headless-shell`), and any vision-capable AI
+for the extract and build steps. Each AI call is billed to the workspace like
+any other generation, and the demo (`mock`) provider returns a fixed design
+system so the pipeline runs end to end without a key.
+
 ## Live collaboration
 
 Every open workspace sends a heartbeat every 5 seconds (15 while the tab is

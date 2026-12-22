@@ -169,7 +169,7 @@ export type Job = {
   error: string | null;
   /** What the AI is doing right now: the files it is writing and has written. */
   /** rev: goes up each time the AI finishes a file (then getJobDrafts has its code). */
-  live?: { stage: string; chars: number; files: LiveFile[]; rev?: number } | null;
+  live?: { stage: string; chars: number; files: LiveFile[]; rev?: number; stack?: StackId } | null;
   /** Cancel was pressed; the AI call stops within about a second. */
   cancelRequested?: boolean;
 };
@@ -311,13 +311,22 @@ export async function captureWebsite(projectId: string, url: string): Promise<{ 
   })).data;
 }
 
+/** "Find designs": matching designs from Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and galleries (different each time), saved as reference pictures to borrow. */
+export async function findDribbbleReferences(projectId: string, prompt: string): Promise<{ query: string; references: { url: string; title: string; source?: string; sourceLabel?: string }[]; assets: Asset[] }> {
+  return (await apiFetch<Data<{ query: string; references: { url: string; title: string }[]; assets: Asset[] }>>(`/projects/${projectId}/assets/from-dribbble`, {
+    method: "POST",
+    body: JSON.stringify({ prompt }),
+    headers: { "Content-Type": "application/json" },
+  })).data;
+}
+
 export async function downloadAsset(projectId: string, assetId: string): Promise<Blob> {
   return (await apiDownload(`/projects/${projectId}/assets/${assetId}/content`)).blob;
 }
 
 export async function startGeneration(
   projectId: string,
-  input: { prompt?: string; assetIds?: string[]; baseVersionId?: string; ai?: { provider: string; model?: string }; skillIds?: string[]; metadata?: { label?: string; trySkillId?: string } },
+  input: { prompt?: string; assetIds?: string[]; referenceUse?: "copy" | "feel"; baseVersionId?: string; ai?: { provider: string; model?: string }; skillIds?: string[]; metadata?: { label?: string; trySkillId?: string } },
 ): Promise<Job> {
   return (await apiFetch<Data<Job>>(`/projects/${projectId}/generations`, {
     method: "POST",

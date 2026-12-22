@@ -353,7 +353,7 @@ export function htmlPages(files: Record<string, string>): string[] {
  * module loader, and clicks on links to the project's other pages are sent
  * to the workspace (which opens that page) instead of leaving the preview.
  */
-export function buildHtmlPreview(files: Record<string, string>, page = "index.html"): PreviewBuild {
+export function buildHtmlPreview(files: Record<string, string>, page = "index.html", { live = false }: PreviewOptions = {}): PreviewBuild {
   const modules: Record<string, string> = {};
   const errors: string[] = [];
   let css = "";
@@ -381,7 +381,11 @@ export function buildHtmlPreview(files: Record<string, string>, page = "index.ht
       entries.push(path);
       return "";
     }
-    if (path && !(path in files)) errors.push(`${page} loads ${reference}, which doesn't exist`);
+    // While the AI is writing, the script may just not be written yet: show the page without it.
+    if (path && !(path in files)) {
+      if (live) return "";
+      errors.push(`${page} loads ${reference}, which doesn't exist`);
+    }
     return tag;
   });
   html = html.replace(LOCAL_STYLESHEET, "");
@@ -541,7 +545,7 @@ export function routeLabel(route: string): string {
 
 /** The preview document for a project of `stack`, showing the page at `route`. */
 export function buildStackPreview(files: Record<string, string>, stack: string, route = "/", options: PreviewOptions = {}): PreviewBuild {
-  if (stack === "html") return buildHtmlPreview(files, route === "/" ? "index.html" : route.replace(/^\//, ""));
+  if (stack === "html") return buildHtmlPreview(files, route === "/" ? "index.html" : route.replace(/^\//, ""), options);
   return buildPreviewHtml(files, route, options);
 }
 
@@ -549,8 +553,18 @@ export function buildStackPreview(files: Record<string, string>, stack: string, 
  * Like buildStackPreview, for every stack: Vue's compiler is large, so it
  * loads (once) only when a Vue project is previewed.
  */
+/** A stack not known yet ("auto" before the AI's pick reaches the page): guessed from the files. */
+export function guessStack(files: Record<string, string>, stack: string): string {
+  if (stack !== "auto") return stack;
+  const paths = Object.keys(files);
+  if (paths.some((p) => p.endsWith(".vue"))) return "vue";
+  if (paths.some((p) => /\.component\.ts$/.test(p))) return "angular";
+  if (paths.some((p) => /\.(jsx|tsx)$/.test(p))) return "react";
+  return paths.some((p) => /\.html?$/.test(p)) ? "html" : "react";
+}
+
 export async function buildStackPreviewAsync(files: Record<string, string>, stack: string, route = "/", options: PreviewOptions = {}): Promise<PreviewBuild> {
-  const build = await buildStackPreviewWithoutServer(files, stack, route, options);
+  const build = await buildStackPreviewWithoutServer(files, guessStack(files, stack), route, options);
   // A project with a server (server/routes.js) gets its API inside the page.
   return { ...build, html: withPreviewApi(build.html, files) };
 }

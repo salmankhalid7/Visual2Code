@@ -88,10 +88,55 @@ test("a cut-off answer keeps its complete files and asks for the rest", async ()
 test("an answer cut off too many times stops with plain advice, without retrying", async () => {
   const ai = scripted({ text: APP, truncated: true }, { text: "", truncated: true }, { text: "", truncated: true });
   await assert.rejects(
-    runGeneration({ provider: ai.provider, base: null, images: [], prompt: "huge" }),
-    (error) => error instanceof UnrecoverableError && /too big for the AI to write in one go/.test(error.message),
+    runGeneration({ provider: ai.provider, base: null, images: [], prompt: "huge", maxContinuations: 2 }),
+    (error) => error instanceof UnrecoverableError && /too big to finish even in parts/.test(error.message),
   );
   assert.equal(ai.requests.length, 3, "first answer + 2 continuations");
+});
+
+test("a big file cut off again and again is carried on part by part, not restarted", async () => {
+  const first = `${APP}
+<file path="src/components/Hero.jsx">
+export default function Hero() {
+  return (
+    <section>
+      <h1>Fresh bread`;
+  // The second part repeats a little at the seam and is cut off again.
+  const second = `<continue path="src/components/Hero.jsx">
+      <h1>Fresh bread every morning</h1>
+      <p>Baked at 5am`;
+  const third = `<continue path="src/components/Hero.jsx">
+ in Lahore.</p>
+    </section>
+  );
+}
+</continue>`;
+  const ai = scripted({ text: first, truncated: true }, { text: second, truncated: true }, { text: third });
+  const stages = [];
+  const result = await runGeneration({ provider: ai.provider, base: null, images: [], prompt: "bakery", onStage: (s) => stages.push(s) });
+  assert.deepEqual(stages, ["generating", "continuing", "continuing", "checking"]);
+  assert.match(lastText(ai.requests[1]), /middle of writing src\/components\/Hero\.jsx[\s\S]*<h1>Fresh bread[\s\S]*<continue path="src\/components\/Hero\.jsx">/);
+  assert.equal(
+    result.files["src/components/Hero.jsx"],
+    "export default function Hero() {\n  return (\n    <section>\n      <h1>Fresh bread every morning</h1>\n      <p>Baked at 5am in Lahore.</p>\n    </section>\n  );\n}\n",
+  );
+  assert.equal(result.pipeline.continuations, 2);
+});
+
+test("a part written without the <continue> tag still carries on the file", async () => {
+  const first = `${APP}\n<file path="src/components/Hero.jsx">\nexport default function Hero() {\n  return <h1>Fresh bread`;
+  const ai = scripted({ text: first, truncated: true }, { text: "```jsx\n every morning</h1>;\n}\n```" });
+  const result = await runGeneration({ provider: ai.provider, base: null, images: [], prompt: "bakery" });
+  assert.match(result.files["src/components/Hero.jsx"], /<h1>Fresh bread every morning<\/h1>;\n}/);
+});
+
+test("a part that adds nothing stops the build instead of looping", async () => {
+  const first = `${APP}\n<file path="src/components/Hero.jsx">\nexport default function Hero() {`;
+  const ai = scripted({ text: first, truncated: true }, { text: '<continue path="src/components/Hero.jsx">', truncated: true });
+  await assert.rejects(
+    runGeneration({ provider: ai.provider, base: null, images: [], prompt: "x" }),
+    (error) => error instanceof UnrecoverableError && /stopped making progress/.test(error.message),
+  );
 });
 
 test("edits report what changed and what was deleted", async () => {

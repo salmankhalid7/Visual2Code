@@ -64,6 +64,50 @@ function isProtected(rawPath, rules) {
  * Paths are validated; scaffold files the model was told not to touch are
  * ignored rather than failing the whole generation.
  */
+const OPEN_FILE = /<file\s+path\s*=\s*"([^"]+)"\s*>/g;
+const CONTINUE_BLOCK = /<continue\s+path\s*=\s*"([^"]+)"\s*>([\s\S]*?)(<\/continue>|<\/file>|$)/;
+
+/**
+ * The file an answer was cut off in the middle of: { path, text } with the
+ * text written so far, or null when every opened file was closed.
+ */
+export function unfinishedFile(text, rules = REACT_FILE_RULES) {
+  const rest = String(text ?? "").replace(FILE_BLOCK, "");
+  const opened = [...rest.matchAll(OPEN_FILE)].at(-1);
+  if (!opened || isProtected(opened[1], rules)) return null;
+  return { path: normaliseGeneratedPath(opened[1], rules), text: rest.slice(opened.index + opened[0].length) };
+}
+
+/**
+ * Joins the next part of a cut-off file onto what was written so far,
+ * dropping text the AI repeated at the seam.
+ */
+export function joinParts(before, after) {
+  const max = Math.min(400, before.length, after.length);
+  for (let size = max; size >= 12; size -= 1) {
+    if (before.endsWith(after.slice(0, size))) return before + after.slice(size);
+  }
+  return before + after;
+}
+
+/**
+ * Reads a continuation answer: { part, closed, rest } where `part` carries on
+ * the cut-off file (null when the answer has no <continue> block), `closed`
+ * says it reached the file's end, and `rest` is everything else (more files).
+ */
+export function readContinuation(text) {
+  const match = CONTINUE_BLOCK.exec(String(text ?? ""));
+  if (!match) return { part: null, closed: false, rest: String(text ?? "") };
+  // The first line break after the tag is the tag's own.
+  const part = match[2].replace(/^\r?\n/, "");
+  return { part, closed: match[3] !== "", rest: text.slice(0, match.index) + text.slice(match.index + match[0].length) };
+}
+
+/** A cut-off file's finished text: its code fence (if any) removed. */
+export function finishFileText(text) {
+  return stripCodeFence(text);
+}
+
 export function parseModelOutput(text, rules = REACT_FILE_RULES) {
   const files = {};
   for (const [, rawPath, rawContent] of text.matchAll(FILE_BLOCK)) {

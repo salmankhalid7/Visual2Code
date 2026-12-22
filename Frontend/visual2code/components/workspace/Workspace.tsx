@@ -10,6 +10,7 @@ import {
   listSubmissions,
   listComments,
   captureWebsite,
+  findDribbbleReferences,
   importFigma,
   downloadAsset,
   duplicateProject,
@@ -40,7 +41,7 @@ import {
 } from "@/lib/api";
 import { AppHeader } from "../AppHeader";
 import { StatusBadge } from "../StatusBadge";
-import { ChatPanel, type Attachment } from "./ChatPanel";
+import { ChatPanel, type Attachment, type ReferenceUse } from "./ChatPanel";
 import { FileTree } from "./FileTree";
 import { Preview, type EditKind } from "./Preview";
 import { ModeSwitch, ToolRail, type RailItem } from "./ToolRail";
@@ -184,7 +185,9 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const [loadedAssets, setLoadedAssets] = useState<LoadedAsset[]>([]);
 
   // Scaffold files hold the project together; only the app's own code is edited.
-  const stack: ProjectStack = project?.stack ?? "react";
+  // While the AI is still picking or using its pick for a new project, the
+  // running build says which stack to draw the live preview in.
+  const stack: ProjectStack = (project?.stack === "auto" || !project?.stack) && job?.live?.stack ? job.live.stack : project?.stack ?? "react";
   const isReadOnly = useCallback((path: string) => !isEditableFile(path, stack), [stack]);
   const original = useMemo(() => toMap(current), [current]);
   const files = useMemo(() => (current ? { ...original, ...drafts } : null), [current, original, drafts]);
@@ -510,7 +513,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     attachments: Attachment[],
     ai: AiChoice | null,
     savedAssetIds: string[] = [],
-    { skillIds = [], metadata }: { skillIds?: string[]; metadata?: { label?: string; trySkillId?: string } } = {},
+    { skillIds = [], metadata, referenceUse }: { skillIds?: string[]; metadata?: { label?: string; trySkillId?: string }; referenceUse?: ReferenceUse } = {},
   ): Promise<boolean> {
     setError(null);
     try {
@@ -519,6 +522,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
       const started = await startGeneration(projectId, {
         ...(prompt ? { prompt } : {}),
         ...(assets.length ? { assetIds: assets.map((a) => a.id) } : {}),
+        ...(assets.length && referenceUse === "feel" ? { referenceUse } : {}),
         ...(current ? { baseVersionId: current.id } : {}),
         ...(ai ? { ai } : {}),
         ...(skillIds.length ? { skillIds } : {}),
@@ -544,6 +548,16 @@ function WorkspaceView({ projectId }: { projectId: string }) {
       const blob = await downloadAsset(projectId, asset.id);
       const file = new File([blob], asset.originalName ?? `${host}.jpg`, { type: asset.mimeType });
       return { file, label: asset.label ?? "", url: URL.createObjectURL(file), assetId: asset.id, source: host };
+    }));
+  }
+
+  /** "Find designs": the server picks designs from Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and galleries; they come back as attachments. */
+  async function fromDribbble(prompt: string): Promise<Attachment[]> {
+    const found = await findDribbbleReferences(projectId, prompt);
+    return Promise.all(found.assets.map(async (asset, index) => {
+      const blob = await downloadAsset(projectId, asset.id);
+      const file = new File([blob], asset.originalName ?? "dribbble.jpg", { type: asset.mimeType });
+      return { file, label: asset.label ?? "", url: URL.createObjectURL(file), assetId: asset.id, source: `${found.references.at(index)?.sourceLabel ?? "Dribbble"}: ${found.references.at(index)?.title || found.query}` };
     }));
   }
 
@@ -776,7 +790,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             currentVersionId={current?.id ?? null}
             job={job}
             blockedReason={blockedReason}
-            onSend={(prompt, attachments, ai, skillIds) => send(prompt, attachments, ai, [], { skillIds })}
+            onSend={(prompt, attachments, ai, skillIds, referenceUse) => send(prompt, attachments, ai, [], { skillIds, referenceUse })}
             onCheckSkills={canEdit ? (version) => {
               if (current?.id !== version.id) void selectVersion(version.id);
               setCheckFor({ id: version.id, number: version.number });
@@ -786,6 +800,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             onSelectVersion={(id) => void selectVersion(id)}
             onCancel={canEdit ? cancel : undefined}
             onCaptureWebsite={canEdit ? captureSite : undefined}
+            onFindDribbble={canEdit ? fromDribbble : undefined}
             onImportFigma={canEdit ? importFromFigma : undefined}
             onStartFromBusiness={canEdit && versions.length === 0 ? () => setBusinessOpen(true) : undefined}
           />

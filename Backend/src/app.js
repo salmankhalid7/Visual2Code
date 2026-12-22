@@ -14,6 +14,7 @@ import { createSkillRouter } from './skills/skillRoutes.js';
 import { createGithubCallbackRouter, createGithubRouter } from './github/githubRoutes.js';
 import { createVercelCallbackRouter, createVercelRouter } from './deploy/deployRoutes.js';
 import { createShareRouter } from './projects/shareRoutes.js';
+import { createDribbbleRouter } from './dribbble/dribbbleRoutes.js';
 import { stackChoices } from './stacks/index.js';
 import { env } from './env.js';
 import { logger } from './lib/logger.js';
@@ -163,6 +164,13 @@ export function createApp({ clerkOptions, clerk, webhookSigningSecret, rateLimit
     }));
     // The technologies a project can be generated in, for the stack picker.
     app.get('/stacks', ...signedIn, (req, res) => res.json({ data: stackChoices() }));
+
+    // The Dribbble reference pipeline (src/dribbble/): search for a niche,
+    // extract a design system from the strongest shot, build an original site.
+    app.use('/dribbble', ...signedIn, jsonBody(), createDribbbleRouter({
+        searchLimit: projectLimits.photoLimit,
+        generateLimit: projectLimits.generationLimit,
+    }));
     app.use(['/me', '/audit-events'], ...signedIn);
     app.use(meRoutes);
 

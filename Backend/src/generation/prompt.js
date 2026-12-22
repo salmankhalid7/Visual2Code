@@ -46,12 +46,14 @@ ${parts.structure}
 Designing it yourself (when there's no reference image to copy, or for parts the images don't show). The site must look made by a good human designer for this one business, not like generic AI output. A brand kit, skills or the user's own words win over these defaults.
 - Pick one clear direction that fits the business and its customers (a bakery: warm and homely; a law firm: calm and serious; a gym: bold and energetic) and apply it everywhere.
 - Colour: neutrals plus one accent taken from the business, used with restraint (buttons, links, small highlights). Don't default to indigo, violet or purple. No purple-to-pink or blue-to-purple gradients, no gradient text, no glowing blurred blobs, no glassmorphism.
-- Type: a characterful heading font paired with a plain, readable body font from Google Fonts (not Inter for everything). A clear size scale with big, tight headings and comfortable body text (about 60-75 characters per line). Body text left-aligned; centre only short headings.
+- Type: one font pairing from Google Fonts: a characterful display font (e.g. a script, a serif with personality) for the one big hero headline and at most the section headings, and a plain, readable body font for everything else (not Inter for everything). The display font is the star of one line, not of every line. A clear size scale with big, tight headings and comfortable body text (about 60-75 characters per line). Body text left-aligned; centre only short headings.
 - Layout: vary the sections. Not every section is a centred heading over three identical cards: use split layouts (text beside a picture), one large feature with smaller ones, lists, a full-width photo band, a simple table of prices. Generous, consistent spacing; consistent corner radius; hairline borders and soft shadows rather than heavy ones.
 - Words: specific and concrete, in the voice of this business: what it sells, for whom, where, at what price, opening hours. Headings say something real ("Sourdough baked every morning at 6") instead of slogans. Never use filler like "Elevate", "Unlock", "Seamless", "Revolutionize", "Empower", "Cutting-edge", "Next level", "Welcome to our website", "Your one-stop shop", "Look no further" or lorem ipsum. No exclamation marks in headings.
 - Don't invent facts that would mislead: no made-up statistics ("10,000+ happy customers"), awards or named reviews. If a section needs them, leave the section out or use a clearly marked placeholder the owner will replace.
 - Icons: a few lucide icons where they help, never emoji as icons, and not an icon in a coloured circle on top of every card.
-- Photos: one strong, specific hero image beats many small generic ones; placeholder text says exactly what the photo shows ("Baker shaping loaves at dawn").
+- Photos: real photos sell the site. A full-width or full-screen hero photo, and big photos beside products or menu items (never tiny thumbnails). One strong, specific image beats many small generic ones; placeholder text is a short stock-photo search of 2 to 5 plain words for exactly what the photo shows ("baker shaping bread dough", "karak chai glass cup"): no brand, street or city names, which find the wrong photos. If the owner's own photos are among the site files, use them first.
+- Space: let it breathe. Generous room around every section (about py-24 or more on desktop), one idea per section, nothing crammed in to fill a gap; empty space is part of the design.
+- One motion moment: the hero headline (or the hero itself) animates in once when the page loads, e.g. a short fade-and-rise or a handwritten-style reveal, under 1.2 seconds, in CSS, inside @media (prefers-reduced-motion: no-preference). Nothing else moves except subtle hover states.
 
 Search engines, speed and accessibility (the page must score well):
 - Exactly one <h1> (the page's main heading); headings go in order (h2 under h1, h3 under h2) without skipping levels.
@@ -90,20 +92,38 @@ export const REACT_EDIT_SYSTEM_PROMPT = editSystemPromptFor(REACT_PROMPT_PARTS);
 
 const DEFAULT_INSTRUCTIONS = "Recreate this design as faithfully as possible.";
 
+/** "Borrow": keep the design in the pictures exactly; change only the words and the images. */
+export const FEEL_NOTE = `Build on the design in the images above. It wins over every design default and skill above: where they disagree, follow the design.
+
+Keep everything about how it looks the same: its layout and sections in the same order; its colours (backgrounds, text, buttons, accents); its fonts (the same typefaces, or the closest ones on Google Fonts); the size and weight of its type (huge bold caps stay huge bold caps); its spacing and proportions; its shapes and special touches (waves, curves, overlaps, cut-outs, big rounded cards, dark bands); its icon style; how photos are placed and sized. Start the page with the design's own first screen, as close to it as you can. Any section or page the instructions need that the design doesn't show is built in the design's style (its colours, fonts, card shapes and buttons), never in a generic style of your own.
+
+Change only the content, so the site is this business's own:
+1. Text: every word, including the brand name, headings, menu, buttons and numbers, is written for this business from the instructions. Never keep the words or brand name shown in the images. Write in the language of the instructions (English if they don't say), never in the language shown in the images, and use this business's own town, phone numbers and prices, never the places or details shown in the images.
+2. Images: every image is a photo placeholder at the same size and place as the one it replaces, saying what this business would show there.
+3. Logo: this business's own logo, never the one in the images and never a plain coloured dot or circle: a small inline SVG mark drawn for what it sells (a house for an estate agent, a burger for a burger place), in the design's colours, next to the name in the design's heading font. Show it whole (never cut off at the edge of the screen) in the header and the footer.
+
+Never turn it into the generic AI-made look: no cream or off-white page with brown, terracotta or forest-green accents unless the design itself is like that; no small letter-spaced "eyebrow" labels with a line before them unless the design has them; no headline mixing roman and italic serif words unless the design does; no logo made of initials in a circle. If unsure, stay closer to the design.`;
+
+// "Borrow the feel" with nothing typed: a site for the kind of business the
+// pictures are about, under its own made-up name, clearly not theirs.
+const FEEL_DEFAULT_REQUEST = "Build a website for the kind of business these images are about, under a new name of your own (never the name or logo shown in the images), with its own words and photo placeholders.";
+
+const imageHeading = (feel, index, label) => (feel ? `Design image ${index + 1}${label} (build on this design; see the note below):` : `Reference image ${index + 1}${label}:`);
+
 /**
  * Builds the user turn: each image is introduced by a short text label so
  * the model knows which is which (e.g. desktop vs mobile).
  */
-export function buildGenerationContent({ images, instructions }) {
+export function buildGenerationContent({ images, instructions, feel = false }) {
   const content = [];
 
   images.forEach((image, index) => {
     const label = image.label ? ` (${image.label})` : "";
-    content.push({ type: "text", text: `Reference image ${index + 1}${label}:` });
+    content.push({ type: "text", text: imageHeading(feel, index, label) });
     content.push({ type: "image", mimeType: image.mimeType, base64: image.base64 });
   });
 
-  appendInstructions(content, images, instructions);
+  appendInstructions(content, images, feel ? `${instructions?.trim() || FEEL_DEFAULT_REQUEST}\n\n${FEEL_NOTE}` : instructions);
   return content;
 }
 
@@ -115,7 +135,7 @@ export function buildGenerationContent({ images, instructions }) {
 // name only, so every edit doesn't resend their code.
 const LIBRARY_FILES = "src/library/";
 
-export function buildEditContent({ files, images = [], instructions, heading = "Change request from the user:" }) {
+export function buildEditContent({ files, images = [], instructions, heading = "Change request from the user:", feel = false }) {
   const libraryFiles = Object.keys(files).filter((filePath) => filePath.startsWith(LIBRARY_FILES)).sort();
   const listing = Object.entries(files)
     .filter(([filePath]) => !filePath.startsWith(LIBRARY_FILES))
@@ -129,11 +149,11 @@ export function buildEditContent({ files, images = [], instructions, heading = "
 
   images.forEach((image, index) => {
     const label = image.label ? ` (${image.label})` : "";
-    content.push({ type: "text", text: `Reference image ${index + 1}${label}:` });
+    content.push({ type: "text", text: imageHeading(feel, index, label) });
     content.push({ type: "image", mimeType: image.mimeType, base64: image.base64 });
   });
 
-  content.push({ type: "text", text: `${heading}\n${instructions.trim()}` });
+  content.push({ type: "text", text: `${heading}\n${instructions.trim()}${feel && images.length ? `\n\n${FEEL_NOTE}` : ""}` });
   return content;
 }
 
@@ -153,13 +173,19 @@ function appendInstructions(content, images, instructions) {
  * Follow-up when an answer was cut off at the output limit. Sent with the
  * edit system prompt, after the files that arrived complete.
  */
-export function continuationInstructions({ received, request }) {
+export function continuationInstructions({ received, request, partial = null }) {
+  const tail = partial ? partial.text.slice(-1500) : "";
   return [
-    "Your previous answer was cut off because it was too long.",
+    "Your previous answer was cut off because it was too long. That's fine: the work continues in parts.",
     received.length
       ? `These files arrived complete and are shown above: ${received.join(", ")}.`
       : "No file arrived complete.",
-    "Now write every file the page still needs that is missing or was cut off, for example files that are imported but not shown above. Write each one complete. Do not rewrite files that are already complete.",
+    partial
+      ? `You were in the middle of writing ${partial.path}. Its last lines so far were:\n<<<\n${tail}\n>>>\nStart your answer with <continue path="${partial.path}"> and then carry on that file from exactly where it stopped: do not repeat anything already written and do not start the file again. End it with </continue> when the file is finished. If you run out of room again, just stop: you will be asked to continue.`
+      : "",
+    partial
+      ? "After </continue>, write every other file the page still needs that is missing (for example files that are imported but not shown above), each complete in <file> blocks. Do not rewrite files that are already complete."
+      : "Now write every file the page still needs that is missing or was cut off, for example files that are imported but not shown above. Write each one complete. Do not rewrite files that are already complete.",
     request ? `The original request was:\n${request}` : "",
   ].filter(Boolean).join("\n\n");
 }
@@ -180,11 +206,11 @@ export const VISUAL_CHECK_NO_CHANGES = "NO_CHANGES";
  * screenshots of what the code actually renders, so the model can fix the
  * differences it sees.
  */
-export function buildVisualCheckContent({ files, references, renders, runtimeErrors = [] }) {
+export function buildVisualCheckContent({ files, references, renders, runtimeErrors = [], feel = false }) {
   const content = buildEditContent({ files, instructions: "(see below)", heading: "Instructions:" }).slice(0, 1);
   references.forEach((image, index) => {
     const label = image.label ? ` (${image.label})` : "";
-    content.push({ type: "text", text: `Reference image ${index + 1}${label}: what the page should look like.` });
+    content.push({ type: "text", text: feel ? `Design image ${index + 1}${label}: the design the page is built on (with this business's own text, images and logo).` : `Reference image ${index + 1}${label}: what the page should look like.` });
     content.push({ type: "image", mimeType: image.mimeType, base64: image.base64 });
   });
   renders.forEach((shot) => {
@@ -195,9 +221,13 @@ export function buildVisualCheckContent({ files, references, renders, runtimeErr
     type: "text",
     text: [
       "Instructions:",
-      "Compare the screenshots of your code with the reference images.",
+      feel
+        ? "Compare the screenshots of your code with the design images: the layout, sections and their order, colours, fonts, type sizes and weights, spacing, shapes and special touches should match. Only the text, images and logo are meant to be different (this business's own)."
+        : "Compare the screenshots of your code with the reference images.",
       runtimeErrors.length ? `The page also reported these errors in the browser:\n${runtimeErrors.join("\n")}` : "",
-      "If there are clear differences (layout, spacing, sizes, colours, fonts, alignment, missing or extra sections, wrong text), fix them: return only the files you change, each complete.",
+      feel
+        ? "If the design is clearly different (layout, colours, fonts, type sizes, spacing, shapes, missing sections), or the page has drifted into a generic look (cream page, small letter-spaced labels, initials-in-a-circle logo), fix it while keeping this business's own text, photos and logo: return only the files you change, each complete. Never bring back the design's words, brand name or logo."
+        : "If there are clear differences (layout, spacing, sizes, colours, fonts, alignment, missing or extra sections, wrong text), fix them: return only the files you change, each complete.",
       "Ignore differences caused only by placeholder images or tiny anti-aliasing.",
       `If the result already matches closely, reply with exactly ${VISUAL_CHECK_NO_CHANGES} and no files.`,
     ].filter(Boolean).join("\n\n"),

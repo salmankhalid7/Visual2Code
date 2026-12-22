@@ -36,7 +36,7 @@ function validateMetadata(value, depth = 0) {
 export function validateGenerationRequest(body, idempotencyKey) {
   if (!isPlainObject(body)) throw badRequest("Request body must be a JSON object");
 
-  const allowedFields = new Set(["prompt", "assetIds", "baseVersionId", "ai", "metadata", "priority", "delayMs", "skillIds"]);
+  const allowedFields = new Set(["prompt", "assetIds", "baseVersionId", "ai", "metadata", "priority", "delayMs", "skillIds", "referenceUse"]);
   const unknownFields = Object.keys(body).filter((key) => !allowedFields.has(key));
   if (unknownFields.length > 0) {
     throw badRequest(`Unsupported request field: ${unknownFields[0]}`);
@@ -69,6 +69,13 @@ export function validateGenerationRequest(body, idempotencyKey) {
       throw badRequest("job input must not contain credentials or secrets");
     }
   }
+
+  // What the pictures are for: "copy" the design (default) or only borrow
+  // its "feel" (mood, colours, type, space) for this business's own site.
+  if (body.referenceUse !== undefined && body.referenceUse !== "copy" && body.referenceUse !== "feel") {
+    throw badRequest('referenceUse must be "copy" or "feel"');
+  }
+  const feel = body.referenceUse === "feel" && Boolean(assetIds);
 
   // Which AI to use: { provider, model? }. Checked against the catalogue and
   // the connected keys by src/ai/resolve.js; here only the shape.
@@ -124,6 +131,7 @@ export function validateGenerationRequest(body, idempotencyKey) {
       ...(body.baseVersionId === undefined ? {} : { baseVersionId: body.baseVersionId.toLowerCase() }),
       ...(ai ? { ai } : {}),
       ...(skillIds ? { skillIds } : {}),
+      ...(feel ? { referenceUse: "feel" } : {}),
       ...(body.metadata === undefined ? {} : { metadata: body.metadata }),
     },
     priority,

@@ -1,6 +1,6 @@
 import { findSlop, slopInstructions } from "./slopCheck.js";
 import { GenerationCancelledError, permanentProviderError } from "../ai/errors.js";
-import { GeneratedOutputError, applyModelEdit as applyEdit, parseModelOutput as parseOutput, splitSourceFiles, validateSourceFiles } from "./parseFiles.js";
+import { GeneratedOutputError, applyModelEdit as applyEdit, finishFileText, joinParts, parseModelOutput as parseOutput, readContinuation, splitSourceFiles, unfinishedFile, validateSourceFiles } from "./parseFiles.js";
 import { formatProblems } from "./checkProject.js";
 import {
   buildEditContent,
@@ -68,11 +68,15 @@ export async function runGeneration({
   // Components installed for this build (src/library/componentLibrary.js):
   // { files, installed: [{ id, title, library, path, source }] }.
   components = { files: {}, installed: [] },
-  maxContinuations = 2,
+  // How many times a cut-off answer is carried on, part by part.
+  maxContinuations = 8,
   maxRepairs = 1,
   // One AI pass to remove generic-AI design tells (src/generation/slopCheck.js).
   polishSlop = true,
+  // "feel" ("Borrow"): keep the pictures' design, with this business's own text and images.
+  referenceUse = "copy",
 }) {
+  const feel = referenceUse === "feel" && images.length > 0;
   const onStage = (stage) => {
     live?.setStage(stage);
     return reportStage(stage);
@@ -131,34 +135,69 @@ export async function runGeneration({
   // "Make it better" / "use the skills": a redesign of the whole look, not a tweak.
   const redesign = Boolean(base) && isRedesignRequest(prompt);
   let output = await call("generate", base
-    ? { system: EDIT_SYSTEM, content: buildEditContent({ files: base.source, images, instructions: redesign ? `${prompt}\n\n${REDESIGN_NOTE}` : prompt }) }
-    : { system: SYSTEM, content: buildGenerationContent({ images, instructions: prompt }) });
+    ? { system: EDIT_SYSTEM, content: buildEditContent({ files: base.source, images, feel, instructions: redesign ? `${prompt}\n\n${REDESIGN_NOTE}` : prompt }) }
+    : { system: SYSTEM, content: buildGenerationContent({ images, feel, instructions: prompt }) });
   let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated });
   // The AI's SEO suggestions for a new page (prompt.js asks for a <seo> block).
   const seo = base ? null : readSeoBlock(output.text);
 
-  // 2. Cut off: keep what arrived complete and ask for the rest.
+  // 2. Cut off: keep what arrived complete, then build the rest in parts.
+  // A file cut off half-way is kept and carried on from where it stopped,
+  // so a big page is written over several answers instead of failing.
   let continuations = 0;
+  let partial = output.truncated ? unfinishedFile(output.text, rules) : null;
   while (output.truncated) {
     if (continuations >= maxContinuations) {
       throw permanentProviderError(
-        "This page was too big for the AI to write in one go. Try a smaller section, or a model with a larger output, such as Claude.",
+        "This page was too big to finish even in parts. Try asking for fewer sections at a time, or a model with a larger output, such as Claude.",
       );
     }
     continuations += 1;
     await onStage("continuing");
     const received = Object.keys(source).filter((filePath) => source[filePath] !== start.source[filePath]).sort();
+    const before = partial?.text.length ?? 0;
     output = await call("continue", {
       system: EDIT_SYSTEM,
       content: buildEditContent({
         files: source,
         images,
-        instructions: continuationInstructions({ received, request: prompt }),
+        instructions: continuationInstructions({ received, request: prompt, partial }),
         heading: "Instructions:",
       }),
     });
-    source = applyLeniently(source, output.text, { requireChanges: false });
+    let rest = output.text;
+    if (partial) {
+      const next = readContinuation(output.text);
+      rest = next.rest;
+      // Some models carry on the file without the <continue> tag: the whole
+      // answer is then the next part.
+      if (next.part === null && !/<file\s+path\s*=\s*"/.test(output.text) && output.text.trim()) {
+        next.part = finishFileText(output.text.trim());
+        next.closed = false;
+        rest = "";
+      }
+      if (next.part !== null) {
+        partial = { ...partial, text: joinParts(partial.text, next.part) };
+        if (next.closed || !output.truncated) {
+          source = { ...source, [partial.path]: finishFileText(partial.text) };
+          partial = null;
+        }
+      } else if (/<file\s+path\s*=\s*"/.test(output.text)) {
+        // It started the file again instead of carrying on: the new copy counts.
+        partial = null;
+      }
+      // A part that adds nothing would loop forever.
+      if (partial && partial.text.length <= before) {
+        throw permanentProviderError("The AI stopped making progress on this page. Try again, or ask for fewer sections at a time.");
+      }
+    }
+    source = applyLeniently(source, rest, { requireChanges: false });
+    // Another file cut off in this answer is carried on next time.
+    if (!partial && output.truncated) partial = unfinishedFile(rest, rules);
   }
+  // The answer ended without closing the file: keep what was written rather
+  // than lose the whole page (the check and repair below finish it off).
+  if (partial) source = { ...source, [partial.path]: finishFileText(partial.text) };
 
   source = validateOrThrow(source);
 
@@ -239,7 +278,7 @@ export async function runGeneration({
       }
       const answer = await call("visual_check", {
         system: EDIT_SYSTEM,
-        content: buildVisualCheckContent({ files: source, references: images, renders: rendered.shots, runtimeErrors: rendered.runtimeErrors }),
+        content: buildVisualCheckContent({ files: source, references: images, feel, renders: rendered.shots, runtimeErrors: rendered.runtimeErrors }),
       });
       let candidate;
       try {
@@ -261,7 +300,7 @@ export async function runGeneration({
     changes: describeChanges(initial.source, source),
     model: calls.at(-1)?.model ?? provider.model,
     usage,
-    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck, polish, redesign },
+    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck, polish, redesign, ...(feel ? { referenceUse: "feel" } : {}) },
     seo,
   };
 }

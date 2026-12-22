@@ -17,6 +17,7 @@ import { designMatch } from "../compare/designMatch.js";
 import { backendPending, baseStackOfProject, stackOfProject, stackPending } from "../stacks/index.js";
 import { withBackend } from "../stacks/backend.js";
 import { chooseStack } from "../stacks/choose.js";
+import { DESIGN_SOURCES } from "../dribbble/designSearch.js";
 import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
 import { activeSkillsFor, loadPickedSkills, pickableSkills } from "../skills/skillService.js";
 import { planBuild } from "../library/buildPlanner.js";
@@ -75,7 +76,7 @@ async function processLegacyJob(job, record) {
  */
 async function loadReferences(record) {
   const assetIds = record.input.assetIds ?? [];
-  if (assetIds.length === 0) return { images: [], documents: [] };
+  if (assetIds.length === 0) return { images: [], documents: [], dribbble: null };
 
   const assets = await prisma.asset.findMany({
     where: { id: { in: assetIds }, projectId: record.projectId, kind: { in: REFERENCE_KINDS } },
@@ -83,6 +84,8 @@ async function loadReferences(record) {
   const byId = new Map(assets.map((asset) => [asset.id, asset]));
   const images = [];
   const documents = [];
+  // Dribbble designs are someone else's work: always only their feel.
+  let dribbble = null;
   for (const id of assetIds) {
     const asset = byId.get(id);
     if (!asset) throw permanentProviderError(`Reference ${id} no longer exists`);
@@ -101,13 +104,14 @@ async function loadReferences(record) {
       if (asset.details?.source === "website" && asset.details.text) {
         documents.push({ kind: "website", url: asset.details.url, title: asset.details.title ?? "", text: asset.details.text, textTruncated: Boolean(asset.details.textTruncated) });
       }
+      if (DESIGN_SOURCES.includes(asset.details?.source)) dribbble = { query: asset.details.query ?? "" };
       // A Figma frame: its exact words, colours and fonts (src/figma/).
       if (asset.details?.source === "figma" && asset.details.text) {
         documents.push({ kind: "figma", text: asset.details.text });
       }
     }
   }
-  return { images, documents };
+  return { images, documents, dribbble };
 }
 
 /**
@@ -144,10 +148,11 @@ function startJobMonitor(recordId, live, controller) {
     if (busy) return;
     busy = true;
     try {
-      const snapshot = live.takeIfChanged();
-      // The finished files' code, for the live preview (Redis, not the database).
+      // The files' code for the live preview (Redis, not the database), saved
+      // before the new rev is announced, so the page finds it when it asks.
       const drafts = live.takeDraftsIfChanged();
       if (drafts) await saveLiveDrafts(recordId, drafts).catch((error) => log.warn("Could not save the live preview", { jobId: recordId, error: error?.message }));
+      const snapshot = live.takeIfChanged();
       const row = snapshot
         ? await prisma.generationJob.update({ where: { id: recordId }, data: { live: snapshot }, select: { cancelRequestedAt: true } })
         : await prisma.generationJob.findUnique({ where: { id: recordId }, select: { cancelRequestedAt: true } });
@@ -284,12 +289,37 @@ ${listing}
 </other_design>`;
 }
 
+/** The last thing typed for this project's builds, for a build sent with an empty message. */
+async function earlierPrompt(record) {
+  const jobs = await prisma.generationJob.findMany({
+    where: { projectId: record.projectId, id: { not: record.id } },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+    select: { input: true },
+  });
+  const typed = jobs.map((j) => String(j.input?.prompt ?? "").trim()).find(Boolean);
+  return typed ? typed.slice(0, 4000) : "";
+}
+
 async function processProjectJob(job, record, provider) {
   const { baseVersionId } = record.input;
   const prompt = promptWithMix(record.input);
 
   await setProgress(job, record.id, 10);
-  const { images, documents } = await loadReferences(record);
+  const { images, documents, dribbble } = await loadReferences(record);
+  // What the chat box chose: Copy (the default) or Borrow.
+  const referenceUse = record.input.referenceUse === "feel" ? "feel" : "copy";
+  // Dribbble pictures with nothing typed: the search says what the site is for.
+  // Nothing typed this time: the business described earlier in this project
+  // (PhoneHub in Lahore), else what the search was for.
+  const earlier = !prompt?.trim() && dribbble && referenceUse === "feel" ? await earlierPrompt(record) : "";
+  const request = prompt?.trim()
+    ? prompt
+    : earlier
+      ? `Build the website for this business, as described before:\n${earlier}`
+      : dribbble?.query && referenceUse === "feel"
+        ? `Build an original ${dribbble.query}, under a new business name of your own.`
+        : prompt;
   // The user's images, fonts and files for the site: the AI is told about
   // them, and renders (visual check, score) serve them at /assets/<name>.
   // Their bytes are only read when a browser will render the page.
@@ -335,6 +365,8 @@ async function processProjectJob(job, record, provider) {
   const startedAt = Date.now();
   let stackChoice = null;
   let backendChoice = null;
+  // The stack the page should draw the live preview in (the AI may pick it just below).
+  let pickedStackId = baseStackOfProject(project).id;
   const needStack = stackPending(project);
   const needBackend = backendPending(project);
   if (!base && (needStack || needBackend)) {
@@ -343,6 +375,7 @@ async function processProjectJob(job, record, provider) {
     if (needStack) stackChoice = choice;
     if (needBackend) backendChoice = choice;
     const picked = choice.stack ?? baseStackOfProject(project);
+    pickedStackId = picked.id;
     const hasBackend = needBackend ? choice.backend === true : project.settings?.backend?.enabled === true;
     stack = hasBackend ? withBackend(picked) : picked;
     if (record.type !== "comparison") {
@@ -365,6 +398,7 @@ async function processProjectJob(job, record, provider) {
   // Generate, continue cut-off answers, check the code builds and repair it
   // if needed (src/generation/pipeline.js). Progress: see STAGE_PROGRESS.
   const live = createLiveTracker();
+  live.setStack(pickedStackId);
   const controller = new AbortController();
   const monitor = startJobMonitor(record.id, live, controller);
   // The project's skills, plus any picked for this build only.
@@ -377,7 +411,9 @@ async function processProjectJob(job, record, provider) {
   // builds (they compare one skill alone).
   let plan = { skills: [], components: [], why: null };
   let components = { files: {}, installed: [], failed: [] };
-  if (project.settings?.autoPick !== false && !tried) {
+  // Borrow builds follow the picked design, so no extra design skills are added for them.
+  const borrowing = record.input.referenceUse === "feel";
+  if (project.settings?.autoPick !== false && !tried && !borrowing) {
     await setProgress(job, record.id, STAGE_PROGRESS.planning);
     try {
       const [pickable, menu] = await Promise.all([
@@ -418,7 +454,7 @@ async function processProjectJob(job, record, provider) {
       stack,
       base,
       images,
-      prompt,
+      prompt: request,
       live,
       signal: controller.signal,
       assets: siteAssets,
@@ -427,6 +463,7 @@ async function processProjectJob(job, record, provider) {
       skills,
       components,
       visual: visualCheckFor(images, stack, siteAssets),
+      referenceUse,
       onCall,
       onStage: (stage) => setProgress(job, record.id, STAGE_PROGRESS[stage]),
     });
