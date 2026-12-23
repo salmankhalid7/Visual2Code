@@ -3,6 +3,7 @@ import { logger } from "../lib/logger.js";
 import { prisma } from "../prisma.js";
 import { deleteStoredFile, saveImage } from "../storage/assetStorage.js";
 import { referenceQuery } from "./dribbbleSearch.js";
+import { searchWords } from "./relatedWords.js";
 import { DESIGN_SOURCES, searchDesigns, SOURCE_LABEL } from "./designSearch.js";
 import { captureReference } from "./dribbbleCapture.js";
 
@@ -34,9 +35,28 @@ export function weakPicture(picture) {
   return null;
 }
 
+// Words too general to show what a site is about.
+const GENERAL = new Set(["fine", "best", "new", "good", "top", "great", "local", "modern", "premium", "luxury"]);
+
+/**
+ * Whether a captured site's own text is about the topic: it names the topic
+ * or a related word ("menu", "chef" for a restaurant). Awwwards lists sites
+ * under categories their names don't reveal ("A Space Beyond", filed under
+ * fine dining, is an investment fund). No text (a gallery picture): yes.
+ */
+export function textAbout(text, query) {
+  const words = String(text ?? "").toLowerCase();
+  if (words.trim().length < 80) return true;
+  const wanted = searchWords(query, { max: 14 }).filter((word) => !GENERAL.has(word));
+  if (!wanted.length) return true;
+  return wanted.some((word) => new RegExp(`\\b${word.replace(/[^a-z0-9 ]/g, "").replace(/ /g, "\\s+")}`, "i").test(words));
+}
+
 // Which weak picture to fall back on: a small preview still shows a real
 // design; a blank one shows nothing.
-const WEAK_ORDER = ["preview only", "one screen only", "mostly empty", "almost blank"];
+// How many sites the judge chooses between (each visit takes ~10–20s).
+const JUDGE_POOL = 3;
+const WEAK_ORDER = ["preview only", "one screen only", "mostly empty", "almost blank", "not about the topic"];
 
 export async function findDesignsForProject({
   projectId,
@@ -49,6 +69,8 @@ export async function findDesignsForProject({
   search = searchDesigns,
   capture = captureReference,
   executablePath = env.chromiumPath,
+  // (candidates) -> { best, fits, businesses } | null: the AI judge (designJudge.js).
+  judge = null,
 }) {
   const startedAt = Date.now();
   // The searches to try in order (the AI's topic, then broader); else the word rules'.
@@ -62,43 +84,88 @@ export async function findDesignsForProject({
   // A few spares: a design can be a video or fail to download.
   let query = tries[0];
   let found = [];
-  for (const next of tries) {
-    query = next;
-    found = await search(next, { max: count + 4, used, executablePath });
+  for (const attempt of tries) {
+    query = attempt;
+    found = await search(attempt, { max: count + (judge ? 7 : 4), used, executablePath });
     if (found.length) break;
   }
 
   // The pictures to keep: good ones first; a weak one (a single screen, or
-  // almost blank) only if nothing better turned up.
-  const picked = [];
-  let weak = null;
-  // The build waits 120s for all of this (search included): past 55s, the
+  // almost blank) only if nothing better turned up. With a judge (the AI,
+  // designJudge.js), up to JUDGE_POOL are visited and it picks the one that
+  // is really the same kind of business; if none is, the next few are tried.
+  const pool = judge ? Math.max(count, JUDGE_POOL) : count;
+  // The build waits 140s for all of this (search included): past 55s, the
   // best picture so far will do (one more capture can take ~40s).
   const until = startedAt + tryForMs;
-  for (const shot of found) {
-    if (picked.length >= count) break;
-    if (weak && Date.now() > until) break;
-    let picture;
-    try {
-      picture = await capture(shot, { executablePath });
-    } catch (error) {
-      log.warn("A design couldn't be used", { url: shot.url, source: shot.source, error: error?.message });
+  const rank = (a, b) => WEAK_ORDER.indexOf(a.problem) - WEAK_ORDER.indexOf(b.problem);
+  let picked = null;
+  let next = 0;
+  let weak = [];
+  for (let round = 0; round < 2 && !picked; round += 1) {
+    const good = [];
+    // A second round only while there's time left and candidates to visit.
+    if (round > 0 && (Date.now() > until || next >= found.length)) break;
+    while (next < found.length && good.length < pool) {
+      if ((good.length || weak.length) && Date.now() > until) break;
+      const shot = found[next];
+      next += 1;
+      let picture;
+      try {
+        picture = await capture(shot, { executablePath });
+      } catch (error) {
+        log.warn("A design couldn't be used", { url: shot.url, source: shot.source, error: error?.message });
+        continue;
+      }
+      const problem = weakPicture(picture) ?? (textAbout(picture.text, query) ? null : "not about the topic");
+      if (problem) {
+        log.info("A design's picture shows too little; trying the next", { url: shot.url, source: shot.source, problem });
+        weak.push({ shot, picture, problem });
+        continue;
+      }
+      good.push({ shot, picture });
+    }
+    // A site about something else is never used, even as a fallback.
+    weak = weak.filter((item) => item.problem !== "not about the topic").sort(rank);
+    if (!judge) {
+      picked = good.slice(0, count);
+      if (picked.length < count && weak.length) picked.push(weak[0]);
+      break;
+    }
+    const candidates = [...good, ...weak.slice(0, 2)];
+    if (!candidates.length) continue;
+    const verdict = await judge(candidates.map(({ shot, picture, problem }) => ({
+      title: picture.title || shot.title,
+      url: picture.url || shot.url,
+      source: SOURCE_LABEL[shot.source] ?? shot.source,
+      text: picture.text,
+      preview: Boolean(problem),
+    }))).catch(() => null);
+    if (!verdict) {
+      // The judge couldn't decide: the word rules' order, as before.
+      picked = good.slice(0, count);
+      if (picked.length < count && weak.length) picked.push(weak[0]);
+      break;
+    }
+    log.info("The AI judged the designs", {
+      round,
+      verdict: candidates.map((item, index) => ({ url: item.picture.url || item.shot.url, business: verdict.businesses[index] ?? null, fits: verdict.fits.includes(index) })),
+      best: verdict.best === null ? null : candidates[verdict.best].picture.url,
+    });
+    if (verdict.best === null) {
+      // None is the same kind of business: never used; the weak ones were judged too.
+      weak = [];
       continue;
     }
-    const problem = weakPicture(picture);
-    if (problem) {
-      log.info("A design's picture shows too little; trying the next", { url: shot.url, source: shot.source, problem });
-      if (!weak || WEAK_ORDER.indexOf(problem) < WEAK_ORDER.indexOf(weak.problem)) weak = { shot, picture, problem };
-      continue;
-    }
-    picked.push({ shot, picture });
+    const order = [verdict.best, ...verdict.fits.filter((index) => index !== verdict.best)];
+    picked = order.slice(0, count).map((index) => ({ ...candidates[index], business: verdict.businesses[index] ?? null }));
   }
-  if (picked.length < count && weak) picked.push(weak);
+  picked ??= [];
 
   const saved = [];
   const assets = [];
   try {
-    for (const { shot, picture } of picked) {
+    for (const { shot, picture, business } of picked) {
       const stored = await saveImage({ projectId, buffer: picture.buffer });
       if (!stored) continue;
       saved.push(stored.storageKey);
@@ -110,7 +177,7 @@ export async function findDesignsForProject({
           userId,
           originalName: `${shot.source ?? "dribbble"}-${assets.length + 1}.${picture.ext}`,
           label: "desktop",
-          details: { source: shot.source ?? "dribbble", url: picture.url, title: picture.title, query, capturedAt: new Date().toISOString(), ...(jobId ? { jobId } : {}) },
+          details: { source: shot.source ?? "dribbble", url: picture.url, title: picture.title, query, capturedAt: new Date().toISOString(), ...(business ? { business } : {}), ...(jobId ? { jobId } : {}) },
         },
       }));
     }

@@ -7,6 +7,7 @@ import { loadVersionFiles } from "../projects/versionStore.js";
 import { splitSourceFiles } from "../generation/parseFiles.js";
 import { stackOfProject } from "../stacks/index.js";
 import { orientationOf, photoProvider, reportPhotoUse, searchPhotos, sizedUrl } from "./photoSearch.js";
+import { searchWords } from "../dribbble/relatedWords.js";
 
 /**
  * Real photos instead of placeholders. The AI writes placeholder images that
@@ -240,6 +241,9 @@ export async function replaceImage(access, projectId, body) {
  * by then stay as they are. A failed search never throws.
  */
 // Words of a photo search that don't say what's in the photo.
+// Things in almost any photo of a place or a meal (stems: see stem()).
+const PROPS = new Set(["bowl", "plate", "glass", "glasses", "cup", "mug", "table", "tray", "board", "dish", "setting", "room", "copper", "clay", "brass", "wood", "wooden", "long", "hand", "pull", "pulled", "serving", "served", "interior", "light", "dark", "detail", "macro", "background", "texture"]);
+let propStems = null; // PROPS as stem() makes them, on first use
 const NOT_SUBJECT = new Set(["the", "and", "with", "for", "from", "our", "your", "its", "their", "into", "onto", "over", "under", "near", "next", "beside", "photo", "image", "picture", "shot", "close", "view", "fresh", "big", "small", "very", "hot", "cold", "new", "best", "top", "flat", "front", "back", "side", "full", "being", "while", "some"]);
 
 /** The words of a photo search that name what's in it ("cooks at the flat-top" -> ["cooks"]). */
@@ -274,13 +278,19 @@ export function relevantPhotos(query, photos, { must = [] } = {}) {
     const main = wordsIn(String(photo.alt).split(",").slice(0, 6).join(" "));
     const score = wanted.filter((want) => has(words, want)).length + needed.filter((want) => has(main, want)).length;
     const upFront = wanted.some((want) => has(main, want));
-    return { photo, score, ok: upFront && score - needed.length >= min && needed.every((want) => has(main, want)) };
+    // Dishes, tables and glasses are in every food photo: "kulfi glasses" found
+    // beer glasses, "nihari in copper bowl" a fruit bowl. Those words alone don't count.
+    propStems ??= new Set([...PROPS].map(stem));
+    const things = wanted.filter((want) => !propStems.has(want));
+    const real = things.filter((want) => has(words, want)).length;
+    const enough = things.length ? real >= Math.min(min, things.length) : true;
+    return { photo, score, ok: upFront && enough && score - needed.length >= min && needed.every((want) => has(main, want)) };
   });
   return scored.filter((item) => item.ok).sort((a, b) => b.score - a.score).map((item) => item.photo);
 }
 
 /**
- * The site's subject: a word in most of its photo searches ("watch" on a
+ * The site's subject: a word in half or more of its photo searches ("watch" on a
  * watch brand's site), or null. Photos for that site must show it.
  */
 export function siteSubject(queries) {
@@ -290,14 +300,34 @@ export function siteSubject(queries) {
   for (const query of distinct) {
     for (const word of new Set(subjectWords(query))) {
       const key = stem(word);
+      // A prop ("hand", "table") is never what a site is about.
+      propStems ??= new Set([...PROPS].map(stem));
+      if (propStems.has(key)) continue;
       const entry = counts.get(key) ?? { word, count: 0 };
       entry.count += 1;
       counts.set(key, entry);
     }
   }
   const best = [...counts.values()].sort((a, b) => b.count - a.count)[0];
-  return best && best.count >= 2 && best.count >= distinct.length * 0.3 ? best.word : null;
+  // In at least half the searches: "watch" in 5 of 7 on a watch brand's site.
+  return best && best.count >= 2 && best.count >= distinct.length * 0.5 ? best.word : null;
 }
+
+/**
+ * What a site's photos should be about: its topic's words and related ones
+ * ("fine dining restaurant" -> restaurant, dining, food, cafe, menu, chef,
+ * kitchen, dinner, cuisine…), as stems; null without a topic.
+ */
+export function topicContext(topic) {
+  if (!topic) return null;
+  const words = searchWords(topic, { max: 16 }).flatMap((word) => word.split(" ")).filter((word) => word.length > 2 && !CONTEXT_GENERAL.has(word));
+  return words.length ? [...new Set(words.map(stem))] : null;
+}
+const CONTEXT_GENERAL = new Set(["fine", "best", "new", "good", "top", "great", "local", "modern", "premium", "luxury", "brand", "website", "site"]);
+const inContext = (photo, context) => {
+  const words = String(photo.alt ?? "").toLowerCase().split(/[^a-z]+/).filter((word) => word.length >= 3);
+  return !words.length || context.some((want) => words.some((word) => word.startsWith(want) || want.startsWith(stem(word))));
+};
 
 /**
  * A search, then simpler ones until some photos fit. With a site subject,
@@ -305,7 +335,7 @@ export function siteSubject(queries) {
  * "watch boutique salon interior", then "watch boutique", then "watch"):
  * a plain watch photo beats a barber shop.
  */
-async function searchRelevant(search, query, options, subject = null) {
+async function searchRelevant(search, query, options, subject = null, context = null) {
   const words = subjectWords(query);
   const about = subject && !words.some((word) => stem(word) === stem(subject)) ? `${subject} ${query}` : query;
   const must = subject ? [subject] : [];
@@ -314,13 +344,16 @@ async function searchRelevant(search, query, options, subject = null) {
     ? [about, ...others.slice(0, 2).map((word) => `${subject} ${word}`), subject]
     : [query, others.slice(0, 2).join(" ")];
   for (const attempt of [...new Set(tries.filter(Boolean))]) {
-    const found = relevantPhotos(attempt, await search(attempt, options).catch(() => []), { must });
+    let found = relevantPhotos(attempt, await search(attempt, options).catch(() => []), { must });
+    // On a restaurant's site every photo must look like food or dining
+    // ("captain serving dinner" found a sailboat's captain).
+    if (context?.length) found = found.filter((photo) => inContext(photo, context));
     if (found.length) return found;
   }
   return [];
 }
 
-export async function fillPlaceholderFiles(files, { search = searchPhotos, deadline = Infinity, copy = null } = {}) {
+export async function fillPlaceholderFiles(files, { search = searchPhotos, deadline = Infinity, copy = null, topic = null } = {}) {
   const placeholders = findImages(files).filter((image) => image.placeholder).slice(0, MAX_FILL);
   const used = new Set();
   const credits = [];
@@ -329,19 +362,29 @@ export async function fillPlaceholderFiles(files, { search = searchPhotos, deadl
   // Openverse is slow and limits callers without a key: fewer at a time.
   const atOnce = photoProvider() === "openverse" ? 3 : 6;
   const subject = siteSubject(placeholders.map((image) => image.query));
+  // With a clear subject ("watch") that rule is enough; else the topic's words.
+  const context = subject ? null : topicContext(topic);
   for (let i = 0; i < placeholders.length; i += atOnce) {
     if (Date.now() >= deadline) break;
     const batch = placeholders.slice(i, i + atOnce);
     const results = await Promise.all(batch.map((image) => (image.query
-      ? searchRelevant(search, image.query, { orientation: orientationOf(image.width, image.height) }, subject).catch(() => [])
+      ? searchRelevant(search, image.query, { orientation: orientationOf(image.width, image.height) }, subject, context).catch(() => [])
       : [])));
     results.forEach((photos, j) => { picks[i + j] = photos; });
+  }
+  // Spots nothing specific was found for ("nihari in copper bowl"): a photo
+  // of what the site is about ("fine dining restaurant") rather than an empty box.
+  let general = null;
+  const taken = new Set(picks.flatMap((photos, index) => (photos?.[0] ? [photos[0].id] : [])));
+  if (topic && Date.now() < deadline && placeholders.some((image, index) => image.query && !picks[index]?.length)) {
+    general = await searchRelevant(search, topic, {}, subject).catch(() => []);
+    general = general.filter((photo) => !taken.has(photo.id));
   }
   let replaced = 0;
   let next = files;
   for (const [index, image] of placeholders.entries()) {
     // Each placeholder gets a photo not used for another one.
-    const photo = picks[index]?.find((candidate) => !used.has(candidate.id));
+    const photo = picks[index]?.find((candidate) => !used.has(candidate.id)) ?? (image.query ? general?.find((candidate) => !used.has(candidate.id)) : null);
     if (!photo) {
       skipped.push({ url: image.url, query: image.query });
       continue;

@@ -93,7 +93,7 @@ async function captureLiveOrPicture({ live, image, page, title, html = "" }, { e
           url: page,
           title: cleanTitle || String(captured.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
           mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null,
+          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000),
         };
       }
     } catch (error) {
@@ -184,7 +184,7 @@ async function captureAwwwardsSite(shot, { executablePath, fetchImpl } = {}) {
           url: identifier,
           title: title || String(captured.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
           mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null,
+          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000),
         };
       }
     } catch (error) {
@@ -219,7 +219,7 @@ export async function captureReference(shot, { executablePath, fetchImpl } = {})
       url,
       title: String(shot.title || captured.title || "").replace(/\s+/g, " ").trim().slice(0, 160),
       mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-      width: desktop.width, height: desktop.height, blank: desktop.blank ?? null,
+      width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000),
     };
   }
   // A Made in Webflow entry: a live site (screenshot), with its thumbnail as fallback.

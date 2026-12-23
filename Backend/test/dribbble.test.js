@@ -733,3 +733,71 @@ test("full pages beat small previews; mostly empty pictures are skipped; menus a
   assert.match(shots, /isPanel\(el\)/, "menus, search boxes and error popups stay hidden");
   assert.match(shots, /blankShare\(context/, "every desktop picture is measured for empty space");
 });
+
+test("a site whose own text is about something else is never used (an investment fund filed under fine dining)", async () => {
+  const { textAbout } = await import("../src/dribbble/autoDesign.js");
+  const fund = "RETURNS THAT MATTER. The global economy sits on top of a foundation of nature – ecosystems, biodiversity, soil, water. Change Forces puts capital where it's most needed.";
+  const restaurant = "About Menu House Tour Garden Knowledge Contact Reservations. Home to culinary creativity: our chef's tasting menu changes with the seasons.";
+  assert.equal(textAbout(fund, "fine dining restaurant website"), false);
+  assert.equal(textAbout(restaurant, "fine dining restaurant website"), true);
+  assert.equal(textAbout("", "fine dining restaurant website"), true, "no text (a gallery picture): not judged");
+  assert.equal(textAbout("Hand-finished Swiss timepieces. Explore the chronograph collection and book a boutique visit to see each one up close.", "watch brand website"), true);
+});
+
+test("the design judge: reads what each site really is, and never picks one that doesn't fit", async () => {
+  const { parseJudge, judgeText, judgeDesigns } = await import("../src/dribbble/designJudge.js");
+  const text = judgeText("Saffron & Ember, a Pakistani restaurant", [
+    { title: "A Space Beyond", url: "https://www.changeforcescap.com/", source: "Awwwards", text: "RETURNS THAT MATTER. The global economy…" },
+    { title: "Baan Tepa", url: "https://baantepabkk.com/", source: "Awwwards", text: "", preview: true },
+  ]);
+  assert.match(text, /1\. "A Space Beyond" — changeforcescap\.com, from Awwwards \(full page\)\n   Its text: RETURNS THAT MATTER/);
+  assert.match(text, /2\. "Baan Tepa" — baantepabkk\.com, from Awwwards \(only a small preview picture\)/);
+
+  const answer = '```json\n{"candidates":[{"n":1,"business":"investment fund","fits":false},{"n":2,"business":"fine dining restaurant","fits":true}],"best":1}\n```';
+  assert.deepEqual(parseJudge(answer, 2), { best: 1, fits: [1], businesses: { 0: "investment fund", 1: "fine dining restaurant" } }, "a best that doesn't fit is replaced by one that does");
+  assert.equal(parseJudge('{"candidates":[{"n":1,"fits":false}],"best":0}', 1).best, null);
+  assert.equal(parseJudge("I think number 2", 2), null);
+  assert.equal(await judgeDesigns({ provider: { name: "mock" }, prompt: "x", candidates: [{}] }), null, "the mock AI doesn't judge");
+  const slow = { name: "x", generate: () => new Promise(() => {}) };
+  assert.equal(await judgeDesigns({ provider: slow, prompt: "x", candidates: [{}], timeoutMs: 10 }), null, "too slow: the word rules decide");
+});
+
+test("the judge picks between the visited sites, and an all-wrong batch makes it look at the next ones", async () => {
+  const { prisma } = await import("../src/prisma.js");
+  const { findDesignsForProject } = await import("../src/dribbble/autoDesign.js");
+  const realAsset = prisma.asset;
+  const created = [];
+  prisma.asset = { findMany: async () => [], create: async ({ data }) => { created.push(data); return { id: `a${created.length}`, ...data }; }, deleteMany: async () => {} };
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200_000, 7)]);
+  const site = (n, text) => ({ url: `https://site${n}.com/`, title: `Site ${n}`, source: "awwwards", text });
+  const found = [site(1, "Returns that matter: we invest in food systems and restaurant supply chains"), site(2, "Our menu, our chef, reservations"), site(3, "Seasonal tasting menu and private dining"), site(4, "Tasting menu, wine list, book a table"), site(5, "Our restaurant menu and reservations")];
+  const capture = async (shot) => ({ buffer: png, width: 1440, height: 3600, ext: "png", url: shot.url, title: shot.title, text: `${shot.text} `.repeat(10) });
+  const judged = [];
+  const { deleteStoredFile } = await import("../src/storage/assetStorage.js");
+  try {
+    // Round one: 1 is an investment fund, 3 is the best restaurant.
+    const pickThird = async (candidates) => { judged.push(candidates.map((c) => c.url)); return { best: 2, fits: [1, 2], businesses: { 0: "investment fund", 1: "restaurant", 2: "restaurant" } }; };
+    let result = await findDesignsForProject({ projectId: "test-judge", userId: "u", prompt: "a restaurant", queries: ["restaurant website"], search: async () => found, capture, judge: pickThird });
+    assert.deepEqual(judged[0], ["https://site1.com/", "https://site2.com/", "https://site3.com/"]);
+    assert.equal(result.assets[0].details.url, "https://site3.com/");
+    assert.equal(result.assets[0].details.business, "restaurant");
+
+    // None fits in the first three: the next ones are visited and judged.
+    judged.length = 0;
+    const noneThenFirst = async (candidates) => { judged.push(candidates.map((c) => c.url)); return judged.length === 1 ? { best: null, fits: [], businesses: {} } : { best: 0, fits: [0], businesses: {} }; };
+    result = await findDesignsForProject({ projectId: "test-judge", userId: "u", prompt: "a restaurant", queries: ["restaurant website"], search: async () => found, capture, judge: noneThenFirst });
+    assert.deepEqual(judged[1], ["https://site4.com/", "https://site5.com/"]);
+    assert.equal(result.assets[0].details.url, "https://site4.com/");
+
+    // Nothing fits at all: no design rather than a wrong one.
+    result = await findDesignsForProject({ projectId: "test-judge", userId: "u", prompt: "a restaurant", queries: ["restaurant website"], search: async () => found, capture, judge: async () => ({ best: null, fits: [], businesses: {} }) });
+    assert.deepEqual(result.assets, []);
+
+    // The judge fails: the first good one, as before.
+    result = await findDesignsForProject({ projectId: "test-judge", userId: "u", prompt: "a restaurant", queries: ["restaurant website"], search: async () => found.slice(1), capture, judge: async () => null });
+    assert.equal(result.assets[0].details.url, "https://site2.com/");
+  } finally {
+    prisma.asset = realAsset;
+    await Promise.all(created.map((data) => deleteStoredFile(data.storageKey).catch(() => {})));
+  }
+});

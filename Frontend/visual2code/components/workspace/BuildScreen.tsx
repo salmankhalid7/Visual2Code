@@ -30,7 +30,7 @@ export function buildStep(info: Pick<BuildInfo, "progress" | "stage" | "chars">)
   if (progress >= 88 || stage === "photos") return "photos";
   if (stage && ["checking", "repairing", "polishing", "comparing"].includes(stage)) return "check";
   if (progress >= 80) return "check";
-  if (info.chars > 0 || stage === "continuing" || (stage === "generating" && progress >= 25)) return "write";
+  if (info.chars > 0 || stage === "continuing" || stage === "pages" || (stage === "generating" && progress >= 25)) return "write";
   if (progress >= 15 || stage === "planning") return "plan";
   if (stage === "designs" || progress >= 12) return "design";
   return "read";
@@ -48,6 +48,7 @@ const VERBS: Record<Step, string[]> = {
 };
 const STAGE_VERBS: Record<string, string[]> = {
   continuing: ["Continuing", "Pressing on", "Writing the next part"],
+  pages: ["Writing the other pages at once", "Writing the pages side by side", "Filling in every page"],
   repairing: ["Mending", "Untangling", "Fixing"],
   comparing: ["Comparing with the design", "Squinting", "Eyeballing"],
 };

@@ -7,7 +7,8 @@ import { TOPIC_PHRASES, matchWords, topicWords } from "./dribbbleSearch.js";
  * finds "beauty". Used both to search and to decide what is on topic.
  */
 const RELATED = {
-  restaurant: ["food", "bistro", "dining", "cafe"],
+  restaurant: ["food", "bistro", "dining", "cafe", "menu", "chef", "kitchen", "dinner", "reservation", "cuisine"],
+  watch: ["watches", "timepiece", "chronograph", "horology", "watchmaker"],
   cafe: ["coffee", "food", "restaurant"],
   coffee: ["cafe", "food", "restaurant"],
   bakery: ["food", "cake", "cafe", "pastry"],

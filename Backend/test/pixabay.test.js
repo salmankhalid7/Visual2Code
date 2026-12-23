@@ -94,3 +94,20 @@ test("photos must show the site's subject: no barber shop for a watch boutique, 
   assert.ok(!done.files["index.html"].includes("barber"), "no barber");
   assert.equal(done.replaced, 5);
 });
+
+test("restaurant photos: 'hand' is never the site's subject, props don't count, and every photo must look like food or dining", async () => {
+  const { relevantPhotos, siteSubject, topicContext, fillPlaceholderFiles } = await import("../src/photos/photoService.js");
+  assert.equal(siteSubject(["Hand pulled kulfi", "Hand pulled kulfi glasses", "Saffron biryani in handi", "Seekh kebabs", "Nihari bowl"]), null);
+  const beer = { id: "b", alt: "seafood, beer, dining, glass, hand, dinner" };
+  const kulfi = { id: "k", alt: "kulfi, dessert, indian, food, glass" };
+  assert.deepEqual(relevantPhotos("Hand pulled kulfi glasses", [beer, kulfi]), [kulfi], "hand and glasses alone don't make a match");
+  assert.ok(topicContext("fine dining restaurant").includes("food"));
+  const sailboat = { id: "s", alt: "sailboat, boat, captain, sea" };
+  const dinner = { id: "d", alt: "dinner, private, restaurant, waiter, serving" };
+  const files = { "index.html": '<img src="https://placehold.co/800x600?text=Captain+serving+private+dinner" alt="Captain serving private dinner"><img src="https://placehold.co/800x600?text=Nihari+in+copper+bowl" alt="Nihari in copper bowl">' };
+  const search = async (q) => (/captain/i.test(q) ? [sailboat, dinner] : /restaurant/.test(q) ? [{ id: "r", alt: "restaurant, dining, food, table" }] : []);
+  const done = await fillPlaceholderFiles(files, { search, topic: "fine dining restaurant", copy: null });
+  assert.match(done.files["index.html"], /^<img src="[^"]*"/);
+  assert.equal(done.replaced, 2, "nothing found for nihari: a restaurant photo instead of an empty box");
+  assert.ok(!done.credits.some((credit) => credit?.id === "s"));
+});

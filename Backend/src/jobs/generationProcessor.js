@@ -20,6 +20,7 @@ import { chooseStack } from "../stacks/choose.js";
 import { DESIGN_SOURCES } from "../dribbble/designSearch.js";
 import { designSummary, findDesignsForProject } from "../dribbble/autoDesign.js";
 import { readDesignTopic } from "../dribbble/designTopic.js";
+import { judgeDesigns } from "../dribbble/designJudge.js";
 import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
 import { activeSkillsFor, loadPickedSkills, pickableSkills } from "../skills/skillService.js";
 import { planBuild } from "../library/buildPlanner.js";
@@ -208,7 +209,7 @@ async function markCancelled(record) {
 }
 
 // Job progress per pipeline stage; the UI turns these into words (ChatPanel stageFor).
-const STAGE_PROGRESS = { designs: 12, choosing: 15, planning: 20, generating: 25, continuing: 55, checking: 80, repairing: 83, polishing: 84, comparing: 86, photos: 88 };
+const STAGE_PROGRESS = { designs: 12, choosing: 15, planning: 20, generating: 25, continuing: 55, pages: 65, checking: 80, repairing: 83, polishing: 84, comparing: 86, photos: 88 };
 
 // Real photos for placeholders: at most this long, then the rest stay placeholders.
 const PHOTO_TIME_MS = 45_000;
@@ -304,7 +305,7 @@ async function earlierPrompt(record) {
 }
 
 // How long the design search may take before the build goes on without one.
-const DESIGN_SEARCH_MS = 120_000;
+const DESIGN_SEARCH_MS = 140_000;
 
 /** Whether to look for a design before this build: a project's first build, from words alone. */
 export function wantsDesignSearch({ record, project, provider, images, base, prompt }) {
@@ -345,7 +346,11 @@ async function searchDesignFirst(job, record, prompt, { find = findDesignsForPro
   let timer;
   try {
     const result = await Promise.race([
-      find({ projectId: record.projectId, userId: record.userId, prompt, count: 1, jobId: record.id, queries: topic.queries }),
+      find({
+        projectId: record.projectId, userId: record.userId, prompt, count: 1, jobId: record.id, queries: topic.queries,
+        // The AI reads each visited site and keeps only the same kind of business.
+        judge: (candidates) => judgeDesigns({ provider, prompt, candidates, onCall }),
+      }),
       new Promise((resolve) => { timer = setTimeout(() => resolve(null), DESIGN_SEARCH_MS); }),
     ]);
     const asset = result?.assets?.[0];
@@ -353,7 +358,7 @@ async function searchDesignFirst(job, record, prompt, { find = findDesignsForPro
       log.info("No design found; building without one", { jobId: record.id, query: result?.query ?? null, timedOut: result === null });
       return false;
     }
-    log.info("Design found for the new site", { jobId: record.id, query: result.query, source: asset.details?.source, url: asset.details?.url });
+    log.info("Design found for the new site", { jobId: record.id, query: result.query, source: asset.details?.source, url: asset.details?.url, business: asset.details?.business ?? null });
     return { query: result.query, asset };
   } catch (error) {
     log.warn("The design search failed; building without one", { jobId: record.id, error: error?.message });
@@ -575,7 +580,9 @@ async function processProjectJob(job, record, provider) {
   if (record.type !== "comparison" && provider.name !== "mock" && project.settings?.autoPhotos !== false) {
     try {
       await setProgress(job, record.id, STAGE_PROGRESS.photos);
-      const filled = await fillPlaceholderFiles(files, { deadline: Date.now() + PHOTO_TIME_MS, copy: projectPhotoCopier(record.projectId, record.userId) });
+      // What the site is about ("fine dining restaurant"), for spots nothing specific was found for.
+      const topic = String(autoDesign?.query ?? "").replace(/\bwebsite\b/gi, "").trim() || null;
+      const filled = await fillPlaceholderFiles(files, { deadline: Date.now() + PHOTO_TIME_MS, copy: projectPhotoCopier(record.projectId, record.userId), topic });
       if (filled.replaced) files = filled.files;
       photos = { added: filled.replaced, left: filled.skipped.length, credits: filled.credits };
       if (filled.replaced || filled.skipped.length) log.info("Photos added", { jobId: record.id, added: filled.replaced, left: filled.skipped.length });

@@ -22,8 +22,11 @@ import { figmaTextNote } from "../figma/figmaDesign.js";
 import { skillsPromptText } from "../skills/skillFormat.js";
 import { installedComponentsNote, keepLibraryCss } from "../library/componentLibrary.js";
 import { logger } from "../lib/logger.js";
+import { homeFirstNote, inBatches, missingPages, pageInstructions, plannedPages } from "./parallelPages.js";
 
 const log = logger.child({ component: "generation-pipeline" });
+// How many pages are written at the same time.
+const PAGES_AT_ONCE = 4;
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -71,6 +74,8 @@ export async function runGeneration({
   // Components installed for this build (src/library/componentLibrary.js):
   // { files, installed: [{ id, title, library, path, source }] }.
   components = { files: {}, installed: [] },
+  // New multi-page HTML sites write their other pages side by side (parallelPages.js).
+  parallelPages = true,
   // How many times a cut-off answer is carried on, part by part.
   maxContinuations = 8,
   maxRepairs = 1,
@@ -115,15 +120,16 @@ export async function runGeneration({
   const start = { ...initial, source: { ...initial.source, ...components.files } };
   const usage = { inputTokens: 0, outputTokens: 0 };
   const calls = [];
-  const call = async (purpose, request) => {
+  // `stream: false` for calls running side by side (their text would mix in the live view).
+  const call = async (purpose, request, { stream = true } = {}) => {
     if (signal?.aborted) throw new GenerationCancelledError();
     const startedAt = Date.now();
-    live?.beginCall();
+    if (stream) live?.beginCall();
     // PDF text and the list of the user's files go just before the instructions.
     const content = notes.length
       ? [...request.content.slice(0, -1), ...notes.map((text) => ({ type: "text", text })), request.content.at(-1)]
       : request.content;
-    const output = await provider.generate({ ...request, content, stackId: stack.id, signal, onText: live ? (delta) => live.addText(delta) : undefined });
+    const output = await provider.generate({ ...request, content, stackId: stack.id, signal, onText: live && stream ? (delta) => live.addText(delta) : undefined });
     const callUsage = { inputTokens: output.usage?.inputTokens ?? 0, outputTokens: output.usage?.outputTokens ?? 0 };
     usage.inputTokens += callUsage.inputTokens;
     usage.outputTokens += callUsage.outputTokens;
@@ -137,9 +143,12 @@ export async function runGeneration({
   await onStage("generating");
   // "Make it better" / "use the skills": a redesign of the whole look, not a tweak.
   const redesign = Boolean(base) && isRedesignRequest(prompt);
+  // A new multi-page HTML site: the homepage first, the other pages side by side after (parallelPages.js).
+  const pagePlan = !base && parallelPages && rules.appFile === "index.html" ? plannedPages(prompt) : null;
+  const firstRequest = pagePlan ? `${prompt}\n\n${homeFirstNote(pagePlan)}` : prompt;
   let output = await call("generate", base
     ? { system: EDIT_SYSTEM, content: buildEditContent({ files: base.source, images, feel, instructions: redesign ? `${prompt}\n\n${REDESIGN_NOTE}` : prompt }) }
-    : { system: SYSTEM, content: buildGenerationContent({ images, feel, instructions: prompt }) });
+    : { system: SYSTEM, content: buildGenerationContent({ images, feel, instructions: firstRequest }) });
   // A file left open (cut off, or just never closed) is picked up below.
   let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated && !unfinishedFile(output.text, rules) });
   // The AI's SEO suggestions for a new page (prompt.js asks for a <seo> block).
@@ -167,7 +176,7 @@ export async function runGeneration({
       content: buildEditContent({
         files: source,
         images,
-        instructions: continuationInstructions({ received, request: prompt, partial }),
+        instructions: continuationInstructions({ received, request: firstRequest, partial }),
         heading: "Instructions:",
       }),
     });
@@ -211,6 +220,52 @@ export async function runGeneration({
   // The answer ended without closing the file: keep what was written rather
   // than lose the whole page (the check and repair below finish it off).
   if (partial) source = { ...source, [partial.path]: finishFileText(partial.text) };
+
+  // 2b. The other pages, at the same time, each copying the homepage's look.
+  let pagesWritten = 0;
+  if (pagePlan && typeof source["index.html"] === "string") {
+    await onStage("pages");
+    const shared = Object.fromEntries(Object.entries(source).filter(([filePath]) => filePath === "index.html" || filePath.startsWith("src/")));
+    const writePage = async (page) => {
+      const instructions = pageInstructions({ page, pages: pagePlan, request: prompt });
+      let answer = await call("page", { system: EDIT_SYSTEM, content: buildEditContent({ files: shared, images, feel, instructions, heading: "Instructions:" }) }, { stream: false });
+      let text = parseModelOutput(answer.text).files[page.path];
+      // Cut off: carried on, like the first answer (at most twice).
+      let open = text === undefined && answer.truncated ? unfinishedFile(answer.text, rules) : null;
+      for (let part = 0; open && open.path === page.path && part < 2; part += 1) {
+        answer = await call("page", {
+          system: EDIT_SYSTEM,
+          content: buildEditContent({ files: shared, images, instructions: continuationInstructions({ received: [], request: instructions, partial: open }), heading: "Instructions:" }),
+        }, { stream: false });
+        const next = readContinuation(answer.text);
+        if (next.part === null) break;
+        open = { ...open, text: joinParts(open.text, next.part) };
+        if (next.closed || !answer.truncated) {
+          text = finishFileText(open.text);
+          open = null;
+        }
+      }
+      if (open && open.path === page.path) text = finishFileText(open.text);
+      if (typeof text !== "string" || !/<body[\s>]/i.test(text)) return null;
+      live?.addFinishedFile?.(page.path, text);
+      return { path: page.path, text };
+    };
+    const tryPage = (page) => writePage(page).catch((error) => {
+      if (error instanceof GenerationCancelledError || signal?.aborted) throw error;
+      log.warn("A page couldn't be written; trying again", { page: page.path, error: error?.message });
+      return null;
+    });
+    for (let round = 0; round < 2; round += 1) {
+      const todo = missingPages(pagePlan, source);
+      if (!todo.length) break;
+      const written = await inBatches(todo, PAGES_AT_ONCE, tryPage);
+      for (const page of written.filter(Boolean)) {
+        source = { ...source, [page.path]: page.text };
+        pagesWritten += 1;
+      }
+    }
+    source = rules.fixup({ ...source }) ?? source;
+  }
 
   try {
     source = validateOrThrow(source);
@@ -326,7 +381,7 @@ export async function runGeneration({
     changes: describeChanges(initial.source, source),
     model: calls.at(-1)?.model ?? provider.model,
     usage,
-    pipeline: { calls: calls.length, continuations, repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck, polish, redesign, ...(feel ? { referenceUse: "feel" } : {}) },
+    pipeline: { calls: calls.length, continuations, ...(pagePlan ? { parallelPages: pagesWritten } : {}), repairs, fixedProblems: fixedProblems.slice(0, 10), visualCheck, polish, redesign, ...(feel ? { referenceUse: "feel" } : {}) },
     seo,
   };
 }

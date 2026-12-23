@@ -199,6 +199,16 @@ export function createLiveTracker({ now = () => Date.now() } = {}) {
       draftsCount = 0;
       changed = true;
     },
+    /** A file finished by a call that wasn't streamed (pages written side by side). */
+    addFinishedFile(path, code) {
+      if (!path || typeof code !== "string") return;
+      finished.set(path, true);
+      drafts.delete(path);
+      drafts.set(path, code);
+      chars += code.length;
+      rev += 1;
+      changed = true;
+    },
     /** The stack the site is written in, so the page draws the live preview right. */
     setStack(id) {
       if (id && id !== stackId) {

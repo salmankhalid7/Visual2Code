@@ -315,3 +315,62 @@ test("a file finished while the main page is still being written in parts doesn'
   const result = await runGeneration({ provider: ai.provider, base: null, images: [], prompt: "kinetic", stack: html });
   assert.match(result.files["index.html"], /Ship work<\/h1>/);
 });
+
+test("a multi-page HTML site: the homepage first, then the other pages at the same time, each copying its header", async () => {
+  const { stackById } = await import("../src/stacks/index.js");
+  const html = stackById("html");
+  const page = (name) => `<!doctype html><html lang="en"><head><title>${name}</title><link rel="stylesheet" href="/src/style.css"></head><body><header><a href="/index.html">Home</a> <a href="/menu.html">Menu</a> <a href="/contact.html">Contact</a></header><main><h1>${name}</h1></main></body></html>`;
+  const requests = [];
+  let running = 0;
+  let most = 0;
+  const provider = {
+    name: "fake",
+    model: "fake-1",
+    async generate(request) {
+      requests.push(request);
+      const asked = request.content.at(-1).text;
+      const wanted = /Write ONE new page: (\S+)/.exec(asked)?.[1];
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      running -= 1;
+      const text = wanted
+        ? `<file path="${wanted}">\n${page(wanted)}\n</file>`
+        : `<file path="index.html">\n${page("Home")}\n</file>\n<file path="src/style.css">\nbody { color: #222; }\n</file>`;
+      return { text, truncated: false, model: "fake-1", usage: { inputTokens: 10, outputTokens: 5 } };
+    },
+  };
+  const stages = [];
+  const result = await runGeneration({ provider, base: null, images: [], prompt: "Brewly coffee. Pages: Home, Menu, About Us, Contact.", stack: html, onStage: (s) => stages.push(s) });
+  assert.match(requests[0].content.at(-1).text, /write only index\.html[\s\S]*Do NOT write menu\.html, about-us\.html, contact\.html/);
+  assert.ok(result.files["menu.html"] && result.files["about-us.html"] && result.files["contact.html"], "every page written");
+  assert.equal(most, 3, "the three other pages were written at the same time");
+  assert.equal(result.pipeline.parallelPages, 3);
+  assert.ok(stages.includes("pages"));
+  for (const request of requests.slice(1)) assert.match(request.content[0].text, /<file path="index\.html">/, "each writer sees the homepage");
+});
+
+test("a page that fails is tried once more; a short page list builds in one go", async () => {
+  const { stackById } = await import("../src/stacks/index.js");
+  const html = stackById("html");
+  const doc = (name) => `<!doctype html><html><head><title>${name}</title></head><body><h1>${name}</h1></body></html>`;
+  let failed = false;
+  const provider = {
+    name: "fake",
+    model: "fake-1",
+    async generate(request) {
+      const wanted = /Write ONE new page: (\S+)/.exec(request.content.at(-1).text)?.[1];
+      if (wanted === "menu.html" && !failed) {
+        failed = true;
+        throw new Error("network");
+      }
+      const text = wanted ? `<file path="${wanted}">\n${doc(wanted)}\n</file>` : `<file path="index.html">\n${doc("Home")}\n</file>`;
+      return { text, truncated: false, model: "fake-1", usage: { inputTokens: 1, outputTokens: 1 } };
+    },
+  };
+  const result = await runGeneration({ provider, base: null, images: [], prompt: "Pages: Home, Menu, Contact", stack: html });
+  assert.ok(result.files["menu.html"], "the failed page was written on the second try");
+  const { plannedPages } = await import("../src/generation/parallelPages.js");
+  assert.equal(plannedPages("Brewly coffee. Pages: Home, Menu."), null);
+  assert.equal(plannedPages("a landing page for my app"), null);
+});
