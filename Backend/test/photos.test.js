@@ -46,7 +46,7 @@ test("replaces whole addresses only", () => {
 test("photo services: Pexels or Unsplash with a key, else Openverse; sized addresses", async () => {
   assert.equal(photoProvider({}), "openverse");
   assert.equal(photoProvider({ unsplashAccessKey: "u" }), "unsplash");
-  assert.equal(photoProvider({ pexelsApiKey: "p", unsplashAccessKey: "u" }), "pexels");
+  assert.equal(photoProvider({ pexelsApiKey: "p", unsplashAccessKey: "u" }), "unsplash+pexels");
   assert.equal(orientationOf(1600, 900), "landscape");
   assert.equal(orientationOf(400, 600), "portrait");
   assert.equal(orientationOf(400, 400), "square");

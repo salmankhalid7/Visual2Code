@@ -245,6 +245,12 @@ export async function replaceImage(access, projectId, body) {
 const PROPS = new Set(["bottle", "bottles", "jar", "jars", "box", "bag", "pump", "set", "tube", "can", "pot", "bowl", "plate", "glass", "glasses", "cup", "mug", "table", "tray", "board", "dish", "setting", "room", "copper", "clay", "brass", "wood", "wooden", "long", "hand", "pull", "pulled", "serving", "served", "interior", "light", "dark", "detail", "macro", "background", "texture"]);
 // Brands that show up in stock photo tags (their logo is on the product).
 const BRANDS = new Set(["nivea", "dove", "loreal", "oreal", "garnier", "olay", "neutrogena", "clinique", "lancome", "chanel", "dior", "gucci", "prada", "lv", "vuitton", "rolex", "omega", "casio", "apple", "iphone", "ipad", "macbook", "samsung", "nike", "adidas", "puma", "starbucks", "cocacola", "coca", "pepsi", "mcdonalds", "kfc", "nescafe", "nespresso", "heineken", "ikea", "amazon", "google", "facebook", "instagram", "tesla", "bmw", "mercedes", "audi", "lego", "barbie", "disney", "redbull", "lipton", "nutella", "colgate", "gillette", "johnson", "vaseline"]);
+// Main subjects that are never right unless asked for (food on a non-food search, holidays).
+const OFF_TOPIC = new Set(["cookie", "cookies", "food", "fruit", "fruits", "snack", "dessert", "cake", "cakes", "bread", "meal", "breakfast", "lunch", "dinner", "nuts", "nut", "walnuts", "candy", "chocolate", "pumpkin", "halloween", "christmas", "easter", "xmas", "santa", "jack"]);
+const FOOD_WORDS = /^(food|cook|cooking|chef|kitchen|restaurant|cafe|bakery|menu|dish|dishes|meal|dinner|lunch|breakfast|dessert|cake|bread|coffee|tea|fruit|snack|kulfi|biryani|kebab|pizza|burger)/;
+const foodSearch = (words) => [...words].some((word) => FOOD_WORDS.test(word) && word !== "kitchen");
+const WOODS = /\b(walnut|oak|teak|maple|cherry|mahogany|ebony|pine|cedar|rosewood|sheesham|ash|beech|birch|acacia)\b/i;
+const WOOD_CONTEXT = new Set(["inter", "furnit", "architect", "home", "deco", "carpen", "joine"]);
 let propStems = null; // PROPS as stem() makes them, on first use
 const NOT_SUBJECT = new Set(["the", "and", "with", "for", "from", "our", "your", "its", "their", "into", "onto", "over", "under", "near", "next", "beside", "photo", "image", "picture", "shot", "close", "view", "fresh", "big", "small", "very", "hot", "cold", "new", "best", "top", "flat", "front", "back", "side", "full", "being", "while", "some"]);
 
@@ -282,7 +288,13 @@ export function relevantPhotos(query, photos, { must = [] } = {}) {
     const score = wanted.filter((want) => has(words, want)).length + needed.filter((want) => has(main, want)).length;
     // A stock photo of someone else's product (a Nivea tin for "night balm"):
     // never, unless the search names that brand.
-    if (words.some((word) => BRANDS.has(word) && !wantedRaw.has(word))) return { photo, score: 0, ok: false };
+    // (Pixabay's address names the photo too: "…/ipad-tablet-technology-…".)
+    const named = [...words, ...wordsIn(String(photo.credit?.link ?? "").replace(/^https?:\/\/[^/]+/, ""))];
+    if (named.some((word) => BRANDS.has(word) && !wantedRaw.has(word))) return { photo, score: 0, ok: false };
+    // Food or a holiday as the photo's main subject, when the search isn't
+    // about that ("carved walnut detail" found walnut cookies and a jack-o'-lantern).
+    const lead = main.slice(0, 5);
+    if (lead.some((word) => OFF_TOPIC.has(word) && !wantedRaw.has(word)) && !foodSearch(wantedRaw)) return { photo, score: 0, ok: false };
     const upFront = wanted.some((want) => has(main, want));
     // Dishes, tables and glasses are in every food photo: "kulfi glasses" found
     // beer glasses, "nihari in copper bowl" a fruit bowl. Those words alone don't count.
@@ -341,7 +353,10 @@ const inContext = (photo, context) => {
  * "watch boutique salon interior", then "watch boutique", then "watch"):
  * a plain watch photo beats a barber shop.
  */
-async function searchRelevant(search, query, options, subject = null, context = null) {
+async function searchRelevant(search, rawQuery, options, subject = null, context = null) {
+  // On an interior or furniture site, "walnut" is the wood, not the nut.
+  const woody = context?.some((want) => WOOD_CONTEXT.has(want)) && WOODS.test(rawQuery) && !/\bwood/i.test(rawQuery);
+  const query = woody ? rawQuery.replace(WOODS, (word) => `${word} wood`) : rawQuery;
   const words = subjectWords(query);
   const about = subject && !words.some((word) => stem(word) === stem(subject)) ? `${subject} ${query}` : query;
   const must = subject ? [subject] : [];
@@ -367,9 +382,14 @@ export async function fillPlaceholderFiles(files, { search = searchPhotos, deadl
   const picks = new Array(placeholders.length);
   // Openverse is slow and limits callers without a key: fewer at a time.
   const atOnce = photoProvider() === "openverse" ? 3 : 6;
-  const subject = siteSubject(placeholders.map((image) => image.query));
-  // The topic's words too ("skincare": skin, beauty, cosmetics, serum…), with or without a subject.
+  // (Each search asks every library with a key at the same time.)
+  // The topic's words ("skincare": skin, beauty, cosmetics, serum…).
   const context = topicContext(topic);
+  // A word in most searches is the subject only if it is what the site is
+  // about ("watch" on a watch brand's site), not a material it keeps naming
+  // ("walnut" on an interior studio's site: Pixabay's walnuts are nuts).
+  let subject = siteSubject(placeholders.map((image) => image.query));
+  if (subject && context && !context.some((want) => stem(subject).startsWith(want) || want.startsWith(stem(subject)))) subject = null;
   for (let i = 0; i < placeholders.length; i += atOnce) {
     if (Date.now() >= deadline) break;
     const batch = placeholders.slice(i, i + atOnce);

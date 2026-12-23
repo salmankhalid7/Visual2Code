@@ -15,8 +15,8 @@ const HIT = {
   pageURL: "https://pixabay.com/photos/tea-42/",
 };
 
-test("Pixabay comes first when its key is set, and its photos are marked to be copied", async () => {
-  assert.equal(photoProvider({ pixabayApiKey: "k", pexelsApiKey: "p" }), "pixabay");
+test("Pixabay photos are marked to be copied", async () => {
+  assert.equal(photoProvider({ pixabayApiKey: "k", pexelsApiKey: "p" }), "pexels+pixabay");
   assert.equal(photoProvider({ pexelsApiKey: "p" }), "pexels");
   clearPhotoCache();
   const asked = [];
@@ -119,4 +119,35 @@ test("no branded products (a Nivea tin for a night balm), and 'bottle' is never 
   assert.deepEqual(relevantPhotos("sea buckthorn night balm cream", [nivea, balm]), [balm]);
   assert.deepEqual(relevantPhotos("nivea cream tin", [nivea]), [nivea], "unless the search names the brand");
   assert.equal(siteSubject(["rosehip serum glass bottle", "oat cleanser pump bottle", "three bottle skincare set", "face oil dropper"]), null);
+});
+
+test("interior studio photos: 'walnut' is the wood (not the site's subject, not the nut), and no cookies or pumpkins", async () => {
+  const { relevantPhotos, siteSubject, topicContext } = await import("../src/photos/photoService.js");
+  const queries = ["walnut kitchen cabinets", "carved walnut screen", "bedroom walnut headboard", "living room walnut interior", "multani tile bathroom"];
+  assert.equal(siteSubject(queries), "walnut", "a word in most searches…");
+  const context = topicContext("interior design studio");
+  assert.ok(!context.some((want) => "walnut".startsWith(want)), "…but not what an interior studio is about, so not the subject");
+  const cookies = { id: "c", alt: "cookies, walnuts, cinnamon sticks, wood, baking, homemade" };
+  const pumpkin = { id: "p", alt: "halloween, pumpkin, carved, jack-o-lantern, decoration" };
+  const screen = { id: "s", alt: "screen, carved, wood, walnut, interior, pattern" };
+  assert.deepEqual(relevantPhotos("carved walnut wood detail", [cookies, pumpkin, screen]), [screen]);
+  assert.deepEqual(relevantPhotos("walnut cookies", [cookies]), [cookies], "a bakery asking for them still gets them");
+});
+
+test("every library with a key is searched at once, and their photos take turns (best library first)", async () => {
+  clearPhotoCache();
+  const fetchImpl = async (url) => {
+    const host = new URL(url).hostname;
+    if (host === "api.unsplash.com") return Response.json({ results: [1, 2].map((n) => ({ id: `u${n}`, width: 10, height: 10, alt_description: "chai cup", urls: { raw: `https://images.unsplash.com/u${n}`, small: "s" }, user: { name: "U" }, links: {} })) });
+    if (host === "api.pexels.com") return Response.json({ photos: [{ id: 1, width: 10, height: 10, alt: "chai cup", url: "https://www.pexels.com/photo/1", photographer: "P", src: { original: "https://images.pexels.com/1", medium: "m" } }] });
+    if (host === "pixabay.com") return Response.json({ hits: [HIT] });
+    throw new Error(host);
+  };
+  const config = { pixabayApiKey: "k", pexelsApiKey: "p", unsplashAccessKey: "u" };
+  assert.equal(photoProvider(config), "unsplash+pexels+pixabay");
+  const photos = await searchPhotos("chai cup", { config, fetchImpl });
+  assert.deepEqual(photos.map((photo) => photo.source), ["unsplash", "pexels", "pixabay", "unsplash"]);
+  clearPhotoCache();
+  const oneDown = await searchPhotos("chai cup", { config, fetchImpl: async (url) => (new URL(url).hostname === "api.pexels.com" ? new Response("no", { status: 500 }) : fetchImpl(url)) });
+  assert.deepEqual(oneDown.map((photo) => photo.source), ["unsplash", "pixabay", "unsplash"], "a library that fails is simply left out");
 });

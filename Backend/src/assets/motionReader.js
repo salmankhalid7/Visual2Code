@@ -242,11 +242,13 @@ export function summarizeMotion(raw) {
     const same = reveals.filter((_, i) => kinds[i] === kind);
     const distance = kind === "up" || kind === "down" ? round(Math.abs(most(same.map((r) => round(r.dy, 10)))), 10) : kind === "left" || kind === "right" ? round(Math.abs(most(same.map((r) => round(r.dx, 10)))), 10) : null;
     const durations = same.map((r) => ms(r.duration)).filter(Boolean);
+    // Hundreds of pixels is a panel sliding in, not a reveal: copied as a long but sane rise.
+    const sane = distance && distance > 120 ? 120 : distance;
     reveal = {
       kind,
       count: reveals.length,
       share: raw.marked ? Math.round((reveals.length / raw.marked) * 100) / 100 : null,
-      distance,
+      distance: sane,
       scale: kind === "zoom" ? most(same.map((r) => r.scale)) : null,
       duration: durations.length ? most(durations.map((d) => round(d, 100))) : null,
       easing: most(same.map((r) => r.easing).filter(Boolean)),

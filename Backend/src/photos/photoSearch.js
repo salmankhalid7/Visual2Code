@@ -20,11 +20,22 @@ const cache = new Map();
 const OPENVERSE_REST_MS = 10 * 60_000;
 let openverseRestingUntil = 0;
 
+/**
+ * Every photo library with a key, best first: Unsplash (magazine-quality),
+ * Pexels, Pixabay (largest, more dated). Searched together, so a photo spot
+ * gets the best match from all of them. With no key: Openverse alone.
+ */
+export function photoProviders(config = env) {
+  const list = [];
+  if (config.unsplashAccessKey) list.push("unsplash");
+  if (config.pexelsApiKey) list.push("pexels");
+  if (config.pixabayApiKey) list.push("pixabay");
+  return list.length ? list : ["openverse"];
+}
+
+/** The libraries searched, as one name ("unsplash+pixabay"). */
 export function photoProvider(config = env) {
-  if (config.pixabayApiKey) return "pixabay";
-  if (config.pexelsApiKey) return "pexels";
-  if (config.unsplashAccessKey) return "unsplash";
-  return "openverse";
+  return photoProviders(config).join("+");
 }
 
 /** "landscape" | "portrait" | "square" for a width and height. */
@@ -146,8 +157,18 @@ export async function searchPhotos(query, options = {}) {
   return [];
 }
 
-async function searchOnce(q, { orientation = "landscape", perPage = 15, page = 1, config = env, fetchImpl = fetch } = {}) {
-  const provider = photoProvider(config);
+async function searchOnce(q, options = {}) {
+  const lists = await Promise.all(photoProviders(options.config ?? env).map((provider) => searchProvider(provider, q, options)));
+  // Take turns, best library first: Unsplash's 1st, Pexels' 1st, Pixabay's 1st,
+  // then each one's 2nd… Equal matches then favour the better library.
+  const merged = [];
+  for (let i = 0; i < Math.max(0, ...lists.map((list) => list.length)); i += 1) {
+    for (const list of lists) if (list[i]) merged.push(list[i]);
+  }
+  return merged;
+}
+
+async function searchProvider(provider, q, { orientation = "landscape", perPage = 15, page = 1, config = env, fetchImpl = fetch } = {}) {
   const key = `${provider}|${orientation}|${perPage}|${page}|${q.toLowerCase()}`;
   const hit = cache.get(key);
   if (hit && hit.at > Date.now() - (provider === "pixabay" ? PIXABAY_CACHE_MS : CACHE_MS)) return hit.photos;
