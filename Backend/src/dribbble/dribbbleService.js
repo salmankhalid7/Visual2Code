@@ -6,7 +6,8 @@ import { loadCredentialKey, workspaceCredentialIds, workspaceOf } from "../ai/cr
 import { assertWithinBudget, recordAiCall } from "../usage/usageService.js";
 import { UnrecoverableError } from "bullmq";
 import { searchReferences, referenceQuery } from "./dribbbleSearch.js";
-import { DESIGN_SOURCES, searchDesigns, SOURCE_LABEL } from "./designSearch.js";
+import { SOURCE_LABEL } from "./designSearch.js";
+import { findDesignsForProject } from "./autoDesign.js";
 import { captureReference } from "./dribbbleCapture.js";
 import { buildExtractContent, DESIGN_EXTRACT_SYSTEM, parseDesignSystem } from "./designExtract.js";
 import { generateSite, resolveStack } from "./rebuild.js";
@@ -14,7 +15,6 @@ import { prisma } from "../prisma.js";
 import { findAccessibleProject, MAX_ASSETS_PER_PROJECT, toPublicAsset } from "../projects/projectService.js";
 import { Permission } from "../auth/permissions.js";
 import { AuditAction, recordAudit } from "../audit/auditLog.js";
-import { deleteStoredFile, saveImage } from "../storage/assetStorage.js";
 
 /**
  * The Dribbble pipeline, end to end:
@@ -70,60 +70,18 @@ export async function dribbbleReferencesForProject(access, projectId, body = {})
   if (existing + count > MAX_ASSETS_PER_PROJECT) {
     throw conflict(`A project can hold at most ${MAX_ASSETS_PER_PROJECT} files. Delete some you no longer need first.`);
   }
-  const query = referenceQuery(body.prompt);
-  // Designs this person already used in any project: skipped, so new sites start from new designs.
-  const usedAssets = await prisma.asset.findMany({
-    where: { userId: access.user.id, kind: "REFERENCE_IMAGE", OR: DESIGN_SOURCES.map((source) => ({ details: { path: ["source"], equals: source } })) },
-    select: { details: true },
-  });
-  const used = new Set(usedAssets.map((asset) => asset.details?.url).filter(Boolean));
-  const found = await searchDesigns(query, { max: count + 2, used, executablePath: env.chromiumPath });
-  if (!found.length) {
+  const { query, assets: created } = await findDesignsForProject({ projectId, userId: access.user.id, prompt: body.prompt, count });
+  if (!created.length) {
     throw httpError(422, `No designs about \"${query.replace(/ website$/, "")}\" were found on Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance, One Page Love or Land-book. Try another word for it (e.g. \"academy\" instead of \"school\").`, { code: "dribbble_none" });
   }
-
-  const saved = [];
-  const created = [];
-  try {
-    // A few spares: a shot can be a video or fail to download.
-    for (const shot of found) {
-      if (created.length >= count) break;
-      let picture;
-      try {
-        picture = await captureReference(shot, { executablePath: env.chromiumPath });
-      } catch (error) {
-        log.warn("A design couldn't be used", { url: shot.url, source: shot.source, error: error?.message });
-        continue;
-      }
-      const stored = await saveImage({ projectId, buffer: picture.buffer });
-      if (!stored) continue;
-      saved.push(stored.storageKey);
-      created.push(await prisma.asset.create({
-        data: {
-          ...stored,
-          kind: "REFERENCE_IMAGE",
-          projectId,
-          userId: access.user.id,
-          originalName: `${shot.source ?? "dribbble"}-${created.length + 1}.${picture.ext}`,
-          label: "desktop",
-          details: { source: shot.source ?? "dribbble", url: picture.url, title: picture.title, query, capturedAt: new Date().toISOString() },
-        },
-      }));
-    }
-    if (!created.length) throw httpError(422, "The designs couldn't be downloaded just now. Try again in a minute.", { code: "dribbble_failed" });
-    await recordAudit(access, AuditAction.ASSET_UPLOADED, {
-      projectId, targetType: "asset", targetId: created[0].id, metadata: { kind: "DRIBBBLE", query, pictures: created.length },
-    });
-    return {
-      query,
-      references: created.map((asset) => ({ url: asset.details.url, title: asset.details.title, source: asset.details.source, sourceLabel: SOURCE_LABEL[asset.details.source] ?? "Design" })),
-      assets: created.map(toPublicAsset),
-    };
-  } catch (error) {
-    await prisma.asset.deleteMany({ where: { storageKey: { in: saved } } }).catch(() => {});
-    await Promise.all(saved.map((key) => deleteStoredFile(key).catch(() => {})));
-    throw error;
-  }
+  await recordAudit(access, AuditAction.ASSET_UPLOADED, {
+    projectId, targetType: "asset", targetId: created[0].id, metadata: { kind: "DRIBBBLE", query, pictures: created.length },
+  });
+  return {
+    query,
+    references: created.map((asset) => ({ url: asset.details.url, title: asset.details.title, source: asset.details.source, sourceLabel: SOURCE_LABEL[asset.details.source] ?? "Design" })),
+    assets: created.map(toPublicAsset),
+  };
 }
 
 /** A reference summary the client sees (never the full screenshot). */

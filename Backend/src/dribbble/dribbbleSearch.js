@@ -36,9 +36,40 @@ const WEB_WORDS = /\b(web|website|web ?design|landing|home ?page|homepage|site|e
 // Words of a request that aren't its topic ("make a school website please").
 const FILLER = new Set(["make", "build", "create", "want", "need", "please", "plz", "pls", "can", "could", "would", "you", "like", "give", "get", "nice", "good", "great", "beautiful", "cool", "simple", "new", "some", "kind", "sort", "type", "our", "your", "mine", "just", "really", "very", "something", "one", "website", "web", "site", "websites", "sites", "landing", "page", "pages", "design", "designs", "homepage", "for", "and", "with", "the", "about", "that", "this", "which", "who", "are", "have"]);
 
+// Describing words that aren't the topic ("a specialty coffee shop" is about coffee).
+const ADJECTIVES = new Set(["specialty", "speciality", "premium", "luxury", "luxurious", "modern", "artisan", "artisanal", "boutique", "professional", "busy", "local", "best", "fresh", "organic", "family", "traditional", "authentic", "elegant", "minimal", "minimalist", "bold", "creative", "small", "big", "top", "leading", "trusted", "affordable", "cheap", "friendly", "cozy", "cosy", "classic", "independent", "award", "winning", "certified", "online", "pakistani", "indian", "italian", "american", "british", "global", "international", "name", "named", "called"]);
+
+/**
+ * The part of a request that says what the business is: without its name
+ * ("Brewly, a coffee shop…" → "a coffee shop…"), where it is ("in Lahore")
+ * or the rest of the description (other sentences, "Pages: …").
+ */
+export function topicClause(prompt) {
+  let text = String(prompt ?? "").replace(/\s+/g, " ").trim();
+  // "Brewly, a …" / "FitTrack Pro – an …" / "Spice Route: the …" / "Brewly is a …"
+  text = text.replace(/^[^,.:;!?]{1,40}?\s*(?:,|:|\s[-–—]\s)\s*(?=(?:a|an|the|our|my)\s)/i, "");
+  text = text.replace(/^(?:[A-Z0-9][\w'&.]*\s+){0,3}[A-Z0-9][\w'&.]*\s+(?:is|are)\s+(?=(?:a|an|the)\s)/, "");
+  // "Orbit Cloud: web hosting …"
+  text = text.replace(/^(?:[A-Z0-9][\w'&.]*\s+){0,2}[A-Z0-9][\w'&.]*\s*:\s+/, "");
+  // "… called Brewly" / "named Brewly"
+  text = text.replace(/\s(?:called|named)\s+(?:[A-Z0-9][\w'&.]*\s*){1,3}/g, " ");
+  // The first sentence only.
+  text = text.split(/(?<=[a-z0-9)])[.!?]\s|\n/i)[0];
+  // Not where it is, nor who it serves when the business was named before that.
+  text = text.replace(/\s(?:in|at|near|from|based in|located in)\s.*$/i, "");
+  const before = (word) => text.split(new RegExp(`\\s${word}\\s`, "i"))[0];
+  for (const word of ["for", "with", "that", "which", "who", "where"]) {
+    if (topicWords(before(word)).some((w) => !ADJECTIVES.has(w))) text = before(word);
+  }
+  return text.trim();
+}
+
 export function deriveQuery(prompt) {
   // The topic words, then "website": Dribbble's search matches any word, so
-  // "make ... please" brought back unrelated designs.
+  // "make ... please" brought back unrelated designs. The business's name,
+  // town and describing words are left out (they find nothing, or the wrong thing).
+  const clause = topicWords(topicClause(prompt)).filter((word) => !ADJECTIVES.has(word));
+  if (clause.length) return `${clause.slice(0, 3).join(" ")} website`;
   const topics = topicWords(prompt);
   if (topics.length) return `${topics.slice(0, 4).join(" ")} website`;
   return String(prompt ?? "")
@@ -78,9 +109,27 @@ export function isAboutTopic(title, query) {
   return aboutTopic({ title }, matchWords(query));
 }
 
+// Two words that only mean the topic together: "project management" is not
+// any project (an oyster charity) and "interior design" is not any design.
+export const TOPIC_PHRASES = [
+  ["real", "estate"], ["coffee", "shop"], ["ice", "cream"], ["car", "wash"], ["project", "management"], ["time", "tracking"],
+  ["web", "hosting"], ["food", "delivery"], ["interior", "design"], ["personal", "training"], ["digital", "marketing"],
+  ["event", "planning"], ["social", "media"], ["fitness", "coaching"],
+];
+
+/** Topic words with known phrases kept whole (["project management", "tool"]). */
+function withPhrases(words) {
+  let out = [...words];
+  for (const [a, b] of TOPIC_PHRASES) {
+    const i = out.indexOf(a);
+    if (i >= 0 && out[i + 1] === b) out = [...out.slice(0, i), `${a} ${b}`, ...out.slice(i + 2)];
+  }
+  return out;
+}
+
 // Words that say what kind of place it is, not what it sells: "phone store"
 // must match phones, not any store (a rug store, a supplement store).
-const KIND = new Set(["store", "stores", "shop", "shops", "online", "ecommerce", "commerce", "business", "company", "brand", "agency", "services", "service", "official", "local", "small", "app", "platform"]);
+const KIND = new Set(["store", "stores", "shop", "shops", "online", "ecommerce", "commerce", "business", "company", "brand", "agency", "services", "service", "official", "local", "small", "app", "platform", "tool", "tools", "software", "solution", "solutions", "system", "systems", "studio", "studios", "firm", "firms", "group", "house", "co"]);
 
 /** The words a design's title must match: the topic without the kind of place, unless that is all there is. */
 export function matchWords(query) {
@@ -95,7 +144,9 @@ function aboutTopic(shot, topics) {
   if (!topics.length) return true;
   // "Phone version of a shoe store" is a shoe store shown on a phone.
   const words = String(shot.title ?? "").toLowerCase().replace(/\b(phone|mobile|tablet|desktop)\s+(version|view|screens?|layout|app)\b/g, " ").split(/[^a-z0-9]+/);
-  return topics.some((topic) => words.some((word) => word.startsWith(topic.slice(0, Math.max(4, topic.length - 2)))));
+  const has = (topic) => words.some((word) => word.startsWith(topic.slice(0, Math.max(4, topic.length - 2))));
+  // A phrase needs all its words ("project management", not just "project").
+  return withPhrases(topics).some((topic) => topic.split(" ").every(has));
 }
 
 export function pickReferences(shots, { max = 3, query = "" } = {}) {

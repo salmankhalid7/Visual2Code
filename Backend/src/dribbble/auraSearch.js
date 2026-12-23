@@ -113,6 +113,23 @@ export async function searchAura(query, { max = 12, fetchImpl = fetch } = {}) {
   return pickAuraSites(popular, { query, max });
 }
 
+/**
+ * The design's full page code, when its author shares it (most public Aura
+ * designs do): rendered, it gives the whole page, not just the small preview
+ * picture (which shows only the top, inside a mockup frame). "" when not shared.
+ */
+export async function auraSiteCode(input, { fetchImpl = fetch } = {}) {
+  const raw = String(input ?? "").trim();
+  const slug = auraAssetSlug(raw) || (/^[A-Za-z0-9_-]+$/.test(raw) ? raw : "");
+  if (!slug) return "";
+  const rows = await rest(`shared_code?select=code,language,share_source_code,private&slug=eq.${encodeURIComponent(slug)}&limit=1`, { fetchImpl });
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || row.private === true || row.share_source_code === false) return "";
+  if (row.language && row.language !== "html") return "";
+  const code = String(row.code ?? "");
+  return /<(html|body)\b/i.test(code) && code.length < 2_000_000 ? code : "";
+}
+
 /** Reads one Aura design from the public table. */
 export async function auraSiteInfo(input, { fetchImpl = fetch } = {}) {
   const raw = String(input ?? "").trim();

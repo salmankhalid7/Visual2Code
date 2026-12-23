@@ -111,7 +111,233 @@ const defaultResolve = (host) => lookup(host, { all: true, verbatim: true });
  * `resolve`, `allowHost` and `browserArgs` are for tests: they replace DNS
  * lookups, let a local test server through, and map a name to it.
  */
-export async function captureWebsite(input, { executablePath, timeoutMs = 30_000, resolve = defaultResolve, allowHost = () => false, browserArgs, withStyles = false, maxShotHeight = MAX_CAPTURE_HEIGHT } = {}) {
+// Buttons that close a popup or banner without signing up or buying.
+const CLOSE_WORDS = /^(?:x|×|✕|✖|close|close dialog|dismiss|no,? thanks?\b.*|no thank you|not now|maybe later|skip|continue (?:to site|shopping|browsing)|got it|ok|okay|accept(?: all)?(?: cookies)?|allow(?: all)?(?: cookies)?|agree|i agree|reject(?: all)?|decline|only necessary|necessary only)$/i;
+
+/** In the page: closes popups and cookie banners, and shows sections still waiting to be scrolled in. */
+function tidyInPage(closeWords) {
+  const close = new RegExp(closeWords.source, closeWords.flags);
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const label = (el) => (el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent || "").replace(/\s+/g, " ").trim();
+  const covering = (el) => {
+    const style = getComputedStyle(el);
+    if (!["fixed", "sticky"].includes(style.position) || style.display === "none" || style.visibility === "hidden") return false;
+    const r = el.getBoundingClientRect();
+    return r.width * r.height > vw * vh * 0.18 || (r.width > vw * 0.6 && r.height > 90 && r.top > vh * 0.4);
+  };
+  // 1. Their own close / "no thanks" / cookie buttons, inside a popup or banner.
+  const layers = [...document.querySelectorAll("body *")].filter((el) => {
+    if (el.matches("[role=dialog],[aria-modal=true],dialog[open]")) return true;
+    return covering(el);
+  });
+  for (const layer of layers) {
+    const button = [...layer.querySelectorAll("button,a,[role=button],[aria-label]")].find((el) => close.test(label(el)));
+    try { button?.click(); } catch {}
+  }
+  // 2. Anything still covering the page on top of it: removed (a header bar
+  // along the top stays, and so does a fixed background behind the page).
+  const POPUP = /modal|popup|pop-up|overlay|dialog|cookie|consent|gdpr|newsletter|klaviyo|privy|lightbox|backdrop|banner/i;
+  const onTop = (el) => {
+    const z = Number.parseInt(getComputedStyle(el).zIndex, 10);
+    return (Number.isFinite(z) && z >= 5) || POPUP.test(`${el.id} ${el.className}`) || el.matches("[role=dialog],[aria-modal=true],dialog");
+  };
+  for (const el of [...document.querySelectorAll("body *")]) {
+    if (!el.isConnected || !covering(el) || !onTop(el)) continue;
+    const r = el.getBoundingClientRect();
+    const topBar = r.top <= 2 && r.height < vh * 0.25;
+    if (!topBar) el.remove();
+  }
+  for (const root of [document.documentElement, document.body]) {
+    if (!root) continue;
+    root.style.setProperty("overflow", "visible", "important");
+    root.classList.remove("modal-open", "no-scroll", "overflow-hidden", "noscroll");
+  }
+  // 3. Pinned sections (the text stays put while you scroll a long blank
+  // runway): the runway is squeezed out, so the picture shows the section once.
+  document.querySelectorAll(".pin-spacer").forEach((el) => {
+    el.style.setProperty("padding", "0", "important");
+    el.style.setProperty("height", "auto", "important");
+  });
+  for (const el of document.querySelectorAll("body *")) {
+    const style = getComputedStyle(el);
+    if (style.position !== "sticky" && !(style.position === "fixed" && el.closest(".pin-spacer"))) continue;
+    const parent = el.parentElement;
+    if (!parent || parent === document.body) continue;
+    if (parent.getBoundingClientRect().height < vh * 1.6) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.top < 2 && rect.height < vh * 0.25) continue; // a sticky header
+    el.style.setProperty("position", "relative", "important");
+    el.style.setProperty("top", "auto", "important");
+    parent.style.setProperty("height", "auto", "important");
+    parent.style.setProperty("min-height", "0", "important");
+  }
+  // 4. Sections still invisible because they wait for a scroll animation.
+  document.querySelectorAll("[data-aos]").forEach((el) => el.classList.add("aos-animate"));
+  // Hidden on purpose until clicked (menus, search boxes, carts, error
+  // messages): these stay hidden, or they'd cover the page (Koba's search
+  // dropdown and mobile menu did). Only content in the page's flow is shown.
+  const PANEL = /(menu|nav|drawer|dropdown|search|popup|pop-up|modal|dialog|overlay|cart|basket|mega|submenu|tooltip|toast|error|alert|offcanvas|off-canvas|sidebar|lightbox|cookie|consent|newsletter|login|account)/i;
+  const isPanel = (el) => {
+    for (let node = el, depth = 0; node && node !== document.body && depth < 10; node = node.parentElement, depth += 1) {
+      if (node.getAttribute("aria-hidden") === "true" || /^(dialog|menu|listbox|alertdialog|tooltip)$/.test(node.getAttribute("role") ?? "")) return true;
+      if (node.tagName === "NAV" || node.tagName === "DIALOG") return true;
+      if (PANEL.test(`${typeof node.className === "string" ? node.className : ""} ${node.id}`)) return true;
+    }
+    return false;
+  };
+  for (const el of document.querySelectorAll("body *")) {
+    const style = getComputedStyle(el);
+    if (style.position === "fixed" || style.position === "absolute") continue;
+    const hidden = Number(style.opacity) < 0.05 || style.visibility === "hidden";
+    if (!hidden) continue;
+    if (isPanel(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 24 || r.height < 12) continue;
+    if (!el.textContent?.trim() && !el.querySelector("img,svg,video,picture,canvas")) continue;
+    el.style.setProperty("opacity", "1", "important");
+    el.style.setProperty("visibility", "visible", "important");
+    el.style.setProperty("transform", "none", "important");
+    el.style.setProperty("clip-path", "none", "important");
+  }
+}
+
+/**
+ * The share (0–1) of a screenshot's 150px strips that are one flat colour:
+ * read from the picture itself, in a blank page of the same browser.
+ */
+async function blankShare(context, jpeg) {
+  const sheet = await context.newPage();
+  try {
+    await sheet.setContent("<html><body></body></html>");
+    return await sheet.evaluate(async (src) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const width = 360;
+      const height = Math.round((img.height * width) / img.width);
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, width, height);
+      const band = Math.max(8, Math.round((150 * width) / img.width));
+      let flat = 0;
+      let total = 0;
+      for (let y = 0; y + band <= height; y += band) {
+        const { data } = ctx.getImageData(0, y, width, band);
+        let sum = 0;
+        let sumSq = 0;
+        let n = 0;
+        for (let i = 0; i < data.length; i += 16) {
+          const l = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+          sum += l;
+          sumSq += l * l;
+          n += 1;
+        }
+        const sd = Math.sqrt(Math.max(0, sumSq / n - (sum / n) ** 2));
+        total += 1;
+        if (sd < 2.5) flat += 1;
+      }
+      return total ? flat / total : 0;
+    }, `data:image/jpeg;base64,${Buffer.from(jpeg).toString("base64")}`);
+  } finally {
+    await sheet.close().catch(() => {});
+  }
+}
+
+/**
+ * Screens of a one-screen site, wheel-scrolled one at a time, joined top to
+ * bottom: { jpeg, height, cut }, or null when scrolling shows nothing new.
+ */
+async function screenByScreen(page, context, size, limit) {
+  const most = Math.max(2, Math.floor(limit / size.height));
+  const frames = [];
+  const until = Date.now() + 25_000; // never slows a build by more than this
+  // The intro / loading animation first: give it time to finish.
+  await page.mouse.move(size.width / 2, size.height / 2).catch(() => {});
+  await page.waitForTimeout(2000);
+  let cut = false;
+  for (let i = 0; i < most + 1 && Date.now() < until; i += 1) {
+    const frame = await page.screenshot({ type: "jpeg", quality: 75, timeout: 15_000 }).catch(() => null);
+    if (!frame) break;
+    const last = frames.at(-1);
+    // The same picture again: the end of the site.
+    if (last && Math.abs(last.length - frame.length) / last.length < 0.004) break;
+    if (frames.length === most) {
+      cut = true;
+      break;
+    }
+    frames.push(frame);
+    for (let step = 0; step < 4; step += 1) {
+      await page.mouse.wheel(0, size.height / 4).catch(() => {});
+      await page.waitForTimeout(120);
+    }
+    await page.keyboard.press("PageDown").catch(() => {});
+    await page.waitForTimeout(1300);
+  }
+  if (frames.length < 2) return null;
+  // Joined in a blank page of the same browser (pictures as data: addresses).
+  const sheet = await context.newPage();
+  try {
+    await sheet.setViewportSize({ width: size.width, height: size.height });
+    await sheet.setContent(`<html><body style="margin:0;background:#fff">${frames.map((f) => `<img style="display:block;width:${size.width}px;height:${size.height}px" src="data:image/jpeg;base64,${f.toString("base64")}">`).join("")}</body></html>`);
+    await sheet.waitForLoadState("load").catch(() => {});
+    const height = frames.length * size.height;
+    const jpeg = await sheet.screenshot({ type: "jpeg", quality: 75, fullPage: true, clip: { x: 0, y: 0, width: size.width, height }, timeout: 15_000 });
+    return { jpeg, height, cut };
+  } finally {
+    await sheet.close().catch(() => {});
+  }
+}
+
+/** Runs in the page: animated canvases (WebGL backgrounds) and 3D embeds become still pictures. */
+function freezeCanvases() {
+  for (const canvas of document.querySelectorAll("canvas")) {
+    let still = "";
+    try {
+      still = canvas.toDataURL("image/jpeg", 0.8);
+    } catch {
+      still = "";
+    }
+    const box = canvas.getBoundingClientRect();
+    const img = document.createElement("img");
+    if (still && still.length > 2000) img.src = still;
+    else if (lightTextOver(canvas)) img.style.background = "#0a0a0a";
+    img.style.cssText = `${canvas.style.cssText};width:${box.width}px;height:${box.height}px;object-fit:cover;`;
+    img.className = canvas.className;
+    canvas.replaceWith(img);
+  }
+  // Unicorn Studio / Spline embeds keep animating: stop them. Their picture
+  // can't be kept, so light text that sat on them gets a dark backdrop.
+  for (const el of document.querySelectorAll("iframe[src*='spline'], spline-viewer, [data-us-project]")) {
+    const dark = lightTextOver(el);
+    el.style.visibility = "hidden";
+    if (dark && el.parentElement) el.parentElement.style.background = "#0a0a0a";
+  }
+  window.requestAnimationFrame = () => 0;
+
+  // Whether the headings over this background are light (so it was dark).
+  function lightTextOver(el) {
+    const host = el.closest("section, main, header, [class*='hero']") ?? el.parentElement;
+    const heading = host?.querySelector("h1, h2, p");
+    if (!heading) return false;
+    const [r, g, b] = (getComputedStyle(heading).color.match(/\d+(\.\d+)?/g) ?? []).map(Number);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6;
+  }
+}
+
+/** Closes popups and cookie banners and shows hidden sections, before a screenshot. Never fails. */
+export async function tidyForScreenshot(page) {
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.evaluate(tidyInPage, { source: CLOSE_WORDS.source, flags: CLOSE_WORDS.flags }).catch(() => {});
+  await page.waitForTimeout(400).catch(() => {});
+  // A popup that closed with an animation, or a second one that followed.
+  await page.evaluate(tidyInPage, { source: CLOSE_WORDS.source, flags: CLOSE_WORDS.flags }).catch(() => {});
+  await page.waitForTimeout(200).catch(() => {});
+}
+
+export async function captureWebsite(input, { executablePath, timeoutMs = 30_000, resolve = defaultResolve, allowHost = () => false, browserArgs, withStyles = false, maxShotHeight = MAX_CAPTURE_HEIGHT, html = null } = {}) {
   const url = normalizeWebsiteUrl(input);
   const isPublicHost = hostChecker(resolve);
   const allowed = async (target) => {
@@ -147,6 +373,17 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
       try {
         // Every request (the page, a redirect, an image, a script's fetch) is checked.
         await context.route("**/*", async (route) => ((await allowed(route.request().url())) ? route.continue() : route.abort("blockedbyclient")));
+        // A design shared as code (Aura): its page is shown at its own address,
+        // so its pictures and fonts load as they do on the site.
+        if (html) await context.route(url, (route) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: html }));
+        // WebGL keeps its last drawn picture, so a 3D background can be frozen as it looked.
+        await context.addInitScript(() => {
+          const original = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function getContext(type, options) {
+            if (/webgl/i.test(String(type))) return original.call(this, type, { ...(options ?? {}), preserveDrawingBuffer: true });
+            return original.call(this, type, options);
+          };
+        }).catch(() => {});
         const page = await context.newPage();
         page.setDefaultTimeout(timeoutMs);
         let response;
@@ -163,24 +400,59 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
         // down once so lazy images load.
         await page.waitForLoadState("load", { timeout: 10_000 }).catch(() => {});
         await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
+        // A "Now loading" / "47%" intro screen: wait (up to 10s) for the real site.
+        for (let waited = 0; waited < 10_000; waited += 1000) {
+          const loading = await page.evaluate(() => {
+            const text = (document.body?.innerText ?? "").trim();
+            return text.length < 2000 && /\b(now\s+)?loading\b|^\s*\d{1,3}\s*%\s*$/im.test(text.slice(0, 300));
+          }).catch(() => false);
+          if (!loading) break;
+          await page.waitForTimeout(1000);
+        }
+        // Slowly, like a person: sections that fade or slide in on scroll
+        // only appear once they've been scrolled to.
         await page.evaluate(async (max) => {
-          const step = window.innerHeight;
+          const step = Math.round(window.innerHeight * 0.6);
           for (let y = 0; y < Math.min(document.documentElement.scrollHeight, max); y += step) {
             window.scrollTo(0, y);
-            await new Promise((r) => setTimeout(r, 100));
+            await new Promise((r) => setTimeout(r, 220));
           }
+          window.scrollTo(0, Math.min(document.documentElement.scrollHeight, max));
+          await new Promise((r) => setTimeout(r, 400));
           window.scrollTo(0, 0);
         }, MAX_CAPTURE_HEIGHT).catch(() => {});
         await page.waitForLoadState("networkidle", { timeout: 2000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await page.waitForTimeout(500);
+        // Popups, cookie banners and still-hidden sections would hide the design.
+        await tidyForScreenshot(page);
 
         const fullHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)).catch(() => size.height);
         // Taller pictures cost more for the AI (and some refuse them): callers that only need the look ask for less.
         const limit = Math.min(maxShotHeight, MAX_CAPTURE_HEIGHT);
         const height = Math.max(size.height, Math.min(fullHeight, limit));
-        const jpeg = await page.screenshot({ type: "jpeg", quality: 75, fullPage: true, clip: { x: 0, y: 0, width: size.width, height }, animations: "disabled" });
-        const shot = { viewport, width: size.width, height, cut: fullHeight > limit, jpeg };
+        const take = (timeout) => page.screenshot({ type: "jpeg", quality: 75, fullPage: true, clip: { x: 0, y: 0, width: size.width, height }, animations: "disabled", timeout });
+        let jpeg;
+        try {
+          jpeg = await take(Math.min(timeoutMs, 20_000));
+        } catch (error) {
+          if (!/Timeout/i.test(error?.message ?? "")) throw error;
+          // A 3D/WebGL background that never stops drawing can stall the
+          // screenshot: freeze it (canvases become still pictures) and retry.
+          await page.evaluate(freezeCanvases).catch(() => {});
+          await page.waitForTimeout(300);
+          jpeg = await take(20_000);
+        }
+        let shot = { viewport, width: size.width, height, cut: fullHeight > limit, jpeg };
+        // A site that is only one screen tall moves its content with the
+        // mouse wheel (3D / scroll-animated "experience" sites): go through it
+        // screen by screen like a person, and join the screens into one picture.
+        if (viewport === "desktop" && fullHeight <= size.height * 1.15) {
+          const joined = await screenByScreen(page, context, size, limit).catch(() => null);
+          if (joined) shot = { viewport, width: size.width, height: joined.height, cut: joined.cut, jpeg: joined.jpeg };
+        }
         if (viewport !== "desktop") return { shot };
+        // How much of the picture is empty (a page whose content never appeared).
+        shot.blank = await blankShare(context, shot.jpeg).catch(() => null);
         const read = await page.evaluate(() => ({ title: document.title || "", text: document.body?.innerText ?? "" })).catch(() => ({ title: "", text: "" }));
         const text = read.text.replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();
         const styles = withStyles ? await page.evaluate(readPageStyles).catch(() => null) : undefined;

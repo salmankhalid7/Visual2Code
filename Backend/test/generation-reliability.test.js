@@ -284,3 +284,34 @@ test("the screenshot page bundles the project (React, icons, fonts) without a br
   assert.ok(html.includes('createRoot') || html.includes("createRoot"), "React is bundled in");
   assert.equal(findBrowser("/definitely/not/here"), null);
 });
+
+test("a page the AI left open at the end of a normal answer is kept, not lost", async () => {
+  const { stackById } = await import("../src/stacks/index.js");
+  const html = stackById("html");
+  const page = '<file path="index.html">\n<!doctype html><html lang="en"><head><title>Kinetic</title></head><body><header>Kinetic</header><section><h1>Ship work, not status updates</h1></section></body></html>\n';
+  // Finished normally (not cut off), but no </file>.
+  const ai = scripted({ text: `<file path="src/style.css">\n@import "tailwindcss";\n</file>\n${page}` });
+  const result = await runGeneration({ provider: ai.provider, base: null, images: [], prompt: "kinetic", stack: html });
+  assert.match(result.files["index.html"], /Ship work, not status updates/);
+});
+
+test("file tags written with single quotes still count", async () => {
+  const { stackById } = await import("../src/stacks/index.js");
+  const html = stackById("html");
+  const ai = scripted({ text: "<file path='index.html'>\n<!doctype html><html lang=\"en\"><head><title>K</title></head><body><h1>Hi</h1></body></html>\n</file>\n<file path='src/style.css'>\n@import \"tailwindcss\";\n</file>" });
+  const result = await runGeneration({ provider: ai.provider, base: null, images: [], prompt: "kinetic", stack: html });
+  assert.match(result.files["index.html"], /<h1>Hi<\/h1>/);
+});
+
+test("a file finished while the main page is still being written in parts doesn't throw the site away", async () => {
+  const { stackById } = await import("../src/stacks/index.js");
+  const html = stackById("html");
+  const ai = scripted(
+    { text: '<file path="index.html">\n<!doctype html><html lang="en"><head><title>Kinetic</title></head><body><header>Kinetic</header>', truncated: true },
+    // It finishes the stylesheet and starts the page again, still cut off.
+    { text: '<file path="src/style.css">\n@import "tailwindcss";\nbody { color: #111; }\n</file>\n<file path="index.html">\n<!doctype html><html lang="en"><head><title>Kinetic</title></head><body><header>Kinetic</header><section><h1>Ship work</h1>', truncated: true },
+    { text: '<continue path="index.html">\n</section></body></html>\n</continue>' },
+  );
+  const result = await runGeneration({ provider: ai.provider, base: null, images: [], prompt: "kinetic", stack: html });
+  assert.match(result.files["index.html"], /Ship work<\/h1>/);
+});

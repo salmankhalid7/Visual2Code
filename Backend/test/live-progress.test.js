@@ -102,3 +102,44 @@ test("the pipeline feeds the live view and stops on Cancel", async () => {
     GenerationCancelledError,
   );
 });
+
+test("the snapshot carries the newest code being typed, for the build screen", () => {
+  const live = createLiveTracker();
+  assert.equal(live.snapshot().tail, undefined, "nothing written yet");
+  live.addText('<file path="index.html">\n<!doctype html>\n<html><body><h1>Spice Route</h1>');
+  let snap = live.snapshot();
+  assert.equal(snap.tailPath, "index.html");
+  assert.match(snap.tail, /<h1>Spice Route<\/h1>$/);
+  assert.doesNotMatch(snap.tail, /<file/);
+  live.addText("x".repeat(5000));
+  snap = live.snapshot();
+  assert.ok(snap.tail.length <= 1400, "only the newest part is sent");
+  live.addText("</body></html>\n</file>\n");
+  snap = live.snapshot();
+  assert.equal(snap.tailPath, null, "between files");
+  assert.doesNotMatch(snap.tail, /<\/?file/);
+});
+
+test("a page being written is shown one finished section at a time, with a section list", async () => {
+  const { pageSections, showableSections } = await import("../src/generation/liveTracker.js");
+  const start = '<!doctype html><html><head><style>body{margin:0}</style></head><body>';
+  const nav = '<header class="top"><nav><a href="#menu">Menu</a></nav></header>';
+  const hero = '<section id="hero-banner"><h1>Spice Route</h1><p>Charcoal grill</p></section>';
+  const half = '<section><h2>Our <em>menu</em></h2><div class="cards"><div>Karahi';
+  const page = start + nav + hero + half;
+  const { sections } = pageSections(page);
+  assert.deepEqual(sections, [{ name: "Top bar", done: true }, { name: "Hero Banner", done: true }, { name: "Our menu", done: false }]);
+  const shown = showableSections(page);
+  assert.ok(shown.endsWith("</section>"), "cut after the last finished section");
+  assert.doesNotMatch(shown, /Karahi/, "the half-written section isn't shown");
+  assert.equal(showableSections(start + '<header><nav>'), "", "nothing finished yet");
+  // A page without section tags falls back to the last complete tag.
+  assert.match(showableSections(start + "<div><h1>Hi</h1><p>par"), /<p>$/);
+
+  const live = createLiveTracker();
+  live.addText(`<file path="index.html">\n${page}`);
+  assert.equal(live.snapshot().sections.length, 3);
+  live.addText("</div></div></section><footer>Lahore</footer></body></html>\n</file>\n");
+  const done = live.snapshot().sections;
+  assert.deepEqual(done.map((s) => s.done), [true, true, true, true], "all finished once the page is");
+});

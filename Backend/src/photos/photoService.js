@@ -251,27 +251,70 @@ const stem = (word) => word.replace(/(ies|es|s|ing|ed)$/, "").slice(0, Math.max(
 
 /**
  * The photos whose description (Pixabay's tags, Unsplash's alt text) names
- * something in the search, best match first. Stock sites match loosely
- * ("flat-top" found a girl in a tank top), so a photo about none of the
- * search's words is never used. Photos without a description are kept.
+ * what the search is about, best match first. Stock sites match loosely: one
+ * shared word is not enough ("boutique salon interior" found a barber shop,
+ * "gold dress watch" a woman in a dress), so a photo needs two of a longer
+ * search's words (one of a short one), and every `must` word (the site's
+ * subject, e.g. "watch"). Photos without a description are kept, last.
  */
-export function relevantPhotos(query, photos) {
-  const wanted = subjectWords(query).map(stem);
+export function relevantPhotos(query, photos, { must = [] } = {}) {
+  const wanted = [...new Set(subjectWords(query).map(stem))];
   if (!wanted.length) return photos;
+  const needed = must.map((word) => stem(word.toLowerCase()));
+  // "Karak chai" is tagged "chai, tea": a short search needs only one word.
+  const min = wanted.length >= 3 ? 2 : 1;
+  const has = (words, want) => words.some((word) => word.startsWith(want) || want.startsWith(stem(word)));
+  // (Bits under 3 letters, like the "s" of "hairdresser's", match nothing.)
+  const wordsIn = (text) => String(text ?? "").toLowerCase().split(/[^a-z]+/).filter((word) => word.length >= 3);
   const scored = photos.map((photo) => {
-    const words = String(photo.alt ?? "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
-    if (!words.length) return { photo, score: 0.5 };
-    return { photo, score: wanted.filter((want) => words.some((word) => word.startsWith(want) || want.startsWith(stem(word)))).length };
+    const words = wordsIn(photo.alt);
+    if (!words.length) return { photo, score: needed.length ? 0 : 0.5, ok: !needed.length };
+    // A photo's first tags say what it shows; later ones are loose extras (a
+    // portrait of a woman tagged "watch" 18th). The site's subject must be up front.
+    const main = wordsIn(String(photo.alt).split(",").slice(0, 6).join(" "));
+    const score = wanted.filter((want) => has(words, want)).length + needed.filter((want) => has(main, want)).length;
+    const upFront = wanted.some((want) => has(main, want));
+    return { photo, score, ok: upFront && score - needed.length >= min && needed.every((want) => has(main, want)) };
   });
-  return scored.filter((item) => item.score > 0).sort((a, b) => b.score - a.score).map((item) => item.photo);
+  return scored.filter((item) => item.ok).sort((a, b) => b.score - a.score).map((item) => item.photo);
 }
 
-/** A search, then simpler ones (its single subject words, longest first) until some photos fit. */
-async function searchRelevant(search, query, options) {
+/**
+ * The site's subject: a word in most of its photo searches ("watch" on a
+ * watch brand's site), or null. Photos for that site must show it.
+ */
+export function siteSubject(queries) {
+  const distinct = [...new Set(queries.filter(Boolean).map((q) => q.toLowerCase()))];
+  if (distinct.length < 2) return null;
+  const counts = new Map();
+  for (const query of distinct) {
+    for (const word of new Set(subjectWords(query))) {
+      const key = stem(word);
+      const entry = counts.get(key) ?? { word, count: 0 };
+      entry.count += 1;
+      counts.set(key, entry);
+    }
+  }
+  const best = [...counts.values()].sort((a, b) => b.count - a.count)[0];
+  return best && best.count >= 2 && best.count >= distinct.length * 0.3 ? best.word : null;
+}
+
+/**
+ * A search, then simpler ones until some photos fit. With a site subject,
+ * every try keeps it ("boutique salon interior" on a watch site searches
+ * "watch boutique salon interior", then "watch boutique", then "watch"):
+ * a plain watch photo beats a barber shop.
+ */
+async function searchRelevant(search, query, options, subject = null) {
   const words = subjectWords(query);
-  const tries = [query, ...[...new Set(words)].sort((a, b) => b.length - a.length).slice(0, 2)];
-  for (const attempt of tries) {
-    const found = relevantPhotos(attempt, await search(attempt, options).catch(() => []));
+  const about = subject && !words.some((word) => stem(word) === stem(subject)) ? `${subject} ${query}` : query;
+  const must = subject ? [subject] : [];
+  const others = [...new Set(words)].filter((word) => !subject || stem(word) !== stem(subject)).sort((a, b) => b.length - a.length);
+  const tries = subject
+    ? [about, ...others.slice(0, 2).map((word) => `${subject} ${word}`), subject]
+    : [query, others.slice(0, 2).join(" ")];
+  for (const attempt of [...new Set(tries.filter(Boolean))]) {
+    const found = relevantPhotos(attempt, await search(attempt, options).catch(() => []), { must });
     if (found.length) return found;
   }
   return [];
@@ -285,11 +328,12 @@ export async function fillPlaceholderFiles(files, { search = searchPhotos, deadl
   const picks = new Array(placeholders.length);
   // Openverse is slow and limits callers without a key: fewer at a time.
   const atOnce = photoProvider() === "openverse" ? 3 : 6;
+  const subject = siteSubject(placeholders.map((image) => image.query));
   for (let i = 0; i < placeholders.length; i += atOnce) {
     if (Date.now() >= deadline) break;
     const batch = placeholders.slice(i, i + atOnce);
     const results = await Promise.all(batch.map((image) => (image.query
-      ? searchRelevant(search, image.query, { orientation: orientationOf(image.width, image.height) }).catch(() => [])
+      ? searchRelevant(search, image.query, { orientation: orientationOf(image.width, image.height) }, subject).catch(() => [])
       : [])));
     results.forEach((photos, j) => { picks[i + j] = photos; });
   }

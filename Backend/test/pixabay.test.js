@@ -71,3 +71,26 @@ test("a stock photo about none of the search's words is never used", async () =>
   const burger = { id: "c", alt: "burger, cheese, fries" };
   assert.deepEqual(relevantPhotos("smash burger with melted cheese", [girl, burger]), [burger]);
 });
+
+test("photos must show the site's subject: no barber shop for a watch boutique, no woman in a dress for a dress watch", async () => {
+  const { relevantPhotos, siteSubject, fillPlaceholderFiles } = await import("../src/photos/photoService.js");
+  const barber = { id: "1", alt: "barber, shop, salon, interior" };
+  const woman = { id: "2", alt: "woman, model, dress, gold" };
+  const gull = { id: "3", alt: "gull, bird, sea, flying, dive" };
+  const watch = { id: "4", alt: "watch, wrist, gold, luxury" };
+  const queries = ["watchmaker bench with gold watch", "gold dress watch macro", "steel dive watch on wrist", "chronograph watch dial", "boutique salon interior"];
+  assert.equal(siteSubject(queries), "watch");
+  assert.equal(siteSubject(["croissant", "sourdough loaf", "baker at oven"]), null, "a varied page has no single subject");
+  assert.deepEqual(relevantPhotos("gold dress watch macro", [woman, watch], { must: ["watch"] }), [watch]);
+  assert.deepEqual(relevantPhotos("steel dive watch on wrist", [gull], { must: ["watch"] }), []);
+  assert.deepEqual(relevantPhotos("watch boutique salon interior", [barber], { must: ["watch"] }), []);
+
+  // The whole fill: the boutique placeholder asks for a watch boutique, never the barber.
+  const files = { "index.html": queries.map((q, i) => `<img src="https://placehold.co/600x400?text=${encodeURIComponent(q)}" alt="${q}">`).join("\n") };
+  const asked = [];
+  const search = async (q) => { asked.push(q); return /watch/.test(q) ? [barber, woman, gull, { ...watch, id: `w${asked.length}` }] : [barber]; };
+  const done = await fillPlaceholderFiles(files, { search });
+  assert.ok(asked.includes("watch boutique salon interior"), "the subject is added to searches that lack it");
+  assert.ok(!done.files["index.html"].includes("barber"), "no barber");
+  assert.equal(done.replaced, 5);
+});

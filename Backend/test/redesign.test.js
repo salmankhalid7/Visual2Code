@@ -62,11 +62,13 @@ test("a one-file page is shown while it's being written, safely cut, and carried
   live.addText('<file path="index.html">\n<!doctype html><html><body><header><h1>Wickfield Bakehouse</h1></header><main><section><h2>Our bread</h2><p>Sour');
   clock = 2000;
   const first = live.takeDraftsIfChanged();
-  assert.match(first.files["index.html"], /Our bread<\/h2><p>$/);
+  // Only finished sections: the header, not the half-written bread section.
+  assert.match(first.files["index.html"], /Wickfield Bakehouse<\/h1><\/header>$/);
+  assert.doesNotMatch(first.files["index.html"], /Our bread/);
   assert.equal(live.takeDraftsIfChanged(), null, "nothing new yet");
   live.addText("dough baked at 5am.</p></section>");
   clock = 2500;
-  assert.equal(live.takeDraftsIfChanged(), null, "not more often than every 1.5 seconds");
+  assert.equal(live.takeDraftsIfChanged(), null, "not more often than every second");
   clock = 4000;
   assert.match(live.takeDraftsIfChanged().files["index.html"], /baked at 5am\.<\/p><\/section>$/);
   // Cut off: the next answer carries the page on.

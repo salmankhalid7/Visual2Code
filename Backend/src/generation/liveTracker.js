@@ -5,15 +5,17 @@
  * Files finished in an earlier call (e.g. before a continuation) stay in
  * the list as done.
  */
-const FILE_OPEN = /<file\s+path\s*=\s*"([^"]+)"\s*>/g;
-const FILE_BLOCK = /<file\s+path\s*=\s*"([^"]+)"\s*>([\s\S]*?)<\/file>/g;
+const FILE_OPEN = /<file\s+path\s*=\s*["']([^"']+)["']\s*>/g;
+const FILE_BLOCK = /<file\s+path\s*=\s*["']([^"']+)["']\s*>([\s\S]*?)<\/file>/g;
 const MAX_FILES_SHOWN = 60;
 // The finished files' code, for the live preview: at most this much in all.
 const MAX_DRAFT_CHARS = 400_000;
 
-const CONTINUE_OPEN = /<continue\s+path\s*=\s*"([^"]+)"\s*>/;
+const CONTINUE_OPEN = /<continue\s+path\s*=\s*["']([^"']+)["']\s*>/;
 // A page being written is shown at most this often (it is redrawn each time).
-const PARTIAL_EVERY_MS = 1500;
+const PARTIAL_EVERY_MS = 1000;
+// The last bit of code being written, shown on the build screen as it types.
+const TAIL_CHARS = 1400;
 
 const cleanPath = (raw) => raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
 
@@ -41,6 +43,68 @@ export function showablePage(raw) {
 
 const isPage = (path) => /\.html?$/i.test(path);
 
+const SECTION_TAG = /<(\/?)(header|nav|section|footer)\b([^>]*)>/gi;
+const MAX_SECTIONS_SHOWN = 30;
+
+const titleCase = (text) => text.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim().replace(/\b\w/g, (c) => c.toUpperCase());
+
+/** A readable name for a page section: its id, label or first heading. */
+function sectionName(tag, attrs, inner, index) {
+  if (tag === "header" || tag === "nav") return "Top bar";
+  if (tag === "footer") return "Footer";
+  const id = /\bid\s*=\s*["']([^"']{2,40})["']/i.exec(attrs)?.[1];
+  if (id) return titleCase(id);
+  const label = /\baria-label\s*=\s*["']([^"']{2,40})["']/i.exec(attrs)?.[1];
+  if (label) return titleCase(label);
+  const heading = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i.exec(inner)?.[1]?.replace(/<[^>]+>/g, " ").replace(/&[a-z#0-9]+;/gi, " ").trim();
+  if (heading) return heading.replace(/\s+/g, " ").slice(0, 36);
+  return `Section ${index + 1}`;
+}
+
+/**
+ * The page's top-level sections (header, nav, section, footer, not ones
+ * inside another) as the AI writes them: { sections: [{ name, done }], end }
+ * where `end` is where the last finished one closes (0: none yet).
+ */
+export function pageSections(raw) {
+  const html = String(raw ?? "");
+  const bodyAt = html.search(/<body[\s>]/i);
+  if (bodyAt === -1) return { sections: [], end: 0 };
+  const sections = [];
+  let depth = 0;
+  let open = null;
+  let end = 0;
+  SECTION_TAG.lastIndex = bodyAt;
+  for (let match; (match = SECTION_TAG.exec(html));) {
+    const [, closing, rawTag, attrs] = match;
+    const tag = rawTag.toLowerCase();
+    if (!closing) {
+      if (depth === 0) open = { tag, attrs, start: match.index + match[0].length };
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0 && open) {
+        sections.push({ name: sectionName(open.tag, open.attrs, html.slice(open.start, match.index), sections.length), done: true });
+        end = match.index + match[0].length;
+        open = null;
+      }
+    }
+  }
+  if (open) sections.push({ name: sectionName(open.tag, open.attrs, html.slice(open.start), sections.length), done: false });
+  return { sections: sections.slice(0, MAX_SECTIONS_SHOWN), end };
+}
+
+/**
+ * The part of a half-written page to show: up to the end of its last
+ * finished section, so each section appears whole, one after another. A page
+ * built without section tags is shown up to its last complete tag instead.
+ */
+export function showableSections(raw) {
+  const { sections, end } = pageSections(raw);
+  if (!sections.length) return showablePage(raw);
+  return end ? showablePage(String(raw).slice(0, end)) : "";
+}
+
 /** Joins a carried-on part onto the text so far, dropping a repeated seam. */
 function joinParts(before, after) {
   const max = Math.min(400, before.length, after.length);
@@ -53,6 +117,9 @@ function joinParts(before, after) {
 export function createLiveTracker({ now = () => Date.now() } = {}) {
   let stage = "generating";
   let stackId = null;
+  // The design the site is built from ({ title, sourceLabel, … }), false when none was found.
+  let design = null;
+  let lastSections = [];
   let text = "";
   let chars = 0;
   const finished = new Map(); // path -> true, from earlier calls
@@ -139,6 +206,10 @@ export function createLiveTracker({ now = () => Date.now() } = {}) {
         changed = true;
       }
     },
+    setDesign(next) {
+      design = next ?? null;
+      changed = true;
+    },
     setStage(next) {
       if (next !== stage) {
         stage = next;
@@ -164,7 +235,7 @@ export function createLiveTracker({ now = () => Date.now() } = {}) {
           drafts.set(open.path, blockCode(open.text));
           rev += 1;
         } else {
-          const shown = showablePage(open.text);
+          const shown = showableSections(open.text);
           if (/<body[\s>]/i.test(shown) && shown !== partialSent && now() - partialSentAt >= PARTIAL_EVERY_MS) {
             page = { path: open.path, code: shown };
             partialSent = shown;
@@ -190,7 +261,28 @@ export function createLiveTracker({ now = () => Date.now() } = {}) {
     snapshot() {
       const files = new Map([...finished].map(([path]) => [path, { path, done: true }]));
       for (const file of filesInText()) files.set(file.path, file.done || finished.has(file.path) ? { ...file, done: true } : file);
-      return { stage, chars, files: [...files.values()].slice(0, MAX_FILES_SHOWN), rev, ...(stackId ? { stack: stackId } : {}) };
+      // The newest code, so the page can show it being typed (the file being
+      // written, or the answer's end between files).
+      const open = writing();
+      const source = open && !open.done ? open.text : text.replace(/<\/?(file|continue)[^>]*>/g, "");
+      const tail = source.slice(-TAIL_CHARS);
+      // The sections of the page being written (or the last page finished).
+      if (open && isPage(open.path)) lastSections = pageSections(open.text).sections;
+      else if (lastSections.some((section) => !section.done)) {
+        // The page was finished: its sections as written.
+        const page = [...drafts].reverse().find(([path]) => isPage(path));
+        if (page) lastSections = pageSections(page[1]).sections;
+      }
+      return {
+        stage,
+        chars,
+        files: [...files.values()].slice(0, MAX_FILES_SHOWN),
+        rev,
+        ...(tail.trim() ? { tail, tailPath: open && !open.done ? open.path : null } : {}),
+        ...(stackId ? { stack: stackId } : {}),
+        ...(design !== null ? { design } : {}),
+        ...(lastSections.length ? { sections: lastSections } : {}),
+      };
     },
   };
 }

@@ -21,6 +21,9 @@ import { brandPromptText } from "../brand/brandService.js";
 import { figmaTextNote } from "../figma/figmaDesign.js";
 import { skillsPromptText } from "../skills/skillFormat.js";
 import { installedComponentsNote, keepLibraryCss } from "../library/componentLibrary.js";
+import { logger } from "../lib/logger.js";
+
+const log = logger.child({ component: "generation-pipeline" });
 
 /**
  * One generation or edit, start to finish, so that only working code is
@@ -137,7 +140,8 @@ export async function runGeneration({
   let output = await call("generate", base
     ? { system: EDIT_SYSTEM, content: buildEditContent({ files: base.source, images, feel, instructions: redesign ? `${prompt}\n\n${REDESIGN_NOTE}` : prompt }) }
     : { system: SYSTEM, content: buildGenerationContent({ images, feel, instructions: prompt }) });
-  let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated });
+  // A file left open (cut off, or just never closed) is picked up below.
+  let source = applyLeniently(start.source, output.text, { requireChanges: !output.truncated && !unfinishedFile(output.text, rules) });
   // The AI's SEO suggestions for a new page (prompt.js asks for a <seo> block).
   const seo = base ? null : readSeoBlock(output.text);
 
@@ -146,6 +150,8 @@ export async function runGeneration({
   // so a big page is written over several answers instead of failing.
   let continuations = 0;
   let partial = output.truncated ? unfinishedFile(output.text, rules) : null;
+  // The last answer's text (for a file it left open without being cut off).
+  let lastText = output.text;
   while (output.truncated) {
     if (continuations >= maxContinuations) {
       throw permanentProviderError(
@@ -171,7 +177,7 @@ export async function runGeneration({
       rest = next.rest;
       // Some models carry on the file without the <continue> tag: the whole
       // answer is then the next part.
-      if (next.part === null && !/<file\s+path\s*=\s*"/.test(output.text) && output.text.trim()) {
+      if (next.part === null && !/<file\s+path\s*=\s*["']/.test(output.text) && output.text.trim()) {
         next.part = finishFileText(output.text.trim());
         next.closed = false;
         rest = "";
@@ -182,7 +188,7 @@ export async function runGeneration({
           source = { ...source, [partial.path]: finishFileText(partial.text) };
           partial = null;
         }
-      } else if (/<file\s+path\s*=\s*"/.test(output.text)) {
+      } else if (/<file\s+path\s*=\s*["']/.test(output.text)) {
         // It started the file again instead of carrying on: the new copy counts.
         partial = null;
       }
@@ -192,14 +198,34 @@ export async function runGeneration({
       }
     }
     source = applyLeniently(source, rest, { requireChanges: false });
+    lastText = rest;
     // Another file cut off in this answer is carried on next time.
     if (!partial && output.truncated) partial = unfinishedFile(rest, rules);
+  }
+  // An answer that ended normally but left its last file open (no </file>):
+  // that file counts too, or a whole page would be lost.
+  if (!partial) {
+    const open = unfinishedFile(lastText, rules);
+    if (open?.text.trim()) partial = open;
   }
   // The answer ended without closing the file: keep what was written rather
   // than lose the whole page (the check and repair below finish it off).
   if (partial) source = { ...source, [partial.path]: finishFileText(partial.text) };
 
-  source = validateOrThrow(source);
+  try {
+    source = validateOrThrow(source);
+  } catch (error) {
+    // What the AI did write, so a missing page can be explained from the log.
+    if (error instanceof GeneratedOutputError) {
+      log.warn("The answer was missing a required file", {
+        error: error.message,
+        written: Object.keys(source).filter((filePath) => source[filePath] !== start.source[filePath]).slice(0, 20),
+        tags: [...lastText.matchAll(/<\/?(?:file|continue)\b[^>]{0,80}>/g)].map((m) => m[0]).slice(-12),
+        ending: lastText.slice(-160),
+      });
+    }
+    throw error;
+  }
 
   // 3–4. Check it builds; let the model fix what doesn't.
   await onStage("checking");
@@ -311,13 +337,19 @@ export async function runGeneration({
  * answer with no files at all is an error; a cut-off one may have none yet.
  */
 function applyLenientlyWith(files, text, { requireChanges, rules }) {
+  // While a new site is still being written in parts, its main page may not
+  // be finished yet: that's checked once, at the end (validateOrThrow), not
+  // after every part, or a half-written site would be thrown away.
+  const partRules = { ...rules, appFile: null };
   try {
-    return applyEdit(files, text, rules).files;
+    return applyEdit(files, text, partRules).files;
   } catch (error) {
     if (!(error instanceof GeneratedOutputError)) throw error;
     // Only "no changes" is tolerated; bad paths or oversized files still fail.
     const { files: written, deletes } = parseOutput(text, rules);
-    if (Object.keys(written).length === 0 && deletes.length === 0 && !requireChanges) return files;
+    // (Files rewritten exactly as they were count as no change.)
+    const unchanged = Object.keys(written).every((filePath) => files[filePath] === written[filePath]);
+    if (unchanged && deletes.length === 0 && !requireChanges) return files;
     throw error;
   }
 }

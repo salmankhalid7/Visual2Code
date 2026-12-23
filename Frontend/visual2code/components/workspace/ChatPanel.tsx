@@ -1,5 +1,6 @@
 "use client";
 
+import { ActivityLine } from "./BuildScreen";
 import { FigmaImport } from "./FigmaImport";
 import { useEffect, useRef, useState } from "react";
 import type { AiChoice, Job, ProjectSkills, Version } from "@/lib/api";
@@ -29,8 +30,9 @@ const SOURCE_LABEL: Record<Version["source"], string> = {
 function stageFor(job: Job): string {
   if (job.status === "queued") return "Waiting in queue";
   if (job.status === "retrying") return "The AI had a hiccup, trying again";
-  if (job.progress >= 15 && job.progress < 25) return "Picking the best technology for your site";
-  if (job.progress < 25) return "Reading your screenshots";
+  if (job.live?.stage === "designs" || (job.progress >= 12 && job.progress < 15)) return "Finding a design to build from";
+  if (job.progress >= 15 && job.progress < 25) return "Planning your site";
+  if (job.progress < 25) return "Reading your request";
   if (job.progress < 55) return "Writing the code";
   if (job.progress < 80) return "Writing the rest of the page";
   if (job.progress < 83) return "Checking the code works";
@@ -98,7 +100,6 @@ export function ChatPanel({
   onSelectVersion,
   onCancel,
   onCaptureWebsite,
-  onFindDribbble,
   onImportFigma,
   onStartFromBusiness,
   skills = null,
@@ -116,8 +117,6 @@ export function ChatPanel({
   onCancel?: () => Promise<void>;
   /** "Start from a website": captures the page and returns its pictures. */
   onCaptureWebsite?: (url: string) => Promise<Attachment[]>;
-  /** "Find designs": picks designs from Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and galleries for the kind of site described. */
-  onFindDribbble?: (prompt: string) => Promise<Attachment[]>;
   /** "From Figma": imports a frame link (a token the first time) and returns its pictures. */
   onImportFigma?: (url: string, token: string | null) => Promise<Attachment[]>;
   /** Opens "Start from your business" (a whole site from a few questions), for a project with no site yet. */
@@ -142,26 +141,7 @@ export function ChatPanel({
   const [siteUrl, setSiteUrl] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
-  // "From Dribbble": what to search for, while the box is open.
-  const [dribbbleQuery, setDribbbleQuery] = useState<string | null>(null);
-  const [searchingDribbble, setSearchingDribbble] = useState(false);
-  const [dribbbleError, setDribbbleError] = useState<string | null>(null);
 
-  async function findDribbble(event?: React.SyntheticEvent) {
-    event?.preventDefault();
-    if (!onFindDribbble || !dribbbleQuery?.trim() || searchingDribbble) return;
-    setSearchingDribbble(true);
-    setDribbbleError(null);
-    try {
-      const pictures = await onFindDribbble(dribbbleQuery.trim());
-      setAttachments((current) => [...current, ...pictures].slice(0, MAX_ATTACHMENTS));
-      setDribbbleQuery(null);
-    } catch (err) {
-      setDribbbleError(err instanceof Error ? err.message : "Couldn't find designs");
-    } finally {
-      setSearchingDribbble(false);
-    }
-  }
   // Which AI runs the next generation (null: the server default).
   const [ai, setAi] = useState<AiChoice | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -211,7 +191,7 @@ export function ChatPanel({
     }
   }
 
-  const canSend = !sending && !capturing && !searchingDribbble && !job && !blockedReason &&
+  const canSend = !sending && !capturing && !job && !blockedReason &&
     (isEdit ? prompt.trim().length > 0 : prompt.trim().length > 0 || attachments.length > 0);
 
   async function submit(event: React.FormEvent) {
@@ -282,11 +262,15 @@ export function ChatPanel({
           </div>
         ))}
         {job && (
-          <div role="status" className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
             <div className="flex items-center gap-2">
-              <p className="flex-1 text-zinc-600 dark:text-zinc-400">
-                {job.cancelRequested ? "Cancelling" : stageFor(job)}…
-              </p>
+              <div className="min-w-0 flex-1">
+                <ActivityLine
+                  cancelling={Boolean(job.cancelRequested)}
+                  info={{ status: job.status, progress: job.progress, stage: job.live?.stage ?? null, chars: job.live?.chars ?? 0, files: job.live?.files ?? [], tail: null, tailPath: null, sections: job.live?.sections ?? [] }}
+                />
+                <p className="sr-only">{job.cancelRequested ? "Cancelling" : stageFor(job)}</p>
+              </div>
               {onCancel && !job.cancelRequested && (
                 <button
                   type="button"
@@ -296,9 +280,6 @@ export function ChatPanel({
                   Cancel
                 </button>
               )}
-            </div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-              <div className="h-full bg-zinc-900 transition-all dark:bg-zinc-100" style={{ width: `${Math.max(job.progress, 4)}%` }} />
             </div>
             {/* Files appear here as the AI writes them. */}
             {job.live && job.live.files.length > 0 && (
@@ -408,33 +389,6 @@ export function ChatPanel({
             {captureError && <p role="alert" className="text-xs text-red-600">{captureError}</p>}
           </div>
         )}
-        {dribbbleQuery !== null && (
-          <div className="space-y-1 rounded-md border border-zinc-200 p-2 dark:border-zinc-800">
-            <label htmlFor="dribbble-query" className="block text-xs font-medium">What kind of site?</label>
-            <div className="flex gap-2">
-              <input
-                id="dribbble-query"
-                autoFocus
-                value={dribbbleQuery}
-                onChange={(e) => setDribbbleQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void findDribbble(e);
-                  if (e.key === "Escape") setDribbbleQuery(null);
-                }}
-                placeholder="e.g. bakery website"
-                className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-              />
-              <button type="button" onClick={() => void findDribbble()} disabled={searchingDribbble || !dribbbleQuery.trim()} className="rounded-md bg-zinc-900 px-3 py-1 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">
-                {searchingDribbble ? "Searching…" : "Find designs"}
-              </button>
-              <button type="button" onClick={() => setDribbbleQuery(null)} aria-label="Cancel" className="rounded-md px-2 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">×</button>
-            </div>
-            <p className="text-xs text-zinc-500">
-              {searchingDribbble ? "Searching Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and live-site galleries, and downloading the best designs. This takes about 20 seconds." : "Picks matching designs from Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and live-site galleries, different ones each time. Your site keeps their look, with your own text, photos and logo."}
-            </p>
-            {dribbbleError && <p role="alert" className="text-xs text-red-600">{dribbbleError}</p>}
-          </div>
-        )}
         <label htmlFor="chat-prompt" className="sr-only">Message</label>
         <textarea
           id="chat-prompt"
@@ -487,16 +441,6 @@ export function ChatPanel({
               className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
               From a website
-            </button>
-          )}
-          {onFindDribbble && dribbbleQuery === null && (
-            <button
-              type="button"
-              onClick={() => { setDribbbleQuery(prompt.trim().slice(0, 80)); setDribbbleError(null); }}
-              title="Find award-winning designs on Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble and Behance to borrow"
-              className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              Find designs
             </button>
           )}
           {onImportFigma && (

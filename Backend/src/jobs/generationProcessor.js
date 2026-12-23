@@ -18,6 +18,8 @@ import { backendPending, baseStackOfProject, stackOfProject, stackPending } from
 import { withBackend } from "../stacks/backend.js";
 import { chooseStack } from "../stacks/choose.js";
 import { DESIGN_SOURCES } from "../dribbble/designSearch.js";
+import { designSummary, findDesignsForProject } from "../dribbble/autoDesign.js";
+import { readDesignTopic } from "../dribbble/designTopic.js";
 import { recordAiCall, workspaceOfProject } from "../usage/usageService.js";
 import { activeSkillsFor, loadPickedSkills, pickableSkills } from "../skills/skillService.js";
 import { planBuild } from "../library/buildPlanner.js";
@@ -206,7 +208,7 @@ async function markCancelled(record) {
 }
 
 // Job progress per pipeline stage; the UI turns these into words (ChatPanel stageFor).
-const STAGE_PROGRESS = { choosing: 15, planning: 20, generating: 25, continuing: 55, checking: 80, repairing: 83, polishing: 84, comparing: 86, photos: 88 };
+const STAGE_PROGRESS = { designs: 12, choosing: 15, planning: 20, generating: 25, continuing: 55, checking: 80, repairing: 83, polishing: 84, comparing: 86, photos: 88 };
 
 // Real photos for placeholders: at most this long, then the rest stay placeholders.
 const PHOTO_TIME_MS = 45_000;
@@ -301,12 +303,73 @@ async function earlierPrompt(record) {
   return typed ? typed.slice(0, 4000) : "";
 }
 
+// How long the design search may take before the build goes on without one.
+const DESIGN_SEARCH_MS = 120_000;
+
+/** Whether to look for a design before this build: a project's first build, from words alone. */
+export function wantsDesignSearch({ record, project, provider, images, base, prompt }) {
+  return !base
+    && images.length === 0
+    && Boolean(String(prompt ?? "").trim())
+    && record.type !== "comparison"
+    && !record.input.metadata?.trySkillId
+    && record.input.designSearch !== false
+    && project?.settings?.autoDesigns !== false
+    && provider.name !== "mock"
+    && env.designSearch !== false;
+}
+
+/**
+ * Looks for one design for the site described. Returns { query, asset }, or
+ * false when none was found (or the search failed or took too long): the
+ * build then goes on without one. The page sees the step as stage "designs".
+ */
+async function searchDesignFirst(job, record, prompt, { find = findDesignsForProject, provider = null, onCall } = {}) {
+  await setProgress(job, record.id, STAGE_PROGRESS.designs);
+  await prisma.generationJob.update({ where: { id: record.id }, data: { live: { stage: "designs", chars: 0, files: [] } } }).catch(() => {});
+  // A retry of this job keeps the design its first try found.
+  const earlier = await prisma.asset.findFirst({
+    where: { projectId: record.projectId, kind: "REFERENCE_IMAGE", details: { path: ["jobId"], equals: record.id } },
+    orderBy: { createdAt: "desc" },
+  }).catch(() => null);
+  if (earlier) {
+    log.info("Retry: using the design found before", { jobId: record.id, url: earlier.details?.url });
+    return { query: earlier.details?.query ?? "", asset: earlier };
+  }
+  // The AI reads the description and says what kind of site it is.
+  const topic = await readDesignTopic({ provider, prompt, onCall });
+  log.info("Design topic", { jobId: record.id, by: topic.by, queries: topic.queries });
+  if (topic.topic) {
+    await prisma.generationJob.update({ where: { id: record.id }, data: { live: { stage: "designs", chars: 0, files: [], designTopic: topic.topic } } }).catch(() => {});
+  }
+  let timer;
+  try {
+    const result = await Promise.race([
+      find({ projectId: record.projectId, userId: record.userId, prompt, count: 1, jobId: record.id, queries: topic.queries }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), DESIGN_SEARCH_MS); }),
+    ]);
+    const asset = result?.assets?.[0];
+    if (!asset) {
+      log.info("No design found; building without one", { jobId: record.id, query: result?.query ?? null, timedOut: result === null });
+      return false;
+    }
+    log.info("Design found for the new site", { jobId: record.id, query: result.query, source: asset.details?.source, url: asset.details?.url });
+    return { query: result.query, asset };
+  } catch (error) {
+    log.warn("The design search failed; building without one", { jobId: record.id, error: error?.message });
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function processProjectJob(job, record, provider) {
   const { baseVersionId } = record.input;
   const prompt = promptWithMix(record.input);
 
   await setProgress(job, record.id, 10);
-  const { images, documents, dribbble } = await loadReferences(record);
+  const { images, documents, dribbble: attachedDesign } = await loadReferences(record);
+  let dribbble = attachedDesign;
   // What the chat box chose: Copy (the default) or Borrow.
   const referenceUse = record.input.referenceUse === "feel" ? "feel" : "copy";
   // Dribbble pictures with nothing typed: the search says what the site is for.
@@ -358,6 +421,21 @@ async function processProjectJob(job, record, provider) {
     else costMicros += cost;
   };
 
+  // A new site with no pictures: look for a real design to build from first
+  // (11 galleries, src/dribbble/). Found: it's built from that design, like a
+  // picture the user attached. Not found: the AI designs it on its own with
+  // the project's skills, as before. Later edits never search (a change
+  // like "make the button red" shouldn't become a new design).
+  let autoDesign = null;
+  if (wantsDesignSearch({ record, project, provider, images, base, prompt })) {
+    autoDesign = await searchDesignFirst(job, record, prompt, { provider, onCall });
+    if (autoDesign) {
+      const buffer = await readStoredFile(autoDesign.asset.storageKey);
+      images.push({ mimeType: autoDesign.asset.mimeType, label: autoDesign.asset.label, base64: buffer.toString("base64") });
+      dribbble = { query: autoDesign.query };
+    }
+  }
+
   // Beginner mode: the AI picks the stack and/or decides whether the site
   // needs a backend, for whatever the user left to it. A normal generation
   // saves the choice on the project; a comparison run keeps it to itself
@@ -399,6 +477,7 @@ async function processProjectJob(job, record, provider) {
   // if needed (src/generation/pipeline.js). Progress: see STAGE_PROGRESS.
   const live = createLiveTracker();
   live.setStack(pickedStackId);
+  live.setDesign(autoDesign ? designSummary(autoDesign.asset) : autoDesign === false ? false : null);
   const controller = new AbortController();
   const monitor = startJobMonitor(record.id, live, controller);
   // The project's skills, plus any picked for this build only.
@@ -415,6 +494,7 @@ async function processProjectJob(job, record, provider) {
   const borrowing = record.input.referenceUse === "feel";
   if (project.settings?.autoPick !== false && !tried && !borrowing) {
     await setProgress(job, record.id, STAGE_PROGRESS.planning);
+    live.setStage("planning");
     try {
       const [pickable, menu] = await Promise.all([
         pickableSkills(project, record.userId, skills),
@@ -514,6 +594,8 @@ async function processProjectJob(job, record, provider) {
     ...(documents.some((doc) => doc.kind === "figma") ? { figmaCount: documents.filter((doc) => doc.kind === "figma").length } : {}),
     ...(documents.some((doc) => doc.kind === "website") ? { websiteCount: documents.filter((doc) => doc.kind === "website").length } : {}),
     ...changes,
+    // The design found for this new site (null: none was looked for or found).
+    ...(autoDesign ? { design: designSummary(autoDesign.asset), designAssetId: autoDesign.asset.id } : {}),
     // How many AI calls it took, and whether answers were continued or repaired.
     pipeline: result.pipeline,
     // Estimated cost of all its AI calls, in micro-dollars (null: price unknown).

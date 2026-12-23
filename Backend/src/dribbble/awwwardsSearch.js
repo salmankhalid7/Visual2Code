@@ -1,5 +1,6 @@
 import { closeDribbblePage, newDribbblePage, requireBrowser } from "./browser.js";
 import { isAboutTopic, matchWords, topicWords } from "./dribbbleSearch.js";
+import { isKnownTopic, relatedTo, topicList } from "./relatedWords.js";
 import { httpError } from "../lib/httpError.js";
 
 /**
@@ -27,13 +28,24 @@ export function awwwardsPreview(url) {
   return value.replace(/\/cache\/thumb_\d+_\d+\//, `/cache/thumb_${PREVIEW_WIDTH}_660/`);
 }
 
+// Awwwards categories about how a site is made, not what it's about.
+const AWWWARDS_STYLE = new Set(["mobile", "responsive", "animation", "interaction", "typography", "minimal", "colorful", "illustration", "3d", "ui", "ux", "web", "design", "transitions", "scrolling", "storytelling"]);
+
 /** The relative topic slugs to try for a request, best first ("coffee shop website" -> ["coffee"]). */
 export function awwwardsSlugs(query) {
   const topics = matchWords(query);
-  const words = (topics.length ? topics : topicWords(query)).filter((word) => word.length > 1).slice(0, 3);
+  const words = (topics.length ? topics : topicWords(query)).filter((word) => word.length > 1 && !AWWWARDS_STYLE.has(word)).slice(0, 3);
   if (!words.length) return [];
   const slugs = [words.join("-")];
-  if (words.length > 1) slugs.push(words[0]);
+  // Then each word alone, except Awwwards' style categories ("mobile" means
+  // sites that work well on phones, not phone shops).
+  // Then each topic alone, phrases kept whole ("real estate", never "real"),
+  // and only ones known to be topics: "project" alone is Awwwards' category
+  // for any project at all (an oyster charity for "project management").
+  const named = topicList(query).filter((topic) => !AWWWARDS_STYLE.has(topic));
+  if (words.length > 1) slugs.push(...named.filter((topic) => topic.includes(" ") || isKnownTopic(topic)).map((topic) => topic.replace(/\s+/g, "-")));
+  // Then a known topic's nearest relatives ("project management" -> productivity, saas).
+  for (const topic of named.filter(isKnownTopic)) slugs.push(...relatedTo(topic).slice(0, 2).filter((word) => !AWWWARDS_STYLE.has(word)));
   return [...new Set(slugs)];
 }
 
@@ -208,6 +220,8 @@ export async function searchAwwwards(query, { executablePath, max = 12, fetchImp
   for (const slug of slugs) {
     const cards = await readCards(`${AWWWARDS_BASE}/websites/${slug}/`, browserPath, fetchImpl);
     if (!cards.length) continue;
+    // Every site must be about the topic, even on a near category's page:
+    // Awwwards' "productivity" page is full of studios called "productions".
     const picked = pickAwwwardsSites(cards, { query, max });
     if (picked.length) return picked;
   }

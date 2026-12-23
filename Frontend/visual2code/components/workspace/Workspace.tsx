@@ -10,7 +10,6 @@ import {
   listSubmissions,
   listComments,
   captureWebsite,
-  findDribbbleReferences,
   importFigma,
   downloadAsset,
   duplicateProject,
@@ -44,6 +43,7 @@ import { StatusBadge } from "../StatusBadge";
 import { ChatPanel, type Attachment, type ReferenceUse } from "./ChatPanel";
 import { FileTree } from "./FileTree";
 import { Preview, type EditKind } from "./Preview";
+import { sectionNote, type BuildInfo } from "./BuildScreen";
 import { ModeSwitch, ToolRail, type RailItem } from "./ToolRail";
 import { StackPicker } from "./StackPicker";
 import { isEditableFile, type ProjectStack } from "@/lib/stacks";
@@ -209,7 +209,23 @@ function WorkspaceView({ projectId }: { projectId: string }) {
   const liveFiles = liveCode && liveCode.jobId === liveJobId && Object.keys(liveCode.files).length > 0 ? liveCode.files : null;
   const previewFiles = useMemo(() => (liveFiles ? { ...(files ?? {}), ...liveFiles } : files), [files, liveFiles]);
   const writing = job?.live?.files.find((file) => !file.done)?.path.split("/").pop();
-  const liveNote = job ? (writing ? `Live: the AI is writing ${writing}` : liveFiles ? "Live: the AI is updating your site" : null) : null;
+  const liveNote = job ? (sectionNote(job.live?.sections) ?? (writing ? `Live: the AI is writing ${writing}` : liveFiles ? "Live: the AI is updating your site" : null)) : null;
+  // The build screen and live code window, while the AI works.
+  const building = useMemo<BuildInfo | null>(
+    () => job ? {
+      status: job.status,
+      progress: job.progress,
+      stage: job.live?.stage ?? null,
+      chars: job.live?.chars ?? 0,
+      files: job.live?.files ?? [],
+      tail: job.live?.tail ?? null,
+      tailPath: job.live?.tailPath ?? null,
+      design: job.live?.design ?? null,
+      sections: job.live?.sections ?? [],
+      designTopic: job.live?.designTopic ?? null,
+    } : null,
+    [job],
+  );
   const modified = useMemo(
     () => new Set(Object.keys(drafts).filter((path) => drafts[path] !== original[path])),
     [drafts, original],
@@ -551,16 +567,6 @@ function WorkspaceView({ projectId }: { projectId: string }) {
     }));
   }
 
-  /** "Find designs": the server picks designs from Awwwards, Made in Webflow, Aura, Lapa Ninja, v0, Lovable, SaaS Landing Page, Dribbble, Behance and galleries; they come back as attachments. */
-  async function fromDribbble(prompt: string): Promise<Attachment[]> {
-    const found = await findDribbbleReferences(projectId, prompt);
-    return Promise.all(found.assets.map(async (asset, index) => {
-      const blob = await downloadAsset(projectId, asset.id);
-      const file = new File([blob], asset.originalName ?? "dribbble.jpg", { type: asset.mimeType });
-      return { file, label: asset.label ?? "", url: URL.createObjectURL(file), assetId: asset.id, source: `${found.references.at(index)?.sourceLabel ?? "Dribbble"}: ${found.references.at(index)?.title || found.query}` };
-    }));
-  }
-
   /** "From Figma": the server exports the frames; they come back as attachments. */
   async function importFromFigma(url: string, token: string | null): Promise<Attachment[]> {
     const imported = await importFigma(projectId, url, token);
@@ -800,7 +806,6 @@ function WorkspaceView({ projectId }: { projectId: string }) {
             onSelectVersion={(id) => void selectVersion(id)}
             onCancel={canEdit ? cancel : undefined}
             onCaptureWebsite={canEdit ? captureSite : undefined}
-            onFindDribbble={canEdit ? fromDribbble : undefined}
             onImportFigma={canEdit ? importFromFigma : undefined}
             onStartFromBusiness={canEdit && versions.length === 0 ? () => setBusinessOpen(true) : undefined}
           />
@@ -861,6 +866,7 @@ function WorkspaceView({ projectId }: { projectId: string }) {
           <Preview
             files={previewFiles}
             live={liveNote}
+            building={building}
             autoEdit
             onShowCode={(file, line) => {
               setMode("code");

@@ -169,7 +169,8 @@ export type Job = {
   error: string | null;
   /** What the AI is doing right now: the files it is writing and has written. */
   /** rev: goes up each time the AI finishes a file (then getJobDrafts has its code). */
-  live?: { stage: string; chars: number; files: LiveFile[]; rev?: number; stack?: StackId } | null;
+  /** tail: the newest code being written (tailPath: its file), for the build screen. */
+  live?: { stage: string; chars: number; files: LiveFile[]; rev?: number; stack?: StackId; tail?: string; tailPath?: string | null; design?: { title: string; sourceLabel: string; url: string } | false; sections?: { name: string; done: boolean }[]; designTopic?: string } | null;
   /** Cancel was pressed; the AI call stops within about a second. */
   cancelRequested?: boolean;
 };

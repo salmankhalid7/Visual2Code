@@ -411,6 +411,8 @@ ${[...fontLinks].map((href) => `<link rel="stylesheet" href="${escapeAttribute(h
   };
   window.addEventListener("error", (e) => report(e.error?.stack || e.message));
   window.addEventListener("unhandledrejection", (e) => report(e.reason?.stack || String(e.reason)));
+  // Drawn: the workspace swaps this page in (Tailwind styles it just after load).
+  window.addEventListener("load", () => requestAnimationFrame(() => setTimeout(() => parent.postMessage({ source: "v2c-preview", type: "ready" }, "*"), 60)));
 
   // Links to the project's other pages open them in the workspace preview.
   const pages = ${embedJson(htmlPages(files))};

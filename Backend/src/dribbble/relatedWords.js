@@ -1,4 +1,4 @@
-import { matchWords, topicWords } from "./dribbbleSearch.js";
+import { TOPIC_PHRASES, matchWords, topicWords } from "./dribbbleSearch.js";
 
 /**
  * Related words for a topic, so the smaller galleries (v0, Lovable, SaaS
@@ -53,6 +53,13 @@ const RELATED = {
   law: ["lawyer", "legal", "attorney"],
   lawyer: ["legal", "law", "attorney"],
   agency: ["marketing", "studio", "creative"],
+  saas: ["software", "startup", "productivity"],
+  productivity: ["saas", "collaboration", "startup"],
+  analytics: ["data", "saas", "dashboard"],
+  hosting: ["cloud", "server", "saas"],
+  cloud: ["hosting", "saas", "software"],
+  coaching: ["coach", "fitness", "mentoring"],
+  marketing: ["agency", "digital", "seo"],
   construction: ["builder", "architecture", "contractor"],
   architect: ["architecture", "interior", "studio"],
   interior: ["design", "architecture", "furniture"],
@@ -66,7 +73,29 @@ const RELATED = {
 };
 
 // Words that only mean something together.
-const PHRASES = [["real", "estate"], ["coffee", "shop"], ["ice", "cream"], ["car", "wash"]];
+const PHRASES = TOPIC_PHRASES;
+const PHRASE_RELATED = {
+  "project management": ["productivity", "saas", "collaboration"],
+  "time tracking": ["productivity", "saas"],
+  "web hosting": ["hosting", "cloud", "saas"],
+  "food delivery": ["food", "delivery", "restaurant"],
+  "interior design": ["interior", "architecture", "furniture"],
+  "personal training": ["fitness", "gym", "coaching"],
+  "digital marketing": ["marketing", "agency", "seo"],
+  "event planning": ["event", "wedding", "planner"],
+  "social media": ["marketing", "agency", "creator"],
+  "fitness coaching": ["fitness", "coaching", "gym"],
+};
+
+/** Whether a word or phrase is a topic this file knows (so it's safe to search on its own). */
+export function isKnownTopic(topic) {
+  return Object.hasOwn(RELATED, topic) || Object.hasOwn(PHRASE_RELATED, topic);
+}
+
+/** A known topic's related words ("project management" -> productivity, saas…). */
+export function relatedTo(topic) {
+  return PHRASE_RELATED[topic] ?? RELATED[topic] ?? [];
+}
 
 /** The topic itself, with phrases kept together ("real estate website" -> ["real estate"]). */
 export function topicList(query) {
@@ -82,7 +111,7 @@ export function topicList(query) {
 export function searchWords(query, { max = 5 } = {}) {
   const topics = topicList(query);
   const out = [...topics];
-  for (const word of topics) for (const part of [word, ...word.split(" ")]) for (const related of RELATED[part] ?? []) if (!out.includes(related)) out.push(related);
+  for (const word of topics) for (const part of [word, ...word.split(" ")]) for (const related of PHRASE_RELATED[part] ?? RELATED[part] ?? []) if (!out.includes(related)) out.push(related);
   return out.slice(0, max);
 }
 

@@ -7,7 +7,7 @@ export const LIMITS = Object.freeze({
   maxTotalBytes: 1024 * 1024,
 });
 
-const FILE_BLOCK = /<file\s+path\s*=\s*"([^"]+)"\s*>([\s\S]*?)<\/file>/g;
+const FILE_BLOCK = /<file\s+path\s*=\s*["']([^"']+)["']\s*>([\s\S]*?)<\/file>/g;
 
 // Every function takes the stack's file rules (which files the AI may
 // write, which are fixed or required); React's are the default.
@@ -49,7 +49,7 @@ export function normaliseGeneratedPath(rawPath, rules = REACT_FILE_RULES) {
   return normalised;
 }
 
-const DELETE_TAG = /<delete\s+path\s*=\s*"([^"]+)"\s*\/?>/g;
+const DELETE_TAG = /<delete\s+path\s*=\s*["']([^"']+)["']\s*\/?>/g;
 
 /** React's required files (kept for existing callers). */
 export const REQUIRED_SOURCE_FILES = REACT_FILE_RULES.required;
@@ -64,8 +64,8 @@ function isProtected(rawPath, rules) {
  * Paths are validated; scaffold files the model was told not to touch are
  * ignored rather than failing the whole generation.
  */
-const OPEN_FILE = /<file\s+path\s*=\s*"([^"]+)"\s*>/g;
-const CONTINUE_BLOCK = /<continue\s+path\s*=\s*"([^"]+)"\s*>([\s\S]*?)(<\/continue>|<\/file>|$)/;
+const OPEN_FILE = /<file\s+path\s*=\s*["']([^"']+)["']\s*>/g;
+const CONTINUE_BLOCK = /<continue\s+path\s*=\s*["']([^"']+)["']\s*>([\s\S]*?)(<\/continue>|<\/file>|$)/;
 
 /**
  * The file an answer was cut off in the middle of: { path, text } with the
@@ -154,7 +154,7 @@ export function validateSourceFiles(files, { complete = false, rules = REACT_FIL
   // Fixups first: they may add what older projects lack (e.g. Vue's
   // src/router.js), which the required-files check then accepts.
   rules.fixup(result);
-  const required = complete ? rules.required : [rules.appFile];
+  const required = complete ? rules.required : [rules.appFile].filter(Boolean);
   for (const filePath of required) {
     if (typeof result[filePath] !== "string") throw new GeneratedOutputError(`The project must contain ${filePath}`);
   }
@@ -163,8 +163,10 @@ export function validateSourceFiles(files, { complete = false, rules = REACT_FIL
 
 /** Parses a fresh generation: the output must be a whole project. */
 export function parseGeneratedFiles(text, rules = REACT_FILE_RULES) {
-  const { files } = parseModelOutput(text, rules);
-  if (Object.keys(files).length === 0) throw new GeneratedOutputError("The model returned no files");
+  const parsed = parseModelOutput(text, rules).files;
+  if (Object.keys(parsed).length === 0) throw new GeneratedOutputError("The model returned no files");
+  // The stack's fixups first (e.g. a main page named home.html becomes index.html).
+  const files = rules.fixup({ ...parsed }) ?? parsed;
   if (!files[rules.appFile]) throw new GeneratedOutputError(`The model did not return ${rules.appFile}`);
   return validateSourceFiles(files, { rules });
 }

@@ -88,6 +88,17 @@ export const HTML_FILE_RULES = Object.freeze({
   appFile: "index.html",
   isSource: (filePath) => PAGE.test(filePath) || (filePath.startsWith("src/") && !PROTECTED.has(filePath)),
   fixup(files) {
+    // The main page under another name ("home.html", "pages/index.html"): it becomes index.html.
+    if (typeof files["index.html"] !== "string") {
+      const pages = Object.keys(files).filter(isPage);
+      const main = pages.find((page) => /(^|\/)(index|home|main|landing)\.html?$/i.test(page)) ?? (pages.length === 1 ? pages[0] : null);
+      if (main) {
+        files["index.html"] = files[main];
+        delete files[main];
+      }
+    }
+    // A missing stylesheet: the empty one every project starts with.
+    if (typeof files["index.html"] === "string" && typeof files["src/style.css"] !== "string") files["src/style.css"] = '@import "tailwindcss";\n';
     if (files["src/style.css"] && !/@import\s+["']tailwindcss["']/.test(files["src/style.css"])) {
       files["src/style.css"] = `@import "tailwindcss";\n\n${files["src/style.css"]}`;
     }

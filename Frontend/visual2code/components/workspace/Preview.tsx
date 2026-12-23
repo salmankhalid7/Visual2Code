@@ -1,5 +1,6 @@
 "use client";
 
+import { ActivityLine, BuildScreen, type BuildInfo } from "./BuildScreen";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buildStackPreviewAsync, previewRoutes, routeLabel, type PreviewBuild } from "@/lib/preview";
 import { withSiteAssets, type LoadedAsset } from "@/lib/siteAssets";
@@ -93,7 +94,48 @@ type Viewport = keyof typeof VIEWPORTS;
 // How long a new page may take to say it's drawn before it's shown anyway.
 const BACK_PAGE_WAIT_MS = 6000;
 
-export function Preview({ files, stack = "react", assets = [], editing, comments, autoEdit = false, onShowCode, live = null }: {
+/**
+ * While a site is being built: the sections the page didn't have last time
+ * fade and slide in, one after another, and the view follows the newest
+ * one. The page reports how many sections it has ("live-sections").
+ */
+function withLiveReveal(html: string, seen: number): string {
+  const script = `<script>
+(() => {
+  const seen = ${Math.max(0, Math.floor(seen))};
+  const SECTIONS = "header,nav,section,footer";
+  const style = document.createElement("style");
+  style.textContent = "@keyframes v2cIn{from{opacity:0;transform:translateY(32px)}to{opacity:1;transform:none}}"
+    + ".v2c-new{animation:v2cIn .8s cubic-bezier(.2,.7,.2,1) both}";
+  document.head.appendChild(style);
+  let done = false;
+  const run = () => {
+    if (done || !document.body) return;
+    const list = [...document.querySelectorAll(SECTIONS)].filter((el) => !el.parentElement || !el.parentElement.closest(SECTIONS));
+    if (!list.length) return;
+    done = true;
+    observer.disconnect();
+    parent.postMessage({ source: "v2c-preview", type: "live-sections", count: list.length }, "*");
+    const fresh = list.slice(seen);
+    fresh.forEach((el, i) => { el.classList.add("v2c-new"); el.style.animationDelay = (0.2 + i * 0.18) + "s"; });
+    const newest = fresh[fresh.length - 1];
+    if (newest && seen > 0) {
+      setTimeout(() => {
+        const top = newest.getBoundingClientRect().top;
+        if (top > innerHeight * 0.55 || top < 0) window.scrollTo({ top: Math.max(0, top + scrollY - 80), behavior: "smooth" });
+      }, 350);
+    }
+  };
+  const observer = new MutationObserver(run);
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener("DOMContentLoaded", run);
+  window.addEventListener("load", run);
+})();
+</script>`;
+  return /<\/body>/i.test(html) ? html.replace(/<\/body>(?![\s\S]*<\/body>)/i, `${script}</body>`) : html + script;
+}
+
+export function Preview({ files, stack = "react", assets = [], editing, comments, autoEdit = false, onShowCode, live = null, building = null }: {
   files: Record<string, string> | null;
   stack?: string;
   /** The project's site files (logo, fonts…), shown where the code uses /assets/<name>. */
@@ -108,6 +150,8 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   onShowCode?: (file: string, line: number) => void;
   /** While the AI is writing: what it's doing ("Writing Hero.jsx"). The page redraws as each file is finished. */
   live?: string | null;
+  /** A build is running: shows the build screen while there's no page yet, and the live code over the page. */
+  building?: BuildInfo | null;
 }) {
   const [debounced, setDebounced] = useState(files);
   const [viewport, setViewport] = useState<Viewport>("desktop");
@@ -239,8 +283,14 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   const shownRoute = routes.includes(route) ? route : "/";
   // Built asynchronously (a Vue project first loads Vue's compiler). The
   // last build stays on screen until the next one is ready.
-  const [built, setBuilt] = useState<PreviewBuild | null>(null);
+  // seen: how many sections the live page had when this build was made (newer ones fade in).
+  const [built, setBuilt] = useState<(PreviewBuild & { seen?: number }) | null>(null);
   const isLive = Boolean(live);
+  // How many sections the live page had last time: newer ones fade in.
+  const liveSeen = useRef(0);
+  useEffect(() => {
+    if (!isLive) liveSeen.current = 0;
+  }, [isLive]);
   useEffect(() => {
     if (!debounced) return;
     let active = true;
@@ -248,7 +298,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
     const source = editing_ && isEditStack(stack) ? instrument(debounced, analyse(debounced, stack)) : debounced;
     buildStackPreviewAsync(source, stack, shownRoute, { live: isLive }).then(
       // A live step that doesn't compile yet keeps the last page on screen.
-      (result) => active && !(isLive && result.errors.length) && setBuilt(editing_ ? { ...result, html: withEditMode(result.html) } : result),
+      (result) => active && !(isLive && result.errors.length) && setBuilt({ ...result, html: editing_ ? withEditMode(result.html) : result.html, seen: liveSeen.current }),
       (error) => active && setBuilt({ html: `<pre style="color:#991b1b;padding:16px">${String(error?.message ?? error).replace(/</g, "&lt;")}</pre>`, errors: [String(error)] }),
     );
     return () => { active = false; };
@@ -267,10 +317,11 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   const build = useMemo(
     () => {
       if (!debounced || !built) return null;
-      const html = withFormRelay(withSiteAssets(built.html, assets));
+      const plain = withFormRelay(withSiteAssets(built.html, assets));
+      const html = isLive ? withLiveReveal(plain, built.seen ?? 0) : plain;
       return { ...built, html: hasComments ? withCommentLayer(html) : html };
     },
-    [debounced, built, assets, hasComments],
+    [debounced, built, assets, hasComments, isLive],
   );
   // A new build loads hidden behind the one on screen and swaps in once
   // it's ready (back at the same scroll spot): no white flash, no jump.
@@ -304,7 +355,13 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       // A sandboxed iframe has an opaque origin, so match the window instead.
-      const data = event.data as { source?: string; type?: string; message?: string };
+      const data = event.data as { source?: string; type?: string; message?: string; count?: unknown };
+      // A live page (shown or loading) says how many sections it has.
+      if (data?.source === "v2c-preview" && data.type === "live-sections" && typeof data.count === "number"
+        && (event.source === backRef.current?.contentWindow || event.source === frameRef.current?.contentWindow)) {
+        liveSeen.current = Math.max(liveSeen.current, Math.min(200, Math.floor(data.count)));
+        return;
+      }
       // A page still loading behind the shown one only reports errors.
       if (event.source === backRef.current?.contentWindow && data?.source === "v2c-preview" && (data.type === "error" || data.type === "ready")) {
         if (data.type === "error") setRuntimeError(data.message ?? "Unknown error");
@@ -913,7 +970,7 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
         </p>
       )}
       <div className="relative min-h-0 flex-1 overflow-auto bg-zinc-100 dark:bg-zinc-950">
-        {live && (
+        {live && !building && (
           <p role="status" className="pointer-events-none sticky top-2 z-30 mx-auto -mb-8 flex w-fit items-center gap-2 rounded-full bg-violet-600 px-3 py-1 text-xs font-medium text-white shadow-lg">
             <span className="size-2 animate-pulse rounded-full bg-white" aria-hidden />
             {live}
@@ -936,9 +993,12 @@ export function Preview({ files, stack = "react", assets = [], editing, comments
                 : "pointer-events-none absolute top-0 left-1/2 h-full -translate-x-1/2 border-0 bg-white opacity-0"}
             />
           ))
+        ) : building ? (
+          <BuildScreen info={building} />
         ) : (
           <p className="p-6 text-sm text-zinc-500">The preview appears here once code is generated.</p>
         )}
+        {shown && building && <ActivityLine info={building} floating />}
         {showEditor && popups.length > 0 && (
           <div role="status" className="absolute top-2 left-1/2 z-20 flex max-w-[92%] -translate-x-1/2 flex-col gap-1">
             {popups.map((popup) => (

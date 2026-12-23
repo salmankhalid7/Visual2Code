@@ -12,7 +12,7 @@ import { DEFAULT_STACK } from "../src/stacks/index.js";
 test("the user's prompt becomes a clean Dribbble search query", () => {
   assert.equal(deriveQuery("a bakery website"), "bakery website");
   assert.equal(deriveQuery("The best cafe"), "cafe website");
-  assert.equal(deriveQuery("  our family bakery!  "), "family bakery website");
+  assert.equal(deriveQuery("  our family bakery!  "), "bakery website", "describing words are left out");
   assert.equal(deriveQuery("bakery website"), "bakery website");
 });
 
@@ -133,7 +133,7 @@ test("designs about the topic searched for win over off-topic ones", async () =>
 test("a request sentence is cut down to its topic, and off-topic designs are dropped", async () => {
   const { deriveQuery, pickReferences } = await import("../src/dribbble/dribbbleSearch.js");
   assert.equal(deriveQuery("make a school website please"), "school website");
-  assert.equal(deriveQuery("I want a nice bakery site for my shop"), "bakery shop website");
+  assert.equal(deriveQuery("I want a nice bakery site for my shop"), "bakery website");
   const picked = pickReferences([
     { url: "/shots/1-gear", title: "tactical gear landing page", image: "https://cdn.dribbble.com/userupload/1/file/a.png", width: 4, height: 3 },
     { url: "/shots/2-mind", title: "Mental Wellbeing App Landing Page", image: "https://cdn.dribbble.com/userupload/2/file/b.png", width: 4, height: 3 },
@@ -156,13 +156,13 @@ test("Behance projects: real ones about the topic, each once, at the large cover
   assert.deepEqual(picked.map((p) => [p.url, p.source]), [["https://www.behance.net/gallery/1/Muncho-Burger-Website", "behance"]]);
 });
 
-test("designs are mixed from both sites, vary between builds, and skip ones already used", async () => {
+test("designs from all sites are ranked together, vary between builds, and skip ones already used", async () => {
   const { mixDesigns, searchDesigns } = await import("../src/dribbble/designSearch.js");
   const d = ["d1", "d2", "d3"].map((url) => ({ url, source: "dribbble" }));
   const b = ["b1", "b2"].map((url) => ({ url, source: "behance" }));
   const mixed = mixDesigns([d, b], { max: 4 });
   assert.equal(mixed.length, 4);
-  assert.deepEqual(new Set(mixed.slice(0, 2).map((x) => x.source)), new Set(["dribbble", "behance"]), "one from each site first");
+  assert.equal(mixDesigns([d, b], { max: 1, random: () => 0 })[0].source, "dribbble", "the better site first when chance is equal");
   const runs = new Set(Array.from({ length: 30 }, () => mixDesigns([d, b], { max: 2 }).map((x) => x.url).sort().join()));
   assert.ok(runs.size > 1, "not the same picks every time");
   assert.ok(!mixDesigns([d, b], { max: 4, used: new Set(["d1", "b1"]) }).some((x) => ["d1", "b1"].includes(x.url)));
@@ -214,9 +214,16 @@ test("galleries of live sites: each entry is paired with the site it links to, o
 
 test("Awwwards topic pages: slug, preview size, and only live sites about the topic", async () => {
   const { awwwardsSlugs, awwwardsPreview, pickAwwwardsSites, isAwwwardsSiteUrl } = await import("../src/dribbble/awwwardsSearch.js");
-  assert.deepEqual(awwwardsSlugs("a bakery website"), ["bakery"]);
-  assert.deepEqual(awwwardsSlugs("coffee shop website"), ["coffee"]);
-  assert.deepEqual(awwwardsSlugs("real estate agency website"), ["real-estate", "real"]);
+  assert.deepEqual(awwwardsSlugs("a bakery website"), ["bakery", "food", "cake"], "then near categories, only if the first has nothing");
+  assert.deepEqual(awwwardsSlugs("coffee shop website"), ["coffee", "cafe", "food"]);
+  assert.deepEqual(awwwardsSlugs("real estate agency website"), ["real-estate"]);
+  assert.deepEqual(awwwardsSlugs("mobile phone store website"), ["phone", "smartphone", "electronics"], "Awwwards' 'mobile' means phone-friendly sites, not phone shops");
+  assert.deepEqual(awwwardsSlugs("fitness coaching app website"), ["fitness-coaching", "fitness", "coaching"]);
+  assert.deepEqual(awwwardsSlugs("project management tool website"), ["project-management", "productivity", "saas"], "never 'project' alone");
+  const { isAboutTopic } = await import("../src/dribbble/dribbbleSearch.js");
+  assert.equal(isAboutTopic("Billion Oyster Project", "project management tool website"), false);
+  assert.equal(isAboutTopic("Kestrel: project management for teams", "project management tool website"), true);
+  assert.equal(isAboutTopic("Wellspin Design Studio", "interior studio website"), false, "any studio is not an interior studio");
   assert.equal(awwwardsPreview("https://assets.awwwards.com/awards/media/cache/thumb_440_330/submissions/2026/11/a.png 1x"), "https://assets.awwwards.com/awards/media/cache/thumb_880_660/submissions/2026/11/a.png");
   assert.equal(awwwardsPreview("https://assets.awwwards.com/awards/submissions/2026/12/a.png"), "https://assets.awwwards.com/awards/submissions/2026/12/a.png");
   assert.equal(awwwardsPreview("https://evil.example/awards/a.png"), "");
@@ -561,7 +568,10 @@ test("New sources capture: picture-only Aura design and fallbacks", async () => 
   );
   assert.equal(aura.url, "https://aura.build/asset/aube-gastronomy");
   assert.equal(aura.ext, "jpg");
-  assert.deepEqual(asked, ["https://hoirqrkdgbmvpwutwuwj.supabase.co/storage/v1/object/public/preview-images/aube.jpg"]);
+  // The shared code is asked for first (none here), then the preview picture.
+  assert.match(asked[0], /shared_code\?select=code/);
+  assert.deepEqual(asked.slice(1), ["https://hoirqrkdgbmvpwutwuwj.supabase.co/storage/v1/object/public/preview-images/aube.jpg"]);
+  asked.length = 0;
 
   const v0 = await captureReference(
     { url: "https://v0.app/templates/uKrcvCYA32C", source: "v0", title: "Bakery landing page", image: "https://gvsmhepiuiax2e6y.public.blob.vercel-storage.com/templates/screenshots/bakery.png" },
@@ -582,4 +592,144 @@ test("related words widen the small galleries, matching whole words only", async
   assert.equal(isAboutExact("Property listing", "real estate website"), false);
   assert.equal(isAboutRelated("Property listing", "real estate website"), true);
   assert.equal(isAboutRelated("Football stadium", "bakery website"), false);
+});
+
+test("a new site from words alone looks for a design first; edits and pictures don't", async () => {
+  const { wantsDesignSearch } = await import("../src/jobs/generationProcessor.js");
+  const ok = { record: { type: "generation", input: {} }, project: { settings: {} }, provider: { name: "deepseek" }, images: [], base: null, prompt: "Spice Route, a restaurant in Lahore" };
+  assert.equal(wantsDesignSearch(ok), true);
+  assert.equal(wantsDesignSearch({ ...ok, base: { files: {} } }), false, "an edit of an existing site");
+  assert.equal(wantsDesignSearch({ ...ok, images: [{}] }), false, "the user attached pictures");
+  assert.equal(wantsDesignSearch({ ...ok, prompt: "  " }), false, "nothing typed");
+  assert.equal(wantsDesignSearch({ ...ok, record: { type: "comparison", input: {} } }), false);
+  assert.equal(wantsDesignSearch({ ...ok, project: { settings: { autoDesigns: false } } }), false, "turned off for the project");
+  assert.equal(wantsDesignSearch({ ...ok, provider: { name: "mock" } }), false, "the demo AI");
+});
+
+test("the business's name, town and describing words stay out of the design search", async () => {
+  const { deriveQuery } = await import("../src/dribbble/dribbbleSearch.js");
+  assert.equal(deriveQuery("Brewly, a specialty coffee shop in F-7 Islamabad. Pour-over, cold brew. Pages: Home, Menu."), "coffee shop website");
+  assert.equal(deriveQuery("Spice Route, a Pakistani restaurant in Gulberg, Lahore. BBQ, karahi."), "restaurant website");
+  assert.equal(deriveQuery("FitTrack Pro, a fitness coaching app for busy professionals in Islamabad."), "fitness coaching app website");
+  assert.equal(deriveQuery("PhoneHub is a mobile phone store in Lahore selling iPhones"), "mobile phone store website");
+  assert.equal(deriveQuery("I want a website for my gym called Iron House"), "gym website");
+  assert.equal(deriveQuery("website for my dental clinic in Lahore"), "dental clinic website");
+});
+
+test("the best design wins: award winners and curated sites before concepts and AI templates", async () => {
+  const { mixDesigns, designScore } = await import("../src/dribbble/designSearch.js");
+  const d = (source, title, n = 1) => ({ url: `https://${source}.example/${n}`, title, source });
+  const lists = [
+    [d("v0", "Coffee shop landing page"), d("v0", "Minimalist Event Sign Up Page", 2)],
+    [d("awwwards", "Origin Coffee Roasters")],
+    [d("dribbble", "Coffee app design")],
+    [d("lovable", "Coffee Order Page")],
+  ];
+  const order = mixDesigns(lists, { max: 5, query: "coffee shop website", random: () => 0 });
+  assert.equal(order[0].source, "awwwards", "the award winner first");
+  assert.equal(order.at(-1).title, "Minimalist Event Sign Up Page", "off-topic sign-up page last");
+  assert.ok(designScore(d("dribbble", "Coffee app design"), { query: "coffee shop website" }) < designScore(d("dribbble", "Coffee shop website"), { query: "coffee shop website" }), "app screens lose");
+  // A little variety, never enough for a plain template to beat Awwwards.
+  for (const r of [0, 0.5, 0.99]) {
+    assert.equal(mixDesigns(lists, { max: 1, query: "coffee shop website", random: () => r })[0].source, "awwwards");
+  }
+  // Used designs are skipped.
+  assert.notEqual(mixDesigns(lists, { max: 1, query: "coffee shop website", used: new Set(["https://awwwards.example/1"]) })[0].source, "awwwards");
+});
+
+test("a plain HTML answer whose main page has another name still becomes a site", async () => {
+  const { HTML_FILE_RULES } = await import("../src/stacks/html.js");
+  const { parseGeneratedFiles } = await import("../src/generation/parseFiles.js");
+  const files = parseGeneratedFiles('<file path="home.html">\n<!doctype html><html><head><title>Brewly</title></head><body>Hi</body></html>\n</file>', HTML_FILE_RULES);
+  assert.ok(files["index.html"], "home.html became index.html");
+  assert.equal(files["home.html"], undefined);
+  assert.match(files["src/style.css"], /@import "tailwindcss"/, "a missing stylesheet is added");
+  assert.match(files["index.html"], /src\/style\.css/, "and linked");
+});
+
+test("screenshots close popups and show what waits for a scroll", async () => {
+  const source = (await import("node:fs")).readFileSync(new URL("../src/assets/websiteCapture.js", import.meta.url), "utf8");
+  assert.match(source, /tidyForScreenshot\(page\)/, "every capture tidies the page first");
+  const { tidyForScreenshot } = await import("../src/assets/websiteCapture.js");
+  const calls = [];
+  const page = { keyboard: { press: async (k) => calls.push(k) }, evaluate: async () => calls.push("tidy"), waitForTimeout: async () => {} };
+  await tidyForScreenshot(page);
+  assert.deepEqual(calls, ["Escape", "tidy", "tidy"]);
+  await tidyForScreenshot({ keyboard: { press: async () => { throw new Error("x"); } }, evaluate: async () => { throw new Error("x"); }, waitForTimeout: async () => {} });
+});
+
+test("the AI reads the description and picks what to search designs for", async () => {
+  const { parseDesignTopic, readDesignTopic } = await import("../src/dribbble/designTopic.js");
+  assert.deepEqual(parseDesignTopic('```json\n{"topic": "Project Management", "backup": "productivity"}\n```'), { topic: "project management", backup: "productivity" });
+  assert.deepEqual(parseDesignTopic('{"topic": "premium coffee shop website", "backup": "cafe"}'), { topic: "coffee shop", backup: "cafe" }, "style words dropped");
+  assert.equal(parseDesignTopic("I think it is a cafe"), null);
+  assert.equal(parseDesignTopic('{"topic": "a very long topic with far too many words"}'), null);
+
+  const prompt = "Kinetic, a tool for remote teams. Task boards, time tracking and AI meeting summaries.";
+  const ai = (text) => ({ name: "fake", generate: async () => ({ text, model: "m", usage: {} }) });
+  const calls = [];
+  const good = await readDesignTopic({ provider: ai('{"topic":"project management","backup":"productivity"}'), prompt, onCall: async (c) => calls.push(c.purpose) });
+  assert.equal(good.by, "ai");
+  assert.deepEqual(good.queries.slice(0, 2), ["project management website", "productivity website"]);
+  assert.deepEqual(calls, ["design_topic"], "the call is billed");
+
+  // Junk, errors, slowness and the demo AI: the word rules decide, as before.
+  for (const provider of [ai("no idea"), { name: "x", generate: async () => { throw new Error("down"); } }, { name: "mock" }]) {
+    assert.equal((await readDesignTopic({ provider, prompt })).by, "words");
+  }
+  const slow = { name: "slow", generate: () => new Promise(() => {}) };
+  assert.equal((await readDesignTopic({ provider: slow, prompt, timeoutMs: 20 })).by, "words");
+});
+
+test("Aura designs are rendered from their shared code (the whole page), not the small preview", async () => {
+  const { auraSiteCode } = await import("../src/dribbble/auraSearch.js");
+  const reply = (rows) => async () => ({ ok: true, json: async () => rows });
+  const page = "<html><body><h1>Made for agencies</h1></body></html>";
+  assert.equal(await auraSiteCode("https://aura.build/asset/baseteam", { fetchImpl: reply([{ code: page, language: "html", share_source_code: true }]) }), page);
+  assert.equal(await auraSiteCode("baseteam", { fetchImpl: reply([{ code: page, language: "html", share_source_code: false }]) }), "", "not shared: the picture is used");
+  assert.equal(await auraSiteCode("baseteam", { fetchImpl: reply([{ code: "export default () => null", language: "react" }]) }), "");
+  assert.equal(await auraSiteCode("not a link!", { fetchImpl: reply([]) }), "");
+  const capture = (await import("node:fs")).readFileSync(new URL("../src/dribbble/dribbbleCapture.js", import.meta.url), "utf8");
+  assert.match(capture, /auraSiteCode\(/);
+  const shots = (await import("node:fs")).readFileSync(new URL("../src/assets/websiteCapture.js", import.meta.url), "utf8");
+  assert.match(shots, /freezeCanvases/, "a 3D background that stalls the screenshot is frozen and retried");
+  assert.match(shots, /screenByScreen\(page/, "a one-screen site is captured screen by screen");
+  assert.match(shots, /loading/, "a loading screen is waited out");
+});
+
+test("a design whose screenshot shows too little (one screen, or a blank intro) is skipped for the next", async () => {
+  const { weakPicture } = await import("../src/dribbble/autoDesign.js");
+  const bytes = (n) => Buffer.alloc(n);
+  assert.equal(weakPicture({ width: 1440, height: 900, buffer: bytes(300_000) }), "one screen only");
+  assert.equal(weakPicture({ width: 1440, height: 3600, buffer: bytes(60_000) }), "almost blank");
+  assert.equal(weakPicture({ width: 1440, height: 3600, buffer: bytes(300_000) }), null);
+  assert.equal(weakPicture({ width: 1600, height: null, buffer: bytes(10) }), "preview only", "gallery pictures are a fallback, after full pages");
+});
+
+test("picks that are another business, stock themes or repeats lose to the real thing", async () => {
+  const { designScore, mixDesigns, otherBusiness } = await import("../src/dribbble/designSearch.js");
+  const q = "car dealership website";
+  const score = (title, query = q) => designScore({ source: "awwwards", title }, { query });
+  assert.ok(score("Spyker Cars") > score("Briskman & Greenberg Personal Injury & Car Accident Law"), "not a law firm");
+  assert.ok(score("Spyker Cars") > score("Speeders Car Wash"), "not a car wash");
+  assert.ok(score("Spyker Cars") > score("Payana Vintage Car Museum"), "not a museum");
+  assert.ok(score("Fenriz Gym", "gym website") > score("Sporty - WordPress Gym Theme", "gym website"), "not a theme for sale");
+  assert.equal(otherBusiness("Ario Law Firm", "law firm website"), false, "a law firm search keeps law firms");
+  const list = [
+    { source: "awwwards", url: "https://a.example", title: "Webflow courses for Ukrainians" },
+    { source: "awwwards", url: "https://b.example", title: "Webflow course for Ukrainians" },
+    { source: "awwwards", url: "https://c.example", title: "Liftoff Creator Course" },
+  ];
+  assert.equal(mixDesigns([list], { max: 5, random: () => 0, query: "online course website" }).length, 2, "the same site twice counts once");
+});
+
+test("full pages beat small previews; mostly empty pictures are skipped; menus aren't forced open", async () => {
+  const { weakPicture } = await import("../src/dribbble/autoDesign.js");
+  const bytes = (n) => Buffer.alloc(n);
+  assert.equal(weakPicture({ width: 1600, height: null, buffer: bytes(90_000) }), "preview only", "a blocked site's gallery picture is only a fallback");
+  assert.equal(weakPicture({ width: 1440, height: 3600, buffer: bytes(300_000), blank: 0.74 }), "mostly empty", "Market Vision: 74% empty");
+  assert.equal(weakPicture({ width: 1440, height: 3600, buffer: bytes(300_000), blank: 0.3 }), null, "a normal page with some white space is fine");
+  const shots = (await import("node:fs")).readFileSync(new URL("../src/assets/websiteCapture.js", import.meta.url), "utf8");
+  assert.match(shots, /isPanel\(el\)/, "menus, search boxes and error popups stay hidden");
+  assert.match(shots, /blankShare\(context/, "every desktop picture is measured for empty space");
 });

@@ -5,7 +5,7 @@ import { behanceCover } from "./behanceSearch.js";
 import { GALLERIES } from "./gallerySearch.js";
 import { awwwardsPreview, awwwardsSiteInfo, isAwwwardsSiteUrl } from "./awwwardsSearch.js";
 import { webflowSiteInfo } from "./webflowSearch.js";
-import { auraImageUrl, auraSiteInfo, isAuraAssetUrl } from "./auraSearch.js";
+import { auraImageUrl, auraSiteCode, auraSiteInfo, isAuraAssetUrl } from "./auraSearch.js";
 import { isLapaPostUrl, lapaSiteInfo } from "./lapaSearch.js";
 import { isLovableTemplateUrl, lovableTemplateInfo } from "./lovableSearch.js";
 import { isSlpEntryUrl, slpSiteInfo, slpImageUrl } from "./saasLandingPageSearch.js";
@@ -80,12 +80,12 @@ export async function downloadDesignPicture(imageUrl, { fetchImpl = fetch, label
  * own picture when the site is gone or can't be reached. `page` is the stable
  * identifier saved with the reference (for "already used" dedupe).
  */
-async function captureLiveOrPicture({ live, image, page, title }, { executablePath, fetchImpl } = {}) {
+async function captureLiveOrPicture({ live, image, page, title, html = "" }, { executablePath, fetchImpl } = {}) {
   const cleanTitle = String(title ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
-  if (live) {
+  if (live || html) {
     const browserPath = executablePath ?? requireBrowser();
     try {
-      const captured = await captureWebsite(live, { executablePath: browserPath, maxShotHeight: GALLERY_SHOT_HEIGHT });
+      const captured = await captureWebsite(live || page, { executablePath: browserPath, maxShotHeight: GALLERY_SHOT_HEIGHT, ...(html ? { html } : {}) });
       const desktop = captured.shots.find((s) => s.viewport === "desktop");
       if (desktop?.jpeg?.length) {
         const buffer = Buffer.from(desktop.jpeg);
@@ -93,7 +93,7 @@ async function captureLiveOrPicture({ live, image, page, title }, { executablePa
           url: page,
           title: cleanTitle || String(captured.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
           mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-          width: desktop.width, height: desktop.height,
+          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null,
         };
       }
     } catch (error) {
@@ -184,7 +184,7 @@ async function captureAwwwardsSite(shot, { executablePath, fetchImpl } = {}) {
           url: identifier,
           title: title || String(captured.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
           mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-          width: desktop.width, height: desktop.height,
+          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null,
         };
       }
     } catch (error) {
@@ -219,7 +219,7 @@ export async function captureReference(shot, { executablePath, fetchImpl } = {})
       url,
       title: String(shot.title || captured.title || "").replace(/\s+/g, " ").trim().slice(0, 160),
       mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-      width: desktop.width, height: desktop.height,
+      width: desktop.width, height: desktop.height, blank: desktop.blank ?? null,
     };
   }
   // A Made in Webflow entry: a live site (screenshot), with its thumbnail as fallback.
@@ -278,8 +278,11 @@ export async function captureReference(shot, { executablePath, fetchImpl } = {})
     const page = shot?.source === "aura" ? String(shot?.page ?? url) : url;
     let info = null;
     if (!auraImageUrl(shot?.image)) info = await auraSiteInfo(page || url, { fetchImpl });
+    // The whole page from its shared code; the preview picture if that fails.
+    const html = await auraSiteCode(page || url, { fetchImpl }).catch(() => "");
     return captureLiveOrPicture({
       live: "",
+      html,
       image: auraImageUrl(shot?.image) || info?.image || "",
       page: page || url,
       title: info?.title || shot?.title || "",
