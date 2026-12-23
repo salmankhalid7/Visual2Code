@@ -242,7 +242,9 @@ export async function replaceImage(access, projectId, body) {
  */
 // Words of a photo search that don't say what's in the photo.
 // Things in almost any photo of a place or a meal (stems: see stem()).
-const PROPS = new Set(["bowl", "plate", "glass", "glasses", "cup", "mug", "table", "tray", "board", "dish", "setting", "room", "copper", "clay", "brass", "wood", "wooden", "long", "hand", "pull", "pulled", "serving", "served", "interior", "light", "dark", "detail", "macro", "background", "texture"]);
+const PROPS = new Set(["bottle", "bottles", "jar", "jars", "box", "bag", "pump", "set", "tube", "can", "pot", "bowl", "plate", "glass", "glasses", "cup", "mug", "table", "tray", "board", "dish", "setting", "room", "copper", "clay", "brass", "wood", "wooden", "long", "hand", "pull", "pulled", "serving", "served", "interior", "light", "dark", "detail", "macro", "background", "texture"]);
+// Brands that show up in stock photo tags (their logo is on the product).
+const BRANDS = new Set(["nivea", "dove", "loreal", "oreal", "garnier", "olay", "neutrogena", "clinique", "lancome", "chanel", "dior", "gucci", "prada", "lv", "vuitton", "rolex", "omega", "casio", "apple", "iphone", "ipad", "macbook", "samsung", "nike", "adidas", "puma", "starbucks", "cocacola", "coca", "pepsi", "mcdonalds", "kfc", "nescafe", "nespresso", "heineken", "ikea", "amazon", "google", "facebook", "instagram", "tesla", "bmw", "mercedes", "audi", "lego", "barbie", "disney", "redbull", "lipton", "nutella", "colgate", "gillette", "johnson", "vaseline"]);
 let propStems = null; // PROPS as stem() makes them, on first use
 const NOT_SUBJECT = new Set(["the", "and", "with", "for", "from", "our", "your", "its", "their", "into", "onto", "over", "under", "near", "next", "beside", "photo", "image", "picture", "shot", "close", "view", "fresh", "big", "small", "very", "hot", "cold", "new", "best", "top", "flat", "front", "back", "side", "full", "being", "while", "some"]);
 
@@ -262,6 +264,7 @@ const stem = (word) => word.replace(/(ies|es|s|ing|ed)$/, "").slice(0, Math.max(
  * subject, e.g. "watch"). Photos without a description are kept, last.
  */
 export function relevantPhotos(query, photos, { must = [] } = {}) {
+  const wantedRaw = new Set(String(query ?? "").toLowerCase().split(/[^a-z]+/));
   const wanted = [...new Set(subjectWords(query).map(stem))];
   if (!wanted.length) return photos;
   const needed = must.map((word) => stem(word.toLowerCase()));
@@ -277,6 +280,9 @@ export function relevantPhotos(query, photos, { must = [] } = {}) {
     // portrait of a woman tagged "watch" 18th). The site's subject must be up front.
     const main = wordsIn(String(photo.alt).split(",").slice(0, 6).join(" "));
     const score = wanted.filter((want) => has(words, want)).length + needed.filter((want) => has(main, want)).length;
+    // A stock photo of someone else's product (a Nivea tin for "night balm"):
+    // never, unless the search names that brand.
+    if (words.some((word) => BRANDS.has(word) && !wantedRaw.has(word))) return { photo, score: 0, ok: false };
     const upFront = wanted.some((want) => has(main, want));
     // Dishes, tables and glasses are in every food photo: "kulfi glasses" found
     // beer glasses, "nihari in copper bowl" a fruit bowl. Those words alone don't count.
@@ -362,8 +368,8 @@ export async function fillPlaceholderFiles(files, { search = searchPhotos, deadl
   // Openverse is slow and limits callers without a key: fewer at a time.
   const atOnce = photoProvider() === "openverse" ? 3 : 6;
   const subject = siteSubject(placeholders.map((image) => image.query));
-  // With a clear subject ("watch") that rule is enough; else the topic's words.
-  const context = subject ? null : topicContext(topic);
+  // The topic's words too ("skincare": skin, beauty, cosmetics, serum…), with or without a subject.
+  const context = topicContext(topic);
   for (let i = 0; i < placeholders.length; i += atOnce) {
     if (Date.now() >= deadline) break;
     const batch = placeholders.slice(i, i + atOnce);

@@ -389,7 +389,7 @@ export async function captureWebsiteReferences(access, projectId, body) {
   if (!browser) throw httpError(503, "Starting from a website needs Chromium on the server (see the README). Upload screenshots instead.");
   let captured;
   try {
-    captured = await captureWebsite(body?.url, { executablePath: browser });
+    captured = await captureWebsite(body?.url, { executablePath: browser, withMotion: true });
   } catch (error) {
     if (error instanceof CaptureError) throw httpError(422, error.message, { code: "website_capture_failed" });
     log.warn("A website couldn't be captured", { projectId, error: error?.message });
@@ -423,7 +423,7 @@ export async function captureWebsiteReferences(access, projectId, body) {
             cut: shot.cut,
             capturedAt,
             // The page's words travel once, with the desktop picture.
-            ...(shot.viewport === "desktop" ? { text: captured.text, textTruncated: captured.textTruncated } : {}),
+            ...(shot.viewport === "desktop" ? { text: captured.text, textTruncated: captured.textTruncated, ...(captured.motion ? { motion: captured.motion } : {}) } : {}),
           },
         },
       });

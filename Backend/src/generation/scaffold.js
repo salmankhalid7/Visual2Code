@@ -1,3 +1,4 @@
+import { MOTION_JS, MOTION_PATH } from "./motionKit.js";
 import { SITE_PACKAGES } from "./sitePackages.js";
 
 /**
@@ -60,6 +61,7 @@ export default defineConfig({
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 import "./index.css";
+import "./motion.js";
 import App from "./App.jsx";
 
 createRoot(document.getElementById("root")).render(
@@ -74,13 +76,16 @@ createRoot(document.getElementById("root")).render(
   "src/index.css": `@import "tailwindcss";
 `,
 
+  // Animations from data attributes (motionKit.js).
+  [MOTION_PATH]: MOTION_JS,
+
   ".gitignore": `node_modules
 dist
 `,
 });
 
 // Files the model may not replace: they wire the project together.
-export const PROTECTED_PATHS = new Set(["package.json", "vite.config.js", "index.html", "src/main.jsx"]);
+export const PROTECTED_PATHS = new Set(["package.json", "vite.config.js", "index.html", "src/main.jsx", MOTION_PATH]);
 
 const REACT_EXTENSIONS = new Set([".jsx", ".js", ".css"]);
 

@@ -28,6 +28,8 @@ const RELATED = {
   pharmacy: ["health", "medical"],
   salon: ["beauty", "hair", "spa"],
   beauty: ["salon", "spa", "cosmetics"],
+  skincare: ["skin", "beauty", "cosmetics", "serum", "cream", "lotion", "spa", "wellness"],
+  cosmetics: ["beauty", "makeup", "skincare", "skin"],
   spa: ["wellness", "beauty", "salon"],
   school: ["education", "academy", "course"],
   academy: ["education", "school", "course"],

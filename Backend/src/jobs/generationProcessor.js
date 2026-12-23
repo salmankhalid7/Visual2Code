@@ -108,6 +108,8 @@ async function loadReferences(record) {
         documents.push({ kind: "website", url: asset.details.url, title: asset.details.title ?? "", text: asset.details.text, textTruncated: Boolean(asset.details.textTruncated) });
       }
       if (DESIGN_SOURCES.includes(asset.details?.source)) dribbble = { query: asset.details.query ?? "" };
+      // How the site moves (read while it was captured, src/assets/motionReader.js).
+      if (asset.details?.motion) documents.push({ kind: "motion", url: asset.details.url, motion: asset.details.motion });
       // A Figma frame: its exact words, colours and fonts (src/figma/).
       if (asset.details?.source === "figma" && asset.details.text) {
         documents.push({ kind: "figma", text: asset.details.text });
@@ -438,6 +440,7 @@ async function processProjectJob(job, record, provider) {
       const buffer = await readStoredFile(autoDesign.asset.storageKey);
       images.push({ mimeType: autoDesign.asset.mimeType, label: autoDesign.asset.label, base64: buffer.toString("base64") });
       dribbble = { query: autoDesign.query };
+      if (autoDesign.asset.details?.motion) documents.push({ kind: "motion", url: autoDesign.asset.details.url, motion: autoDesign.asset.details.motion });
     }
   }
 
@@ -581,7 +584,14 @@ async function processProjectJob(job, record, provider) {
     try {
       await setProgress(job, record.id, STAGE_PROGRESS.photos);
       // What the site is about ("fine dining restaurant"), for spots nothing specific was found for.
-      const topic = String(autoDesign?.query ?? "").replace(/\bwebsite\b/gi, "").trim() || null;
+      // An edit has no new design: the design this project was built from says it.
+      const designQuery = autoDesign?.query ?? (await prisma.asset.findMany({
+        where: { projectId: record.projectId, kind: "REFERENCE_IMAGE" },
+        orderBy: { createdAt: "desc" },
+        select: { details: true },
+        take: 10,
+      }).catch(() => [])).find((asset) => asset.details?.query)?.details?.query;
+      const topic = String(designQuery ?? "").replace(/\bwebsite\b/gi, "").trim() || null;
       const filled = await fillPlaceholderFiles(files, { deadline: Date.now() + PHOTO_TIME_MS, copy: projectPhotoCopier(record.projectId, record.userId), topic });
       if (filled.replaced) files = filled.files;
       photos = { added: filled.replaced, left: filled.skipped.length, credits: filled.credits };

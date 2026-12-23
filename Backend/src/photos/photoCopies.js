@@ -3,7 +3,7 @@ import { env } from "../env.js";
 import { logger } from "../lib/logger.js";
 import { assetUrl, imageSize, siteFileName, sniffSiteFile } from "../assets/siteAssets.js";
 import { SITE_KINDS } from "../assets/assetStore.js";
-import { deleteStoredFile, saveFile } from "../storage/assetStorage.js";
+import { deleteStoredFile, saveFile, storedFileSize } from "../storage/assetStorage.js";
 
 /**
  * Stock photos that may not be linked to for good (Pixabay: its addresses
@@ -39,7 +39,17 @@ export async function copyPhotoToProject({ projectId, userId = null, photo, name
   if (!mustCopy(photo.url)) throw new PhotoCopyError("That photo can't be copied.");
   if (photo.id) {
     const existing = await prisma.asset.findFirst({ where: { projectId, kind: "IMAGE", details: { path: ["photoId"], equals: photo.id } } });
-    if (existing?.fileName) return { url: assetUrl(existing.fileName), asset: existing };
+    // Reused only if its file is really there: a crash while it was being
+    // saved can leave an empty file (the photo then shows broken).
+    if (existing?.fileName) {
+      const size = await storedFileSize(existing.storageKey);
+      if (size && size === existing.sizeBytes) return { url: assetUrl(existing.fileName), asset: existing };
+      log.warn("A saved photo's file was missing or empty; downloading it again", { projectId, fileName: existing.fileName });
+      await prisma.asset.delete({ where: { id: existing.id } }).catch(() => {});
+      await deleteStoredFile(existing.storageKey).catch(() => {});
+      // Same name as before, so pages already using it show the new copy.
+      name = String(existing.fileName).replace(/^photo-/, "").replace(/\.[a-z0-9]+$/i, "").replace(/-/g, " ");
+    }
   }
 
   let response;

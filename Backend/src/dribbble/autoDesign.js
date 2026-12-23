@@ -177,7 +177,7 @@ export async function findDesignsForProject({
           userId,
           originalName: `${shot.source ?? "dribbble"}-${assets.length + 1}.${picture.ext}`,
           label: "desktop",
-          details: { source: shot.source ?? "dribbble", url: picture.url, title: picture.title, query, capturedAt: new Date().toISOString(), ...(business ? { business } : {}), ...(jobId ? { jobId } : {}) },
+          details: { source: shot.source ?? "dribbble", url: picture.url, title: picture.title, query, capturedAt: new Date().toISOString(), ...(business ? { business } : {}), ...(picture.motion ? { motion: picture.motion } : {}), ...(jobId ? { jobId } : {}) },
         },
       }));
     }

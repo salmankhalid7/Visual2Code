@@ -157,3 +157,33 @@ test("the server's renderer serves /assets/ files and loads uploaded fonts", { s
     assert.deepEqual(blockedHosts, [], id);
   }
 });
+
+test("a saved photo whose file came back empty (a crash while saving) is downloaded again, under the same name", async () => {
+  const { copyPhotoToProject } = await import("../src/photos/photoCopies.js");
+  const { prisma } = await import("../src/prisma.js");
+  const { saveFile, deleteStoredFile } = await import("../src/storage/assetStorage.js");
+  const real = prisma.asset;
+  const empty = await saveFile({ projectId: "test-empty-photo", buffer: Buffer.alloc(0), ext: "jpg" });
+  const rows = [{ id: "old", projectId: "p", kind: "IMAGE", fileName: "photo-woman-applying-serum.jpg", storageKey: empty.storageKey, sizeBytes: 5000, details: { photoId: "px:1" } }];
+  const deleted = [];
+  const created = [];
+  prisma.asset = {
+    findFirst: async () => rows[0] ?? null,
+    delete: async ({ where }) => { deleted.push(where.id); rows.length = 0; },
+    count: async () => 1,
+    aggregate: async () => ({ _sum: { sizeBytes: 0 } }),
+    findMany: async () => [],
+    create: async ({ data }) => { created.push(data); return { id: "new", ...data }; },
+  };
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]), Buffer.alloc(64)]);
+  try {
+    const result = await copyPhotoToProject({ projectId: "test-empty-photo", photo: { id: "px:1", url: "https://pixabay.com/get/x.jpg" }, name: "x", fetchImpl: async () => new Response(png, { status: 200 }) });
+    assert.deepEqual(deleted, ["old"]);
+    assert.equal(created[0].fileName, "photo-woman-applying-serum.png", "same name, so the pages that use it show the new copy");
+    assert.match(result.url, /photo-woman-applying-serum/);
+  } finally {
+    prisma.asset = real;
+    await deleteStoredFile(empty.storageKey).catch(() => {});
+    for (const row of created) await deleteStoredFile(row.storageKey).catch(() => {});
+  }
+});

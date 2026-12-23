@@ -2,6 +2,7 @@ import path from "node:path";
 import { build } from "esbuild";
 import { escapeHtml, seoHeadTags, seoSiteFiles } from "../seo/seoFiles.js";
 import { STORAGE_SHIM } from "../generation/renderPreview.js";
+import { MOTION_JS, MOTION_PATH } from "../generation/motionKit.js";
 
 /**
  * The HTML stack: plain HTML pages, Tailwind CSS and a little vanilla
@@ -64,12 +65,16 @@ export default defineConfig({
   "src/style.css": `@import "tailwindcss";
 `,
 
+  // Animations from data attributes (src/generation/motionKit.js), on every page.
+  [MOTION_PATH]: MOTION_JS,
+
   ".gitignore": `node_modules
 dist
 `,
 });
 
-const PROTECTED = new Set(["package.json", "vite.config.js", ".gitignore"]);
+const PROTECTED = new Set(["package.json", "vite.config.js", ".gitignore", MOTION_PATH]);
+const MOTION_SCRIPT = /<script\b[^>]*src=["']\/?src\/motion\.js["'][^>]*>/i;
 const STYLESHEET_LINK = /<link\b[^>]*href=["']\/?src\/style\.css["'][^>]*>/i;
 
 export const isPage = (filePath) => PAGE.test(filePath);
@@ -106,6 +111,10 @@ export const HTML_FILE_RULES = Object.freeze({
     for (const page of Object.keys(files).filter(isPage)) {
       if (!STYLESHEET_LINK.test(files[page]) && /<\/head>/i.test(files[page])) {
         files[page] = files[page].replace(/<\/head>/i, `  <link rel="stylesheet" href="/src/style.css" />\n  </head>`);
+      }
+      // ...and the animation file, or its data-reveal elements stay as they are.
+      if (!MOTION_SCRIPT.test(files[page]) && /<\/body>/i.test(files[page])) {
+        files[page] = files[page].replace(/<\/body>(?![\s\S]*<\/body>)/i, `  <script type="module" src="/src/motion.js"></script>\n  </body>`);
       }
     }
     return files;

@@ -85,7 +85,7 @@ async function captureLiveOrPicture({ live, image, page, title, html = "" }, { e
   if (live || html) {
     const browserPath = executablePath ?? requireBrowser();
     try {
-      const captured = await captureWebsite(live || page, { executablePath: browserPath, maxShotHeight: GALLERY_SHOT_HEIGHT, ...(html ? { html } : {}) });
+      const captured = await captureWebsite(live || page, { executablePath: browserPath, withMotion: true, maxShotHeight: GALLERY_SHOT_HEIGHT, ...(html ? { html } : {}) });
       const desktop = captured.shots.find((s) => s.viewport === "desktop");
       if (desktop?.jpeg?.length) {
         const buffer = Buffer.from(desktop.jpeg);
@@ -93,7 +93,7 @@ async function captureLiveOrPicture({ live, image, page, title, html = "" }, { e
           url: page,
           title: cleanTitle || String(captured.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
           mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000),
+          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000), motion: captured.motion ?? null,
         };
       }
     } catch (error) {
@@ -176,7 +176,7 @@ async function captureAwwwardsSite(shot, { executablePath, fetchImpl } = {}) {
   if (live) {
     const browserPath = executablePath ?? requireBrowser();
     try {
-      const captured = await captureWebsite(live, { executablePath: browserPath, maxShotHeight: GALLERY_SHOT_HEIGHT });
+      const captured = await captureWebsite(live, { executablePath: browserPath, withMotion: true, maxShotHeight: GALLERY_SHOT_HEIGHT });
       const desktop = captured.shots.find((s) => s.viewport === "desktop");
       if (desktop?.jpeg?.length) {
         const buffer = Buffer.from(desktop.jpeg);
@@ -184,7 +184,7 @@ async function captureAwwwardsSite(shot, { executablePath, fetchImpl } = {}) {
           url: identifier,
           title: title || String(captured.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
           mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000),
+          width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000), motion: captured.motion ?? null,
         };
       }
     } catch (error) {
@@ -208,7 +208,7 @@ export async function captureReference(shot, { executablePath, fetchImpl } = {})
   if (GALLERIES[shot?.source]) {
     let captured;
     try {
-      captured = await captureWebsite(url, { executablePath: executablePath ?? requireBrowser(), maxShotHeight: GALLERY_SHOT_HEIGHT });
+      captured = await captureWebsite(url, { executablePath: executablePath ?? requireBrowser(), withMotion: true, maxShotHeight: GALLERY_SHOT_HEIGHT });
     } catch (error) {
       throw httpError(502, error instanceof CaptureError ? error.message : "That website couldn't be opened just now.");
     }
@@ -219,7 +219,7 @@ export async function captureReference(shot, { executablePath, fetchImpl } = {})
       url,
       title: String(shot.title || captured.title || "").replace(/\s+/g, " ").trim().slice(0, 160),
       mimeType: "image/jpeg", ext: "jpg", base64: buffer.toString("base64"), buffer,
-      width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000),
+      width: desktop.width, height: desktop.height, blank: desktop.blank ?? null, text: String(captured.text ?? "").slice(0, 8000), motion: captured.motion ?? null,
     };
   }
   // A Made in Webflow entry: a live site (screenshot), with its thumbnail as fallback.

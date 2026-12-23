@@ -33,7 +33,8 @@ test("HTML stack: required files, the stylesheet link and Tailwind import are ke
 
   const { source, scaffold } = splitSourceFiles({ ...STACKS.html.scaffold, "index.html": page("") }, HTML_FILE_RULES);
   assert.deepEqual(Object.keys(source).sort(), ["index.html", "src/style.css"]);
-  assert.deepEqual(Object.keys(scaffold).sort(), [".gitignore", "package.json", "vite.config.js"]);
+  assert.deepEqual(Object.keys(scaffold).sort(), [".gitignore", "package.json", "src/motion.js", "vite.config.js"]);
+  assert.throws(() => validateSourceFiles({ "src/motion.js": "x", "index.html": page("") }, { rules: HTML_FILE_RULES }), /cannot be changed/, "the animation file is fixed");
   const edit = applyModelEdit(source, '<file path="about.html">' + page("<h1>About</h1>") + "</file>", HTML_FILE_RULES);
   assert.deepEqual(edit.changed, ["about.html"]);
 });
@@ -92,12 +93,14 @@ test("prompts: each stack gets its own instructions on the shared rules", () => 
 
 test("a whole HTML generation with the demo AI", async () => {
   const result = await runGeneration({ provider: createMockProvider(), stack: STACKS.html, base: null, images: [], prompt: "a bakery" });
-  assert.deepEqual(Object.keys(result.files).sort(), [".gitignore", "index.html", "package.json", "src/main.js", "src/style.css", "vite.config.js"]);
+  assert.deepEqual(Object.keys(result.files).sort(), [".gitignore", "index.html", "package.json", "src/main.js", "src/motion.js", "src/style.css", "vite.config.js"]);
+  assert.match(result.files["index.html"], /<script type="module" src="\/src\/motion\.js"><\/script>\s*<\/body>/, "every page loads the animation file");
   assert.equal(result.pipeline.repairs, 0);
   const preview = await STACKS.html.previewPage(result.files);
   assert.match(preview, /tailwindcss\/browser/);
   assert.doesNotMatch(preview, /src="\/src\/main.js"/, "scripts are inlined");
   assert.match(preview, /Hello!/);
+  assert.match(preview, /\[data-reveal\]/, "the preview runs the animations too");
 });
 
 test("beginner mode: the AI's answer picks the stack; unclear answers fall back to HTML", async () => {

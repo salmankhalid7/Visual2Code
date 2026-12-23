@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
+import { finishMotion, markMotion, sampleMotion, summarizeMotion } from "./motionReader.js";
 import { launchBrowser } from "../generation/renderPreview.js";
 
 /**
@@ -337,7 +338,7 @@ export async function tidyForScreenshot(page) {
   await page.waitForTimeout(200).catch(() => {});
 }
 
-export async function captureWebsite(input, { executablePath, timeoutMs = 30_000, resolve = defaultResolve, allowHost = () => false, browserArgs, withStyles = false, maxShotHeight = MAX_CAPTURE_HEIGHT, html = null } = {}) {
+export async function captureWebsite(input, { executablePath, timeoutMs = 30_000, resolve = defaultResolve, allowHost = () => false, browserArgs, withStyles = false, withMotion = false, maxShotHeight = MAX_CAPTURE_HEIGHT, html = null } = {}) {
   const url = normalizeWebsiteUrl(input);
   const isPublicHost = hostChecker(resolve);
   const allowed = async (target) => {
@@ -409,6 +410,13 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
           if (!loading) break;
           await page.waitForTimeout(1000);
         }
+        // The site's animations (motionReader.js): how things look before
+        // they're scrolled to, then at every step of the scroll below.
+        const readMotion = withMotion && viewport === "desktop";
+        if (readMotion) {
+          await page.evaluate(markMotion).catch(() => {});
+          await page.evaluate(`window.__v2cSample = ${sampleMotion.toString()}`).catch(() => {});
+        }
         // Slowly, like a person: sections that fade or slide in on scroll
         // only appear once they've been scrolled to.
         await page.evaluate(async (max) => {
@@ -416,6 +424,7 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
           for (let y = 0; y < Math.min(document.documentElement.scrollHeight, max); y += step) {
             window.scrollTo(0, y);
             await new Promise((r) => setTimeout(r, 220));
+            try { window.__v2cSample?.(); } catch { /* the reading is optional */ }
           }
           window.scrollTo(0, Math.min(document.documentElement.scrollHeight, max));
           await new Promise((r) => setTimeout(r, 400));
@@ -423,6 +432,8 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
         }, MAX_CAPTURE_HEIGHT).catch(() => {});
         await page.waitForLoadState("networkidle", { timeout: 2000 }).catch(() => {});
         await page.waitForTimeout(500);
+        // Read before tidying: tidying shows hidden sections, which would hide the reveals.
+        const motion = readMotion ? summarizeMotion(await page.evaluate(finishMotion).catch(() => null)) : null;
         // Popups, cookie banners and still-hidden sections would hide the design.
         await tidyForScreenshot(page);
 
@@ -464,6 +475,7 @@ export async function captureWebsite(input, { executablePath, timeoutMs = 30_000
             text: text.slice(0, MAX_PAGE_TEXT),
             textTruncated: text.length > MAX_PAGE_TEXT,
             ...(styles ? { styles } : {}),
+            ...(motion ? { motion } : {}),
           },
         };
       } finally {

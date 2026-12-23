@@ -22,6 +22,8 @@ import { figmaTextNote } from "../figma/figmaDesign.js";
 import { skillsPromptText } from "../skills/skillFormat.js";
 import { installedComponentsNote, keepLibraryCss } from "../library/componentLibrary.js";
 import { logger } from "../lib/logger.js";
+import { MOTION_KIT_NOTE, MOTION_PATH, motionNote } from "./motionKit.js";
+import { motionFacts } from "../assets/motionReader.js";
 import { homeFirstNote, inBatches, missingPages, pageInstructions, plannedPages } from "./parallelPages.js";
 
 const log = logger.child({ component: "generation-pipeline" });
@@ -92,7 +94,13 @@ export async function runGeneration({
   const { rules } = stack;
   const SYSTEM = systemPromptFor(stack.prompt);
   const EDIT_SYSTEM = editSystemPromptFor(stack.prompt);
+  const hasMotionKit = typeof stack.scaffold?.[MOTION_PATH] === "string";
   const notes = [
+    // The animation kit (src/motion.js in the scaffold): new sites and redesigns
+    // use it, copying how the design reference moves when that was read.
+    ...(hasMotionKit && (!base || isRedesignRequest(prompt))
+      ? [MOTION_KIT_NOTE, motionNote(documents.filter((doc) => doc.kind === "motion").map((doc) => ({ url: doc.url, facts: motionFacts(doc.motion) })))]
+      : []),
     pdfTextNote(documents.filter((doc) => !doc.kind)),
     websiteTextNote(documents.filter((doc) => doc.kind === "website")),
     figmaTextNote(documents.filter((doc) => doc.kind === "figma")),

@@ -111,3 +111,12 @@ test("restaurant photos: 'hand' is never the site's subject, props don't count, 
   assert.equal(done.replaced, 2, "nothing found for nihari: a restaurant photo instead of an empty box");
   assert.ok(!done.credits.some((credit) => credit?.id === "s"));
 });
+
+test("no branded products (a Nivea tin for a night balm), and 'bottle' is never a site's subject", async () => {
+  const { relevantPhotos, siteSubject } = await import("../src/photos/photoService.js");
+  const nivea = { id: "n", alt: "nivea, cream, can, skin care, balm" };
+  const balm = { id: "b", alt: "balm, cream, skin care, natural" };
+  assert.deepEqual(relevantPhotos("sea buckthorn night balm cream", [nivea, balm]), [balm]);
+  assert.deepEqual(relevantPhotos("nivea cream tin", [nivea]), [nivea], "unless the search names the brand");
+  assert.equal(siteSubject(["rosehip serum glass bottle", "oat cleanser pump bottle", "three bottle skincare set", "face oil dropper"]), null);
+});
